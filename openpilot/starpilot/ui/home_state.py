@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from collections.abc import Callable
 
+from openpilot.selfdrive.ui.lib.cell_status import CellStatus
+from openpilot.starpilot.ui.sim_check import SimCheckView
 from openpilot.starpilot.ui.presentation import Profile
 
 
@@ -26,6 +28,7 @@ class HomeActionKind(StrEnum):
   OPEN_JOURNAL = "open_journal"
   CLOSE_JOURNAL = "close_journal"
   SET_EXPERIMENTAL = "set_experimental"
+  CHECK_SIM = "check_sim"  # Accord: tap on the sidebar network block
 
 
 @dataclass(frozen=True)
@@ -74,6 +77,8 @@ class HomeState:
   paired: bool = True
   network: str = "none"
   network_strength: int = 0
+  cell: "CellStatus | None" = None  # Accord: second line under Wi-Fi/ETH (+ LTE / No LTE / No SIM)
+  sim_check: "SimCheckView | None" = None  # Accord: "Checking SIM..." / result flash after a tap
   temperature_c: float | None = None
   vehicle_online: bool = True
   connection: str = "OFFLINE"

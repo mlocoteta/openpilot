@@ -18,6 +18,9 @@ from openpilot.starpilot.ui.presentation import BitmapFonts, FontRole, Profile
 
 BLUETOOTH_COLORS = {"off": rl.Color(255, 255, 255, 102), "on": rl.Color(255, 255, 255, 230), "connected": rl.Color(0, 130, 252, 230)}
 JETLINK_COLORS = {"plugged": rl.Color(160, 160, 160, 255), "connected": rl.Color(70, 200, 110, 255)}
+CELL_WARNING = rl.Color(218, 202, 37, 255)
+SIM_CHECKING = rl.Color(120, 190, 255, 255)
+SIM_FLASH = (0, 130, 252)  # Accord: result highlight after a tapped SIM check (blue; yellow if no reply)
 
 
 def draw_jetlink(rect: rl.Rectangle, state: str) -> None:
