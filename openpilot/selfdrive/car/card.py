@@ -401,6 +401,8 @@ class Car(VehicleKeepalive):
 
     from openpilot.starpilot.car.hyundai.button_migration import migrate_lkas_default
     migrate_lkas_default(self.CP, self.params)
+    from openpilot.starpilot.car.honda.ti_button_default import enroll_lkas_default
+    enroll_lkas_default(self.CP, self.params)
     self.is_metric = self.params.get_bool("IsMetric")
     self.civic_cluster = None
     if self.CP.brand == 'honda':
