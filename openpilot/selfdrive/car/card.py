@@ -112,6 +112,7 @@ class Car(VehicleKeepalive):
   aol_process_fault_context = None
   curve_replay = False
   car_params_published = False
+  honda_cruise_brake_feed = None
 
   def __init__(self, CI=None, RI: RadarInterfaceBase | None = None, startup_owner=None) -> None:
     prewarm_cache_contracts(("CarParamsCache", "CarParamsPersistent", "CarParamsPrevRoute"))
@@ -499,6 +500,8 @@ class Car(VehicleKeepalive):
     preap_card.install(self, cp_bytes, startup_preferences)
     from openpilot.starpilot.car.subaru.smoothing import install as install_subaru_smoothing
     install_subaru_smoothing(self.CP, cp_bytes, startup_preferences.subaru_smoothing, self.params)
+    from openpilot.starpilot.car.honda.cruise_brake_caller import install as install_honda_cruise_brake
+    self.honda_cruise_brake_feed = install_honda_cruise_brake(self)
     self.params.put("CarParams", cp_bytes, block=True)
     put_cache(self.params, "CarParamsCache", self.CP)
     put_cache(self.params, "CarParamsPersistent", self.CP)
@@ -1889,6 +1892,8 @@ class Car(VehicleKeepalive):
             limited.longActive = False
             limited.cruiseControl.cancel = CS.cruiseState.enabled
           CC = limited.as_reader()
+      if self.honda_cruise_brake_feed is not None:
+        self.honda_cruise_brake_feed.update(CS)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       stock_slc = getattr(self, 'stock_slc', None)
       if stock_slc is not None:
