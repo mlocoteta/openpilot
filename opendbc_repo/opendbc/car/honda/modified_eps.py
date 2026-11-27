@@ -28,7 +28,7 @@ ANGLE_RATE_LIMIT_MAX_DEG_S = 170.0
 @dataclass(frozen=True)
 class ModifiedEpsSettings:
   min_steer_speed_mph: int = 1           # HondaMinSteerSpeed, no steering below this (0 = no speed gate)
-  angle_rate_limit_deg_s: float = 300.0  # HondaEpsAngleRateLimit, angle mode: cap on the target's rate in CarController (0 = off)
+  angle_rate_limit_deg_s: float = 170.0  # HondaEpsAngleRateLimit, angle mode: cap on the target's rate in CarController (0 = off)
 
 
 DEFAULT_SETTINGS = ModifiedEpsSettings()
