@@ -20,6 +20,9 @@ STOCK_STEER_THRESHOLD = 1200
 # angle mode's press detector (it only reports: the EPS owns the override law), stock-1200 units, fixed values
 ANGLE_OVERRIDE_START_TORQUE = 1560   # a press starts above this
 ANGLE_OVERRIDE_END_TORQUE = 624      # and ends once torque stays under this for RELEASE_HOLD_S
+# Steering Angle Rate Limit ceiling (HondaEpsAngleRateLimit, deg/s): the Clarity EPS's own reference slew limit is about 170
+# deg/s, so a higher cap changes nothing; a saved value above it is clamped when read (starpilot/car/honda/modified_eps.py)
+ANGLE_RATE_LIMIT_MAX_DEG_S = 170.0
 
 
 @dataclass(frozen=True)

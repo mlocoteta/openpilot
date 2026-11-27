@@ -5,7 +5,7 @@ from opendbc.car import structs
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR
 from openpilot.common.params import Params
-from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsGateway
+from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsChanged, SettingsGateway
 
 
 def angle_vehicle(car=CAR.HONDA_CLARITY, fw_version=b'39990-TRW,A020\x00\x00'):
@@ -67,11 +67,26 @@ class TestNightStarSettings(unittest.TestCase):
     self.assertTrue(self.params.get_bool('DisableSeatbeltCheck'))
 
   def test_off_grid_saved_rate_limit_steps_from_where_it_is(self):
-    self.params.put('HondaEpsAngleRateLimit', 219, block=True)
+    self.params.put('HondaEpsAngleRateLimit', 119, block=True)
     row = next(row for row in self.page()['rows'] if row['label'] == 'Steering Angle Rate Limit')
-    self.assertEqual(row['value'], '219')
-    self.assertTrue(self.set('Steering Angle Rate Limit', direction=1))   # the Clarity saved 219, off the 10 grid
-    self.assertEqual(self.params.get('HondaEpsAngleRateLimit'), 229)
+    self.assertEqual(row['value'], '119')
+    self.assertTrue(self.set('Steering Angle Rate Limit', direction=1))   # the Clarity saved 119, off the 10 grid
+    self.assertEqual(self.params.get('HondaEpsAngleRateLimit'), 129)
+
+  def test_the_rate_limit_stops_at_the_eps_slew_limit(self):
+    # the Clarity EPS's own reference slew limit is about 170 deg/s: nothing above it is offered
+    row = next(row for row in self.page()['rows'] if row['label'] == 'Steering Angle Rate Limit')
+    self.assertEqual((row['minimum'], row['maximum']), (0.0, 170.0))
+    with self.assertRaises(SettingsChanged):
+      self.set('Steering Angle Rate Limit', '180')
+    self.assertTrue(self.set('Steering Angle Rate Limit', '170'))
+    self.assertEqual(self.params.get('HondaEpsAngleRateLimit'), 170)
+
+  def test_an_old_saved_rate_limit_above_the_ceiling_reads_as_the_ceiling(self):
+    self.params.put('HondaEpsAngleRateLimit', 1000, block=True)
+    row = next(row for row in self.page()['rows'] if row['label'] == 'Steering Angle Rate Limit')
+    self.assertEqual(row['value'], '170')
+    self.assertTrue(row['available'])
 
   def test_angle_mode_is_hidden_until_the_eps_announces_an_angle_build(self):
     # the Angle Mode default is "on": the row must not follow it, or a stock / torque PTM Clarity would be offered it
