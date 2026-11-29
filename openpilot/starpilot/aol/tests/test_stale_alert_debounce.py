@@ -216,10 +216,9 @@ def test_gas_held_stall_growing_past_100ms_long_modes_alerts_once_due(mode, age_
     assert not state.enabled and state.alertType == 'controlsMismatch/immediateDisable'
 
 
-IONIQ_CARD_XFAIL = pytest.mark.xfail(strict=False, reason=(
-  'Ioniq Card does not keep its latch through the silent stale pause on Honda-PTM-Testing: 12 of these cases fail '
-  'with or without the Honda change in this branch (Biscuit-Labs/openpilot#140). Honda is covered by '
-  'test_honda_stale_lateral_only.py and test_honda_cancel_lifecycle.py.'))
+# These Ioniq Card cases fail on Honda-PTM-Testing with or without the Honda change in this branch
+# (Biscuit-Labs/openpilot#140). Honda is covered by test_honda_stale_lateral_only.py and test_honda_cancel_lifecycle.py.
+IONIQ_CARD_XFAIL = pytest.mark.xfail(strict=False, reason='Ioniq Card stale-pause latch is not on Honda-PTM-Testing (#140)')
 
 
 @IONIQ_CARD_XFAIL
