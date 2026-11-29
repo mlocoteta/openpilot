@@ -12,8 +12,8 @@ from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.hondacan import CanBus
-from opendbc.car.honda.modified_eps import SteeringPressedHysteresis, angle_mode_threshold, current_settings, modified_eps, \
-  steering_pressed_threshold
+from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
+  angle_mode_threshold, modified_eps, steering_pressed_threshold
 from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
                                                  GearShifter, CarControllerParams
@@ -52,11 +52,9 @@ class CarState(CarStateBase):
 
     self.steer_status_values = defaultdict(lambda: "UNKNOWN", can_define.dv["STEER_STATUS"]["STEER_STATUS"])
 
-    # a modified EPS raises the steering-pressed threshold (openpilot attaches modified_eps_settings), and on those
-    # cars the GPS-checked VSA yaw rate fills yawRate. Only there: reading KINEMATICS makes the parser require 0x94,
+    # on an angle-capable (modified) EPS the GPS-checked VSA yaw rate fills yawRate. Only there: reading KINEMATICS makes the parser require 0x94,
     # which is confirmed on the modified-EPS fleet but not on every stock car of the same models.
     self.modified_eps = modified_eps(CP)
-    self.modified_eps_settings = None
     self.steering_pressed_hysteresis = SteeringPressedHysteresis()
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
 
@@ -243,13 +241,11 @@ class CarState(CarStateBase):
       ret.gasPressed = cp.vl["POWERTRAIN_DATA"]["PEDAL_GAS"] > 1e-5
 
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
-    if self.modified_eps:
-      mset = current_settings(self.modified_eps_settings)
-      press_start = steering_pressed_threshold(self.CP, mset.override_start_torque)
-      press_end = steering_pressed_threshold(self.CP, mset.override_end_torque)
-      if self.CP.flags & HondaFlags.CLARITY_ANGLE_MODE:   # the settings up to 5 deg, 1.28 x from 45 deg
-        press_start = angle_mode_threshold(press_start, self.published_angle_deg)
-        press_end = angle_mode_threshold(press_end, self.published_angle_deg)
+    if self.modified_eps and self.CP.flags & HondaFlags.MEPS_ANGLE_MODE:
+      # angle mode: the EPS owns the override law, so the press detector (it only reports) runs on fixed levels, up to 5 deg
+      # and 1.28 x from 45 deg. Torque mode (Angle Mode off, no angle build announced) uses the stock threshold below.
+      press_start = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_START_TORQUE), self.published_angle_deg)
+      press_end = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_END_TORQUE), self.published_angle_deg)
       ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, press_start, press_end)
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)

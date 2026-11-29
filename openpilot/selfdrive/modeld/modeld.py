@@ -389,13 +389,9 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
-  # A car on LatControlHondaEps tells the model its calibration's measured delay schedule instead of lagd's, as controlsd
-  # does for the controller (Night Star port; the schedule and the command delay are sized together).
-  from openpilot.selfdrive.controls.lib.latcontrol_honda_eps import lateral_delay_schedule, lateral_smooth_seconds, \
-    scheduled_lateral_delay
-  lat_delay_schedule = lateral_delay_schedule(CP)
-  # ... and keeps vfn's 0.1 s curvature smoothing; every runner's action (bundled, catalog, Jetlink) reads this module's
-  # LAT_SMOOTH_SECONDS, and the manager runs modeld by its module name, so they all see it
+  # The Honda angle mode keeps vfn's 0.1 s curvature smoothing; every runner's action (bundled, catalog, Jetlink) reads this
+  # module's LAT_SMOOTH_SECONDS, and the manager runs modeld by its module name, so they all see it
+  from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_smooth_seconds
   global LAT_SMOOTH_SECONDS
   LAT_SMOOTH_SECONDS = lateral_smooth_seconds(CP, LAT_SMOOTH_SECONDS)  # ty: ignore[invalid-assignment]
   # Steering Prediction Time (Clarity angle mode, default off): an absolute lateral horizon for a timed action head
@@ -607,7 +603,7 @@ def main(demo=False):
       custom_model = isinstance(model_id, str) and model_id not in (DEFAULT_SMALL, BUNDLED_CURRENT)
       blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
     params_ticks += 1
-    lateral_delay = scheduled_lateral_delay(lat_delay_schedule, v_ego) if lat_delay_schedule else sm["lateralDelay"].lateralDelay
+    lateral_delay = sm["lateralDelay"].lateralDelay
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
     lat_delay = lateral_delay + LAT_SMOOTH_SECONDS + subaru_tau
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:

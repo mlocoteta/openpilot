@@ -36,17 +36,13 @@ def test_complete_original_cohort_exact_and_fuzzy_keep_correct_controller(versio
   assert not cp.dashcamOnly
   modified = any(b"," in version for version in versions)
   assert bool(cp.flags & HondaFlags.EPS_MODIFIED) == modified
-  if modified:
-    # the modified Clarity runs the four-point modified-EPS tune on its linear 3840 map
-    assert list(cp.lateralTuning.pid.kpV) == pytest.approx([0.018, 0.024, 0.048, 0.060])
-    assert list(cp.lateralTuning.pid.kiV) == pytest.approx([0.006, 0.008, 0.016, 0.020])
-    assert CarControllerParams(cp).STEER_LOOKUP == [-3840, 0, 3840]
-  else:
-    assert list(cp.lateralTuning.pid.kpV) == pytest.approx([0.8])
-    assert list(cp.lateralTuning.pid.kiV) == pytest.approx([0.24])
-    assert CarControllerParams(cp).STEER_LOOKUP == [-2560, 0, 2560]
+  # no torque-PTM tune on this branch: the modified Clarity (an interlock car) keeps the stock Clarity tune and maps
+  assert list(cp.lateralTuning.pid.kpV) == pytest.approx([0.8])
+  assert list(cp.lateralTuning.pid.kiV) == pytest.approx([0.24])
+  assert CarControllerParams(cp).STEER_LOOKUP == [-2560, 0, 2560]
   ci = CarInterface(cp)
-  assert (ci.CC.modified_eps_steering is not None) == modified   # the modified-EPS steering stage
+  assert not hasattr(ci.CC, "modified_eps_steering")   # the modified-EPS steering stage is gone (angle mode only)
+  assert (ci.CC.angle_sender is not None) is False      # angle mode is chosen later, by card's startup hook
 
 
 def test_cohort_without_radar_response_fingerprints():

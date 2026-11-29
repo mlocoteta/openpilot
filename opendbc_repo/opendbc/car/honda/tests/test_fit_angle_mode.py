@@ -7,7 +7,7 @@ every 0xE4 through panda's own safety code (libsafety, hondaNidec with NIDEC_ALT
 import pytest
 
 from opendbc.car import structs
-from opendbc.car.honda import clarity_angle_mode as cam
+from opendbc.car.honda import honda_meps_angle_mode as cam
 from opendbc.car.honda import stock_aol
 from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.interface import CarInterface
@@ -31,10 +31,10 @@ def fit(fw=ANGLE_FW, angle=True):
 
 def test_angle_image_selects_angle_mode_with_profile_7():
   ci = fit()
-  assert ci.CP.flags & HondaFlags.CLARITY_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
+  assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
   param = ci.CP.safetyConfigs[-1].safetyParam
   assert PROFILE.index == 7 and (param & 0xE000) == safety_param_bits(PROFILE) == 7 << 13
-  assert param & HondaSafetyFlags.CLARITY_ANGLE and param & HondaSafetyFlags.NIDEC_ALT          # Nidec, alt SCM messages
+  assert param & HondaSafetyFlags.MEPS_ANGLE and param & HondaSafetyFlags.NIDEC_ALT          # Nidec, alt SCM messages
   assert ci.CP.steerRatio == pytest.approx(OWN_GEOMETRY[CAR.HONDA_FIT].steer_ratio)
   assert ci.CP.maxLateralAccel == 3.0
   assert ci.CC.angle_sender.profile == PROFILE and ci.CC.angle_sender.linear
@@ -45,8 +45,8 @@ def test_angle_image_selects_angle_mode_with_profile_7():
 def test_setting_off_or_stock_image_is_stock_torque_mode(fw, angle):
   ci = fit(fw, angle)
   assert ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
-  assert not ci.CP.flags & (HondaFlags.CLARITY_ANGLE_MODE | HondaFlags.EPS_MODIFIED)    # an angle image's mode 0 is stock
-  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.CLARITY_ANGLE | 0xE000)
+  assert not ci.CP.flags & (HondaFlags.MEPS_ANGLE_MODE | HondaFlags.EPS_MODIFIED)    # an angle image's mode 0 is stock
+  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | 0xE000)
   assert ci.CC.angle_sender is None
 
 
@@ -71,7 +71,7 @@ def test_carstate_angle_is_the_linear_angle():
   assert cs.steeringAngleDeg == pytest.approx(-9.5, abs=0.05)
 
 
-@pytest.mark.parametrize("build", [0x0E, 0x0B])
+@pytest.mark.parametrize("build", [0x15, 0x0B])
 def test_no_linear_angle_never_steers(build):
   car = Car(fit(), send_lin=False, build=build)
   for _ in range(20):
@@ -133,7 +133,7 @@ def test_sender_at_its_clamp_passes_panda(v, sign):
 
 @pytest.mark.parametrize("v", [2.2, 10., 20.])
 def test_sender_through_an_override_passes_panda(v):
-  # protocol v3: YIELD while pressed with the target following the wheel (inside panda's angle limit), DRIVE after the
+  # build 0x15 (the EPS owns the override law): DRIVE through the press with the target on the plan (the wheel stays inside panda's angle limit), and after the
   # release with the target walking back to the plan
   car = Car(fit(), v=v)
   plan = 0.5 * vm_angle_limit(v, PROFILE)
@@ -145,11 +145,11 @@ def test_sender_through_an_override_passes_panda(v):
     _, dat, ok, target = car.step(True, plan, pressed=pressed, torque=3000. if pressed else 0.)
     assert ok, (v, i, target)
     if i > 20:
-      assert request(dat) and dat[2] in (DRIVE, YIELD), (i, hex(dat[2]))
+      assert request(dat) and dat[2] == DRIVE, (i, hex(dat[2]))
     b2.append(dat[2])
     tg.append(target)
-  assert set(b2[21:150]) == {DRIVE} and set(b2[160:400]) == {YIELD} and set(b2[450:]) == {DRIVE}
-  assert 1.5 * plan < tg[399] <= wheel_max + 0.2
+  assert set(b2[21:]) == {DRIVE}   # DRIVE through the press too: the EPS owns the override law
+  assert tg[399] == pytest.approx(plan, abs=0.06)                       # the target stayed on the plan through the press
   assert target == pytest.approx(plan, abs=0.06)
 
 

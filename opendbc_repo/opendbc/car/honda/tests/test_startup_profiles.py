@@ -58,8 +58,8 @@ def exercise_final_cp_publication_and_disabled_startup(identity, monkeypatch, fi
   assert selected_gear is not None
   fingerprint[pt_bus][selected_gear.address] = selected_gear.size
   initial = CarInterface.get_params(identity, fingerprint, list(firmware), False, False, False)
-  from opendbc.car.honda.clarity_angle_mode import apply_angle_mode
-  initial = apply_angle_mode(initial, True)   # card's startup hook: HondaClarityAngleMode is unset, default on
+  from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
+  initial = apply_angle_mode(initial, True)   # card's startup hook: HondaMepsAngleMode is unset, default on
   initial.carVin = "0" * 17
   initial.carFw = list(firmware)
   if automatic_firmware:
@@ -70,7 +70,8 @@ def exercise_final_cp_publication_and_disabled_startup(identity, monkeypatch, fi
   expected = initial.to_dict()
   with OpenpilotPrefix():
     saved = Params()
-    for key, value in (("OpenpilotEnabledToggle", True), ("AlwaysOnLateral", False), ("AlphaLongitudinalEnabled", False), ("IsReleaseBranch", False)):
+    for key, value in (("OpenpilotEnabledToggle", True), ("AlwaysOnLateral", False), ("AlphaLongitudinalEnabled", False), ("IsReleaseBranch", False),
+                       ("HondaAngleEpsAnnounced", True)):   # the Clarity EPS announced an angle build: angle mode applies
       saved.put_bool(key, value, block=True)
     subscriber = messaging.sub_sock("carParams", timeout=100, conflate=True)
     card = ci = controls = None
@@ -146,11 +147,7 @@ def test_final_cp_publication_and_disabled_startup(identity, monkeypatch):
 
 @pytest.mark.parametrize("identity,version", (
   (CAR.HONDA_CLARITY, b"39990-TRW,A020\x00\x00"),
-  (CAR.HONDA_CIVIC, b"39990-TBA,A030\x00\x00"),
-  (CAR.HONDA_ACCORD, b"39990-TVA,A150\x00\x00"),
-  (CAR.HONDA_CIVIC_BOSCH, b"39990-TGG,A020\x00\x00"),
-  (CAR.HONDA_CIVIC_BOSCH, b"39990-TGG,A120\x00\x00"),
-  (CAR.HONDA_CRV_5G, b"39990-TLA,A040\x00\x00"),
+  (CAR.HONDA_CLARITY, b"39990+TRW+A020\x00\x00"),
 ))
 def test_known_modified_eps_final_cp_publication_and_disabled_startup(identity, version, monkeypatch):
   firmware = (structs.CarParams.CarFw(ecu=structs.CarParams.Ecu.eps, address=0x18DA30F1,

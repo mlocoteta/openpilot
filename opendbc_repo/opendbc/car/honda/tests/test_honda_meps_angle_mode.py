@@ -1,7 +1,7 @@
-"""Clarity angle mode (clarity_angle_mode.py, eps_cal_status.py angle checks), protocol v3 only, with 0x6A4 layout-4 frames
-an emulated EPS transmitted (clarity_v3_status_frames.json: the 0x0B emulator's frames from rwd-xray
-CLARITY_ANGLE_MODE_0x0B_20261121/proof0B, relabelled build 0x0E (byte 1 + checksum) on 2026-11-26; the layout-4 format is
-unchanged in v3). The v3 wire format itself is in test_meps_v3.py."""
+"""Clarity angle mode (honda_meps_angle_mode.py, eps_cal_status.py angle checks), protocol v3 only, with 0x6A4 layout-4 frames
+an emulated EPS transmitted (honda_meps_v3_status_frames.json: the 0x0B emulator's frames from rwd-xray
+CLARITY_ANGLE_MODE_0x0B_20261121/proof0B, relabelled build 0x15 (byte 1 + checksum) on 2026-11-28; the layout-4 format is
+unchanged in v3). The v3 wire format itself is in test_honda_meps_v3.py."""
 import json
 import os
 import struct
@@ -11,7 +11,7 @@ import pytest
 
 from opendbc.can import CANParser
 from opendbc.car import structs
-from opendbc.car.honda import clarity_angle_mode as cam
+from opendbc.car.honda import honda_meps_angle_mode as cam
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.tests.test_clarity_mode_switch import honda_checksum_ok
@@ -20,7 +20,7 @@ from opendbc.car.honda.tests.test_modified_eps import eps, params
 from opendbc.car.honda.values import CAR, HondaFlags
 
 ADDR = 0x6A4
-FRAMES = json.load(open(os.path.join(os.path.dirname(__file__), "clarity_v3_status_frames.json")))
+FRAMES = json.load(open(os.path.join(os.path.dirname(__file__), "honda_meps_v3_status_frames.json")))
 MODIFIED = b'39990-TRW,A020\x00\x00'
 
 
@@ -29,7 +29,7 @@ def datas(name):
 
 
 def run_status(ci, f, d, k):
-  """One 0x6A4 status frame plus the two 0x6A2 linear-angle frames the EPS sends meanwhile (0x0E is a linear-angle build)."""
+  """One 0x6A4 status frame plus the two 0x6A2 linear-angle frames the EPS sends meanwhile (0x15 is a linear-angle build)."""
   from opendbc.car.honda.tests.test_linear_angle import lin_frame
   f.t += 10_000_000
   s = ci.update([(f.t, [(ADDR, d, 0), (0x6A2, lin_frame(0.0, 0.0, 2 * k), 0)])])
@@ -38,7 +38,7 @@ def run_status(ci, f, d, k):
   return s
 
 
-ANGLE = [False]   # the HondaClarityAngleMode setting as card's startup hook would read it
+ANGLE = [False]   # the HondaMepsAngleMode setting as card's startup hook would read it
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def clarity(fw=MODIFIED, candidate=CAR.HONDA_CLARITY):
 
 
 def ready(ci, n=8):
-  """Feed 0x0E MODE 1 status frames and 0x6A2 linear-angle frames until the interlock reports angle_ready and the linear
+  """Feed 0x15 MODE 1 status frames and 0x6A2 linear-angle frames until the interlock reports angle_ready and the linear
   angle is fresh (CarController sends targets only then)."""
   from opendbc.car.honda.tests.test_linear_angle import lin_frame
   f = Feed(ci)
@@ -73,7 +73,7 @@ def standby(f):
   return f[0:2] == bytes(2) and f[2] == meps_protocol.V3_STANDBY and f[3] == 0
 
 
-DRIVE, YIELD = meps_protocol.v3_byte2(True), meps_protocol.v3_byte2(False)
+DRIVE, YIELD = meps_protocol.V3_DRIVE, 0x0C   # YIELD (the prototype builds' frame) is never sent
 
 
 def e4(ci, lat, angle_des, measured, v=10.0, pressed=False, t=[2_000_000_000]):
@@ -98,7 +98,7 @@ def test_dbc_and_protocol_decode_every_emulator_frame():
       assert ADDR in cp.update([(t, [(ADDR, d, 0)])]), (name, d.hex())   # checksum and counter valid
       vl = cp.vl["EPS_CAL_STATUS"]
       got = meps_protocol.decode_layout4(vl)
-      assert meps_protocol.is_layout4(vl) and got["build"] == 0x0E
+      assert meps_protocol.is_layout4(vl) and got["build"] == 0x15
       assert (got["fault"], got["steering"], got["clamp"], got["lkas"], got["mode"], got["reason"]) == \
              (bool(d[0] & 0x40), bool(d[0] & 0x20), bool(d[0] & 0x10), (d[0] >> 2) & 3, d[0] & 3, d[2] & 0xF), (name, d.hex())
       assert vl["ANGLE_REF"] == pytest.approx(-0.1 * struct.unpack(">h", d[3:5])[0])
@@ -120,16 +120,16 @@ def test_emulator_runs_show_the_expected_reasons():
 
 def test_angle_setting_selects_angle_mode_on_modified_clarity_only(angle_file):
   ci = clarity()
-  assert ci.CP.flags & HondaFlags.CLARITY_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
+  assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
   assert ci.CC.angle_sender is not None and ci.CS.eps_cal_status.angle
   stock = clarity(b'39990-TRW-A020\x00\x00')
-  assert not stock.CP.flags & HondaFlags.CLARITY_ANGLE_MODE and stock.CP.steerControlType == structs.CarParams.SteerControlType.torque
+  assert not stock.CP.flags & HondaFlags.MEPS_ANGLE_MODE and stock.CP.steerControlType == structs.CarParams.SteerControlType.torque
   assert stock.CC.angle_sender is None
 
 
 def test_angle_setting_off_keeps_torque_mode():
   ci = clarity()
-  assert not ci.CP.flags & HondaFlags.CLARITY_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
+  assert not ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
   assert ci.CC.angle_sender is None and not ci.CS.eps_cal_status.angle
 
 
@@ -291,9 +291,9 @@ def test_no_engage_while_the_wheel_is_beyond_the_limit(angle_file):
   assert struct.unpack(">h", f[0:2])[0] / cam.RAW_PER_DEG == pytest.approx(cam.angle_limit(30.0, True), abs=0.06)
 
 
-def test_driver_press_yields_and_release_resumes_from_the_wheel(angle_file):
-  # a press: YIELD (the EPS drops the loop's authority to 0 at once) with the target following the wheel; the release:
-  # DRIVE at once, the target walks from the wheel to the plan
+def test_driver_press_changes_nothing_in_the_frames(angle_file):
+  # build 0x15 owns the override law: a press keeps the frames DRIVE with the plan as the target (never YIELD, no follow of the
+  # wheel); the EPS lets go of the wheel by itself
   ci = clarity(); ready(ci)
   e4(ci, False, 0.0, 0.0)
   for _ in range(100):
@@ -301,15 +301,11 @@ def test_driver_press_yields_and_release_resumes_from_the_wheel(angle_file):
   assert f[2] == DRIVE
   for _ in range(50):
     _, f = e4(ci, True, 10.0, -5.0, pressed=True)
-    assert f[2] == YIELD and f[3] == 0
-  assert struct.unpack(">h", f[0:2])[0] / cam.RAW_PER_DEG == pytest.approx(-5.0, abs=0.051)   # the target reached the wheel
-  outs = [e4(ci, True, 10.0, -5.0)[1] for _ in range(300)]               # released: from the wheel, faded in
-  a = [struct.unpack(">h", f[0:2])[0] / cam.RAW_PER_DEG for f in outs]
-  assert all(f[2] == DRIVE for f in outs) and a[0] == pytest.approx(-5.0, abs=0.051)
-  steps = np.abs(np.diff(a))
-  assert steps[:10].max() <= 0.11                                        # no snap: the target starts at rest (0.1 deg raw)
-  assert steps.max() <= float(np.interp(10.0, cam._VT, cam.TARGET_RATE_DEG_S)) * 0.01 + 0.051
-  assert a[-1] == pytest.approx(10.0, abs=0.051)
+    assert f[2] == DRIVE and f[3] == 0
+  assert struct.unpack(">h", f[0:2])[0] / cam.RAW_PER_DEG == pytest.approx(10.0, abs=0.5)
+  for _ in range(300):
+    _, f = e4(ci, True, 10.0, -5.0)
+    assert f[2] == DRIVE
 
 
 def test_fault_mid_drive_stops_the_target_at_once(angle_file):
@@ -353,7 +349,7 @@ def test_loop_not_running_without_a_request_is_not_a_fault(angle_file):
 def test_angle_mode_sets_the_panda_angle_bit():
   from opendbc.car.honda.stock_aol import qualified
   from opendbc.car.honda.values import HondaSafetyFlags
-  bit = int(HondaSafetyFlags.CLARITY_ANGLE)
+  bit = int(HondaSafetyFlags.MEPS_ANGLE)
   off = cam.apply_angle_mode(params(CAR.HONDA_CLARITY, [eps(MODIFIED)]), False)
   on = cam.apply_angle_mode(params(CAR.HONDA_CLARITY, [eps(MODIFIED)]), True)
   stock = cam.apply_angle_mode(params(CAR.HONDA_CLARITY, [eps(b'39990-TRW-A020\x00\x00')]), True)
@@ -395,7 +391,7 @@ def test_angle_mode_with_a_pedal_qualifies_like_the_pedal_alone():
   assert qualified(cps[0]) and qualified(cps[1])
   assert interceptor_qualified(cps[0]) and interceptor_qualified(cps[1])
   # the angle bit must match the flag, on both checks
-  cps[1].safetyConfigs[-1].safetyParam &= ~int(HondaSafetyFlags.CLARITY_ANGLE)
+  cps[1].safetyConfigs[-1].safetyParam &= ~int(HondaSafetyFlags.MEPS_ANGLE)
   assert not qualified(cps[1]) and not interceptor_qualified(cps[1])
 
 
@@ -426,8 +422,9 @@ NOT_ANGLE_CAPABLE = {
   "unknown layout-4 build claiming MODE 1": [v4(build=0x0F, counter=k % 4) for k in range(10)],
   "v2 build 0x0B in MODE 1": [v4(build=0x0B, counter=k % 4) for k in range(10)],
   "v2 build 0x0D in MODE 1": [v4(build=0x0D, counter=k % 4) for k in range(10)],
-  "0x0E still in stock mode (switch pending)": [v4(mode=0, steering=False, reason=2, counter=k % 4) for k in range(10)],
-  "0x0E in MODE 1 with the FAULT bit": [v4(fault=True, steering=False, reason=5, counter=k % 4) for k in range(10)],
+  "prototype build 0x0E in MODE 1": [v4(build=0x0E, counter=k % 4) for k in range(10)],
+  "0x15 still in stock mode (switch pending)": [v4(mode=0, steering=False, reason=2, counter=k % 4) for k in range(10)],
+  "0x15 in MODE 1 with the FAULT bit": [v4(fault=True, steering=False, reason=5, counter=k % 4) for k in range(10)],
 }
 
 
@@ -441,10 +438,9 @@ def test_no_angle_request_unless_the_build_reports_angle_support(angle_file, sta
     assert standby(d), (state, d.hex())                # no target, no request: STANDBY, which any other build ignores
 
 
-@pytest.mark.parametrize("setting", [dict(fade_down_s=1.0), dict(assist_during_override=True), dict(torque_scale=0.5)])
-def test_press_yields_whatever_the_torque_mode_settings(angle_file, setting):
-  # Override Fade Down / Assist During Override / Torque During Override shape a press in torque mode; angle mode always
-  # yields (and the Night Star page hides those rows in angle mode)
+@pytest.mark.parametrize("setting", [dict(), dict(min_steer_speed_mph=0), dict(angle_rate_limit_deg_s=0.0)])
+def test_press_never_yields_whatever_the_angle_settings(angle_file, setting):
+  # the EPS owns the override law: the frames stay DRIVE whatever the angle-mode settings say (there are no override settings)
   import dataclasses
   from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
   ci = clarity(); ready(ci)
@@ -455,25 +451,20 @@ def test_press_yields_whatever_the_torque_mode_settings(angle_file, setting):
   assert f[2] == DRIVE
   for _ in range(50):
     _, f = e4(ci, True, 10.0, -5.0, pressed=True)
-    assert f[2] == YIELD and f[3] == 0
+    assert f[2] == DRIVE and f[3] == 0 and f[2] != YIELD
 
 
-@pytest.mark.parametrize("fade_up", [0.0, 0.5, 3.0])
-def test_engage_fade_follows_override_fade_up(angle_file, fade_up):
-  import dataclasses
-  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+def test_engage_fade_is_the_fixed_engage_time(angle_file):
+  # the angle engage fade is cam.ENGAGE_FADE_S (there is no Override Fade Up setting any more)
+  fade_up = cam.ENGAGE_FADE_S
   ci = clarity(); ready(ci)
-  ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, fade_up_s=fade_up)})()
   e4(ci, False, 0.0, 0.0, v=5.0)
   ex = ci.CC.angle_sender; w = []; prev = 0.0
   for _ in range(600):
     e4(ci, True, 350.0, 0.0, v=5.0); w.append(abs(ex.apply_angle - prev) / 0.01); prev = ex.apply_angle
   full = min(float(np.interp(5.0, cam._VT, cam.TARGET_RATE_DEG_S)), float(np.interp(5.0, cam._V, cam.ANGLE_STEP_DEG)) / 0.01)
   t_full = next(k for k, x in enumerate(w) if x >= 0.99 * full) * 0.01      # first time the full rate is reached
-  if fade_up == 0.0:
-    assert t_full < 0.5                                                  # only the acceleration limit
-  else:
-    assert t_full >= 0.6 * fade_up                                       # the limits fade over the setting
+  assert t_full >= 0.6 * fade_up                                         # the limits fade over ENGAGE_FADE_S
 
 
 @pytest.mark.parametrize("limit", [0.0, 40.0])
@@ -482,8 +473,7 @@ def test_steering_angle_rate_limit_caps_the_target_in_carcontroller(angle_file, 
   import dataclasses
   from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
   ci = clarity(); ready(ci)
-  ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, angle_rate_limit_deg_s=limit,
-                                                                                          fade_up_s=0.0)})()
+  ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, angle_rate_limit_deg_s=limit)})()
   e4(ci, False, 0.0, 0.0, v=5.0)
   ex = ci.CC.angle_sender; w = []; prev = 0.0
   for _ in range(400):
@@ -512,7 +502,7 @@ def test_ptm2_id_is_the_same_modified_clarity():
 
 def test_ptm2_id_gets_angle_mode(angle_file):
   ci = clarity(PTM2)
-  assert ci.CP.flags & HondaFlags.CLARITY_ANGLE_MODE and ci.CC.angle_sender is not None
+  assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CC.angle_sender is not None
 
 
 # --- effort fade: sent = wheel + w * (trajectory - wheel), w smoothstep 0 -> 1 over engage_s ---
@@ -585,10 +575,10 @@ def test_angle_mode_threshold_curve():
 
 def test_default_levels_match_the_old_single_setting():
   # the old 2000 setting scaled 0.78 / 0.84 / 1.0 at 5 / 15 / 45 deg, and a press ended under 0.4 of that
-  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS, angle_mode_threshold
+  from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, angle_mode_threshold
   for a, old in ((0, 0.78), (15, 0.84), (45, 1.0)):
-    assert angle_mode_threshold(DEFAULT_SETTINGS.override_start_torque, a) == pytest.approx(2000 * old, rel=0.005)
-    assert angle_mode_threshold(DEFAULT_SETTINGS.override_end_torque, a) == pytest.approx(0.4 * 2000 * old, rel=0.005)
+    assert angle_mode_threshold(ANGLE_OVERRIDE_START_TORQUE, a) == pytest.approx(2000 * old, rel=0.005)
+    assert angle_mode_threshold(ANGLE_OVERRIDE_END_TORQUE, a) == pytest.approx(0.4 * 2000 * old, rel=0.005)
 
 
 def _press_at(ci, angle, torque, n=6):
@@ -605,30 +595,27 @@ def _press_at(ci, angle, torque, n=6):
 _press_at.t, _press_at.c = 3_000_000_000, 0
 
 
-def test_angle_mode_press_threshold_follows_the_angle(angle_file):
-  import dataclasses
-  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+def test_angle_mode_press_threshold_follows_the_angle_on_the_fixed_defaults(angle_file):
+  # the EPS owns the override law: the press detector (it only reports) runs on the fixed levels 1560 / 624, 1.28 x from 45 deg
   ci = clarity()
-  ci.CS.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, override_start_torque=1300,
-                                                                                          override_end_torque=500)})()
-  assert _press_at(ci, 2.0, 1400)              # near center 1400 > 1300: a press
-  assert _press_at(ci, 2.0, 550, n=50)         # still above the end level: still pressed
-  assert not _press_at(ci, 2.0, 450, n=12)     # under the end level for 0.1 s: released
-  assert not _press_at(ci, 60.0, 1400)         # 60 deg: 1400 < 1664, not a press
-  assert _press_at(ci, 60.0, 1700)
-  assert _press_at(ci, 60.0, 700, n=50)        # 60 deg: the end level rises too (500 -> 640)
-  assert not _press_at(ci, 60.0, 600, n=12)
+  assert not hasattr(ci.CS, "modified_eps_settings")
+  assert not _press_at(ci, 2.0, 1400)          # 1400 < 1560
+  assert _press_at(ci, 2.0, 1700)              # near center 1700 > 1560: a press
+  assert _press_at(ci, 2.0, 700, n=50)         # still above the end level 624: still pressed
+  assert not _press_at(ci, 2.0, 500, n=12)     # under the end level for 0.1 s: released
+  assert not _press_at(ci, 60.0, 1900)         # 60 deg: 1560 x 1.28 = 1997, 1900 is not a press
+  assert _press_at(ci, 60.0, 2100)
+  assert _press_at(ci, 60.0, 850, n=50)        # 60 deg: the end level rises too (624 -> 799): still above at 850
+  assert not _press_at(ci, 60.0, 750, n=12)
 
 
-def test_torque_mode_press_threshold_ignores_the_angle():
-  import dataclasses
-  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
-  ci = clarity()                                # Angle Mode off: torque mode
-  ci.CS.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, override_start_torque=1660)})()
-  assert not _press_at(ci, 2.0, 1400)
-  assert _press_at(ci, 60.0, 1700)             # torque mode: the setting at every angle
+def test_torque_mode_press_threshold_is_the_stock_threshold_at_every_angle():
+  ci = clarity()                                # Angle Mode off: stock torque mode, the stock threshold (1200)
+  assert not _press_at(ci, 2.0, 1100)
+  assert _press_at(ci, 2.0, 1300)
   assert not _press_at(ci, 60.0, 0, n=150)
-  assert not _press_at(ci, 60.0, 1650)
+  assert _press_at(ci, 60.0, 1300)             # no angle scaling
+  assert not _press_at(ci, 60.0, 1100)
 
 
 def test_only_v3_and_torque_frames_are_packed():

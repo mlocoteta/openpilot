@@ -1,20 +1,16 @@
-"""modified-EPS steering in the car controller, the steering-pressed threshold, and the VSA yaw decode."""
-from dataclasses import replace
-from types import SimpleNamespace
-
+"""angle-mode press detector (fixed levels), the angle-capable-EPS flag, and the VSA yaw decode."""
 import pytest
 
-from opendbc.car import Bus, structs
+from opendbc.car import Bus
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import yaw_rate
-from opendbc.car.honda.carcontroller import CarController
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car import DT_CTRL
-from opendbc.car.honda.modified_eps import (DEFAULT_SETTINGS, RELEASE_HOLD_S, ModifiedEpsSteering,
-                                            SteeringPressedHysteresis, get_eps_modified_steering_pressed,
-                                            lane_change_nudge_torque, modified_eps, steering_pressed_threshold)
-from opendbc.car.honda.values import CAR, DBC, HondaFlags
+from opendbc.car.honda.modified_eps import (ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, DEFAULT_SETTINGS, RELEASE_HOLD_S,
+                                            SteeringPressedHysteresis, lane_change_nudge_torque, modified_eps,
+                                            steering_pressed_threshold)
+from opendbc.car.honda.values import CAR, HondaFlags
 from opendbc.car.honda.yaw_rate import YawRateCalibration, get_yaw_rate_calibration
 
 
@@ -22,12 +18,6 @@ def _modified_cp(car=CAR.HONDA_CLARITY):
   CP = CarInterface.get_non_essential_params(car)
   CP.flags |= int(HondaFlags.EPS_MODIFIED)
   return CP
-
-
-def test_the_controllers_follow_carstates_press_in_either_direction():
-  assert get_eps_modified_steering_pressed(True, 1500.0, 0.8, 0.0, False)[1]   # along the command: no 0.28 s hold
-  assert get_eps_modified_steering_pressed(True, -1500.0, 0.8, 0.0, False)[1]
-  assert not get_eps_modified_steering_pressed(False, 1500.0, 0.8, 1.0, True)[1]
 
 
 def _press(torques, start=2000.0, end=800.0):
@@ -57,9 +47,11 @@ def test_the_end_level_is_the_setting_and_never_above_the_start():
   assert not _press([2100.0] + [1900.0] * 40, end=2500.0)[-1]         # an end level above the start acts as the start
 
 
-def test_defaults_are_the_old_levels_near_centre():
+def test_angle_mode_levels_are_the_old_levels_near_centre_and_not_settings():
   # the old single 2000 setting: 0.78 x near centre in angle mode, ended under 0.4 of that
-  assert DEFAULT_SETTINGS.override_start_torque == 1560 and DEFAULT_SETTINGS.override_end_torque == 624
+  assert ANGLE_OVERRIDE_START_TORQUE == 1560 and ANGLE_OVERRIDE_END_TORQUE == 624
+  assert not hasattr(DEFAULT_SETTINGS, "override_start_torque") and not hasattr(DEFAULT_SETTINGS, "fade_up_s")
+  assert set(DEFAULT_SETTINGS.__dataclass_fields__) == {"min_steer_speed_mph", "angle_rate_limit_deg_s"}
 
 
 def test_the_hold_restarts_when_the_torque_comes_back():
@@ -74,104 +66,17 @@ def test_carstate_uses_the_hysteresis_only_on_a_modified_eps():
   assert not CarState(CarInterface.get_non_essential_params(CAR.HONDA_CLARITY)).modified_eps
 
 
-def test_only_a_modified_eps_gets_the_steering_stage_and_threshold():
+def test_only_a_modified_eps_gets_the_threshold_and_nudge():
   stock = CarInterface.get_non_essential_params(CAR.HONDA_CLARITY)
   assert not modified_eps(stock)
-  assert CarController(DBC[stock.carFingerprint], stock).modified_eps_steering is None
   assert lane_change_nudge_torque(stock) is None
 
   CP = _modified_cp()
-  assert CarController(DBC[CP.carFingerprint], CP).modified_eps_steering is not None
-  assert steering_pressed_threshold(CP, DEFAULT_SETTINGS.override_start_torque) == 1560
+  assert not hasattr(__import__("opendbc.car.honda.carcontroller", fromlist=["CarController"]).CarController, "modified_eps_steering")
+  assert steering_pressed_threshold(CP, ANGLE_OVERRIDE_START_TORQUE) == 1560
   assert steering_pressed_threshold(CP, 1840) == 1840
   assert steering_pressed_threshold(CP, 0) == 1200          # 0 keeps the stock threshold
   assert lane_change_nudge_torque(CP) == 1200
-
-
-class TestHondaSteeringCommandFidelity:
-  """actuatorsOutput.torque may differ from actuators.torque ONLY when the car cannot deliver it.
-
-  controlsd infers steer_limited_by_safety from that difference and uses it to freeze the lateral integrator, so any
-  comfort shaping applied on this path is indistinguishable from safety limiting.
-  """
-
-  SETTINGS = replace(DEFAULT_SETTINGS, fade_down_s=0.0)
-  SOFT = replace(DEFAULT_SETTINGS, fade_down_s=0.15)
-
-  @staticmethod
-  def _cc(torque, lat_active=True):
-    CC = structs.CarControl.new_message()
-    CC.latActive = lat_active
-    CC.actuators.torque = torque
-    return CC
-
-  @staticmethod
-  def _cs(v_ego=20.0, steering_pressed=False):
-    return SimpleNamespace(out=SimpleNamespace(vEgo=v_ego, steeringPressed=steering_pressed, steeringTorque=0.0))
-
-  def _drive(self, steering, torques, settings=None, **cs_kwargs):
-    settings = settings or self.SETTINGS
-    return [steering.update(self._cc(t), self._cs(**cs_kwargs), settings)[0] for t in torques]
-
-  def _ready(self):
-    steering = ModifiedEpsSteering()
-    self._drive(steering, [0.0] * 200)  # let the engage ramp finish
-    return steering
-
-  def test_command_is_delivered_unchanged_once_the_override_ramp_is_up(self):
-    commands = [0.10, 0.35, -0.20, 0.80, -0.75, 0.0]
-    assert self._drive(self._ready(), commands) == pytest.approx(commands)
-
-  def test_a_moving_command_is_not_reported_as_limited(self):
-    ramp = [0.01 * n for n in range(60)]  # 1.0 authority/s
-    delivered = self._drive(self._ready(), ramp)
-    assert all(abs(cmd - out) <= 1e-2 for cmd, out in zip(ramp, delivered, strict=True))
-
-  def test_min_steer_speed_zeroing_is_reported_as_limited(self):
-    assert self._drive(ModifiedEpsSteering(), [0.5], v_ego=0.0) == [0.0]
-
-  def test_override_cut_is_reported_as_limited(self):
-    # a press cuts on its first frame, whichever way the driver pushes
-    assert abs(0.5 - self._drive(self._ready(), [0.5], steering_pressed=True)[0]) > 1e-2
-
-  def test_a_hard_cut_drops_the_request_at_once(self):
-    assert DEFAULT_SETTINGS.fade_down_s == 0.0   # the soft cut is opt-in (HondaOverrideFadeDownSecs)
-    torque, lkas, _ = self._ready().update(self._cc(0.5), self._cs(steering_pressed=True), DEFAULT_SETTINGS)
-    assert torque == 0.0 and not lkas
-
-  def test_a_soft_cut_eases_the_torque_out_with_the_request_on(self):
-    steering, settings = self._ready(), self.SOFT
-    self._drive(steering, [0.5] * 10, settings)
-    out = [steering.update(self._cc(0.5), self._cs(steering_pressed=True), settings) for _ in range(40)]
-    torques = [t for t, _, _ in out]
-    fade = round(settings.fade_down_s / DT_CTRL)
-    assert torques[0] == pytest.approx(0.5 * (1.0 - DT_CTRL / settings.fade_down_s))
-    assert all(a > b for a, b in zip(torques[:fade], torques[1:fade], strict=False))
-    assert all(t == 0.0 for t in torques[fade:])
-    assert all(lkas for _, lkas, _ in out[:fade - 1]) and not any(lkas for _, lkas, _ in out[fade:])
-
-  def test_a_soft_cut_spreads_a_step_in_the_command(self):
-    # the lateral controller drops its feedforward on a press: that step must not reach the wheel at once
-    steering, settings = self._ready(), self.SOFT
-    self._drive(steering, [0.6] * 10, settings)
-    torques = [steering.update(self._cc(-0.2), self._cs(steering_pressed=True), settings)[0] for _ in range(30)]
-    steps = [abs(b - a) for a, b in zip([0.6] + torques, torques, strict=False)]
-    assert max(steps) <= DT_CTRL / settings.fade_down_s + 1e-9
-    assert torques[-1] == 0.0
-
-  def test_assist_during_override_keeps_the_request_through_the_press(self):
-    steering, settings = self._ready(), replace(self.SOFT, assist_during_override=True, torque_scale=0.3)
-    out = [steering.update(self._cc(0.5), self._cs(steering_pressed=True), settings) for _ in range(60)]
-    assert all(lkas for _, lkas, _ in out)
-    assert out[-1][0] == pytest.approx(0.15)
-
-  def test_the_car_controller_sends_the_command_through_the_stage(self):
-    CP = _modified_cp()
-    controller = CarController(DBC[CP.carFingerprint], CP)
-    controller.modified_eps_settings = SimpleNamespace(current=lambda: self.SETTINGS)
-    for _ in range(200):
-      controller.modified_eps_steering.update(self._cc(0.0), self._cs(), self.SETTINGS)
-    assert controller.modified_eps_steering.update(self._cc(0.4), self._cs(), self.SETTINGS)[0] == pytest.approx(0.4)
 
 
 @pytest.mark.parametrize("car, frame, yaw_deg_s", [

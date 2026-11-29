@@ -1,6 +1,6 @@
 """0xE4 in torque mode: byte 3 always 0 and no angle marker (byte 2 bits 3:2 = 3 is protocol v3's angle frame, which a torque
 frame never carries). The mode-switch builds (P1 byte-3 PTM flag, MM 0x02) are no longer supported. Angle mode's frames are
-in test_clarity_angle_mode.py / test_meps_v3.py."""
+in test_honda_meps_angle_mode.py / test_honda_meps_v3.py."""
 import pytest
 
 from opendbc.car import structs

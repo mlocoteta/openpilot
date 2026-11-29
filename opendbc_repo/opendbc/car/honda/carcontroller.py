@@ -6,11 +6,11 @@ from opendbc.car import Bus, DT_CTRL, rate_limit, make_tester_present_msg, struc
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import hondacan
 from opendbc.car.honda.angle_profiles import angle_profile
-from opendbc.car.honda.clarity_angle_mode import AngleModeSender, angle_mode, beyond_limit, sender_follow
+from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
-from opendbc.car.honda.modified_eps import ModifiedEpsSteering, below_min_steer_speed, current_settings, get_eps_modified_steering_pressed, modified_eps  # noqa: F401
+from opendbc.car.honda.modified_eps import below_min_steer_speed, current_settings
 from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command, qualified as interceptor_qualified
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, qualified as bosch_long_qualified
 from opendbc.car.honda import pcm_acc
@@ -139,16 +139,11 @@ class CarController(CarControllerBase):
     self.bcan_blinker = BcanBlinker() if CP.flags & HondaFlags.HAS_BSM else None
     self.bcan_blinker_settings = None
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
-    # every modified-EPS Honda steers through ModifiedEpsSteering (override detector and fade, minimum steer
-    # speed, opt-in rate limit). It replaces 7.0's Civic Bosch-only ModifiedCivicSteering, whose torque low-pass here
-    # read as safety limiting in controlsd and froze the lateral integrator. openpilot attaches modified_eps_settings.
-    self.modified_eps_steering = ModifiedEpsSteering() if modified_eps(CP) else None
-    # angle mode (protocol v3, build 0x0E on, meps/protocol.py): a profile car (angle_profiles.py) is linear from the
+    # angle mode (protocol v3, build 0x15, meps/protocol.py): a profile car (angle_profiles.py) is linear from the
     # start, with the sender's limits from panda's row for it
     self.angle_sender = AngleModeSender(angle_profile(CP)) if angle_mode(CP) else None
     self.apply_angle_raw = 0
-    self.angle_yield = False  # the driver overrides this frame (YIELD, target follows the wheel)
-    self.modified_eps_settings = None
+    self.modified_eps_settings = None   # openpilot attaches the angle-mode settings (Min Steer Speed, rate limit)
     # Clarity with an interceptor: the PCM stays in ACC while openpilot is engaged (honda/pcm_acc.py)
     self.keep_pcm_acc = pcm_acc.qualified(CP)
     self.standstill_hold = pcm_acc.StandstillHold()
@@ -232,20 +227,14 @@ class CarController(CarControllerBase):
       # Accord angle-loop EPS: the angle setpoint takes the place of the torque command in the 0xE4 STEER_TORQUE field
       apply_angle, apply_torque = self._update_angle(CC, CS)
       limited_torque, lkas_active = 0.0, CC.latActive
-    elif self.modified_eps_steering is not None:
-      limited_torque, lkas_active, meps_pressed = self.modified_eps_steering.update(CC, CS, current_settings(self.modified_eps_settings))
-      if self.angle_sender is not None:
-        # Angle mode keeps steering through an override: while the driver presses the frames say YIELD (the EPS drops the
-        # loop's authority to 0 at once, the stock arm-2 abort) and the sent target follows the wheel; on the release DRIVE
-        # comes back at once and the target walks from the wheel to the plan over Override Fade Up. Override Fade Down,
-        # Torque During Override and Assist During Override are torque-mode settings and do not apply here.
-        mset = current_settings(self.modified_eps_settings)
-        self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
-        pressed = bool(meps_pressed or CS.out.steeringPressed)
-        # a release with the wheel past panda's 3.6 m/s^2 angle keeps yielding until the wheel is back inside
-        held = self.angle_yield and self.angle_sender.sent_active and beyond_limit(self.angle_sender, CS.out.steeringAngleDeg, CS.out.vEgo)
-        self.angle_yield = pressed or held
-        lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
+    elif self.angle_sender is not None:
+      # Build 0x15 owns the whole override law (authority law and backstop inside the EPS): a driver press changes nothing
+      # here, the frames stay DRIVE with the plan as the target and the EPS lets go of the wheel by itself. Angle Mode off or
+      # no angle build announced has no angle sender: that is the stock torque path below.
+      limited_torque = 0.0
+      mset = current_settings(self.modified_eps_settings)
+      self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
+      lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
     else:
       limited_torque = rate_limit(torque_cmd, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
                                   self.params.STEER_DELTA_UP * DT_CTRL)
@@ -285,21 +274,16 @@ class CarController(CarControllerBase):
     # Send steering command.
     v3_byte2 = None
     if self.angle_sender is not None:
-      # protocol v3 (meps/protocol.py, build 0x0E on): angle frames carry the marker in byte 2 (bits 3:2 = 3, request 0)
-      # with DRIVE / YIELD in bit 6; byte 3 stays 0; STANDBY (0x0D, target 0) while not steering. Authority is binary:
-      # YIELD = 0 at once in the EPS, DRIVE = the EPS's own slew; the resume is shaped by the target (effort fade).
-      # Targets go out only while 0x6A4 reports a v3 build ready (angle_ready); any other firmware ignores these frames
+      # protocol v3 (meps/protocol.py, build 0x15): angle frames carry the marker in byte 2 (0x4C DRIVE: bits 3:2 = 3, request
+      # 0, bit 6); byte 3 stays 0; STANDBY (0x0D, target 0) while not steering. Never a YIELD frame: the EPS owns the override
+      # law. Targets go out only while 0x6A4 reports the v3 build ready (angle_ready); any other firmware ignores these frames
       # (request 0) and eps_cal_status faults it, so nothing steers.
       settings = current_settings(self.modified_eps_settings)
       self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
-      if lkas_active and angle_ready and self.angle_yield and self.angle_sender.sent_active:
-        self.apply_angle_raw, sent = sender_follow(self.angle_sender, CS.out.steeringAngleDeg, CS.out.steeringRateDeg,
-                                                   CS.out.vEgo), True
-      else:
-        self.apply_angle_raw, sent = self.angle_sender.update(
-          lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
-          CS.out.steeringRateDeg, settings.fade_up_s, rate_limit_deg_s=settings.angle_rate_limit_deg_s)
-      v3_byte2 = meps_protocol.v3_byte2(not self.angle_yield) if sent else meps_protocol.V3_STANDBY
+      self.apply_angle_raw, sent = self.angle_sender.update(
+        lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
+        CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s)
+      v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent
       CS.eps_cal_status.note_angle_request(sent)

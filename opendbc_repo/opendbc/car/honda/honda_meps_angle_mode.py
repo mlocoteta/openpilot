@@ -1,19 +1,20 @@
-"""Angle mode: openpilot sends a steering-wheel angle target in 0xE4 to an angle-mode EPS build, protocol v3 only (build 0x0E
-on; meps/protocol.py, rwd-xray lab/PROTOCOL_V3_20261125.md). Older angle builds (v1 0x04-0x0A, v2 0x0B-0x0D) are no longer
-supported: eps_cal_status faults them ("unsupported_build" / "unknown_build") and nothing steers.
+"""Angle mode: openpilot sends a steering-wheel angle target in 0xE4 to an angle-mode EPS build, protocol v3 only, build 0x15
+(meps/protocol.py, rwd-xray lab/PROTOCOL_V3_20261125.md). Every other build (v1 0x04-0x0A, v2 0x0B-0x0D, the prototypes
+0x0E-0x14, a build this openpilot does not know yet) is unsupported: eps_cal_status faults it ("unsupported_build" /
+"unknown_build") and nothing steers. The EPS owns the whole driver-override law, so openpilot never sends YIELD.
 
 Chosen at startup by the setting ANGLE_MODE_PARAM (Night Star / Galaxy row "Angle Mode", default on): card's startup
-hook (openpilot starpilot/car/honda/clarity_angle_mode.py) calls apply_angle_mode, which on a car with an angle-mode EPS
-image sets HondaFlags.CLARITY_ANGLE_MODE and steerControlType = angle. Off: the angle image runs its stock torque mode
+hook (openpilot starpilot/car/honda/honda_meps_angle_mode.py) calls apply_angle_mode, which on a car with an angle-mode EPS
+image sets HondaFlags.MEPS_ANGLE_MODE and steerControlType = angle. Off: the angle image runs its stock torque mode
 with the stock tune (torque frames; the v3 front end reads any non-angle frame as stock mode). On a Clarity whose EPS is
 not a v3 build, the 0x6A4 interlock never reports ready, so openpilot faults and sends no steering.
 
 0xE4 in angle mode (every frame, 100 Hz; CarController, hondacan._create_steering_control_v3):
-  steering: byte 2 = 0x4C DRIVE / 0x0C YIELD (bits 3:2 = 3 with the request bit 0 mark an angle frame), bytes 0-1 the
-           target, byte 3 0. Only while the EPS reports in 0x6A4 that it runs MODE 1 (eps_cal_status.angle_ready) and
+  steering: byte 2 = 0x4C DRIVE (bits 3:2 = 3 with the request bit 0 mark an angle frame; never the 0x0C YIELD frame),
+           bytes 0-1 the target, byte 3 0. Only while the EPS reports in 0x6A4 that it runs MODE 1 (eps_cal_status.angle_ready) and
            lateral is active.
   otherwise: STANDBY, byte 2 = 0x0D with target 0, so the EPS selects its angle table set at LKAS idle.
-Panda (safety bit HondaSafetyFlags.CLARITY_ANGLE, honda.h): the marker only as STANDBY while lateral is not allowed; the
+Panda (safety bit HondaSafetyFlags.MEPS_ANGLE, honda.h): the marker only as STANDBY while lateral is not allowed; the
   request bit never in angle mode. Steering: the standard angle rule of the other angle brands, |target| <= the
   3.6 m/s^2 angle (std_angle_limit) and per-frame step <= the 3.6 m/s^3 jerk step (std_angle_step), at speed - 1 m/s,
   with the last target reset to the measured angle after a blocked frame or while not steering. No exemptions: the
@@ -29,10 +30,10 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
     the target so it never overshoots
   - the Steering Angle Rate Limit setting (HondaEpsAngleRateLimit, deg/s, 0 = off; CarController passes it) lowers the
     rate cap further
-  - engage and release after an override: the trajectory starts at the measured angle and wheel rate, its limits ramp
-    from ENGAGE_FLOOR to full and the effort fade eases the loop in over Override Fade Up (HondaOverrideFadeUpSecs)
+  - engage: the trajectory starts at the measured angle and wheel rate, its limits ramp
+    from ENGAGE_FLOOR to full and the effort fade eases the loop in over ENGAGE_FADE_S (no override setting shapes it)
   - |desired| <= panda's 3.6 m/s^2 angle; the sent angle never moves more than panda's 3.6 m/s^3 jerk step per frame
-  - override: YIELD, the target follows the wheel (sender_follow)
+  - override: nothing changes, the target stays the plan and the EPS lets go of the wheel by itself
   - not active: the target is the measured angle (the Tesla pattern), so the first target the EPS sees equals its own
     angle.
 """
@@ -44,7 +45,7 @@ from opendbc.car.lateral import ISO_LATERAL_ACCEL
 from opendbc.car.honda.angle_profiles import AngleProfile, angle_profile, own_geometry, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, is_angle_image
 
-ANGLE_MODE_PARAM = "HondaClarityAngleMode"   # BOOL, default "1" (params_keys.h); read once at startup
+ANGLE_MODE_PARAM = "HondaMepsAngleMode"   # BOOL, default "1" (params_keys.h); read once at startup
 RAW_PER_DEG = -10.0           # 0x14A STEER_ANGLE factor is -0.1
 
 # EPS limits (angle_ref.py v3: JUMP, SLEW, AMAX), speed m/s
@@ -76,6 +77,7 @@ _VT = [0., 5., 10., 15., 20., 30.]
 TARGET_RATE_DEG_S = [150., 150., 100., 60., 40., 25.]
 TARGET_ACCEL_DEG_S2 = [450., 600., 450., 300., 225., 180.]    # 1.5 x torque-mode hands-off p99 (11-15 route)
 ENGAGE_S, ENGAGE_FLOOR = 1.5, 0.15    # limits ramp 15% -> 100% after the request rises; ENGAGE_S = default engage time
+ENGAGE_FADE_S = 1.25                  # the engage fade CarController uses (the EPS owns the override law: no override setting shapes it)
 RAW_MAX = 32767
 
 
@@ -102,12 +104,12 @@ def apply_angle_mode(CP, requested: bool):
     # modified-EPS behaviour anywhere (steer maps, PTM calibration, thresholds, controller)
     CP.flags &= ~HondaFlags.EPS_MODIFIED.value
   if requested and angle_build(CP):
-    CP.flags |= HondaFlags.CLARITY_ANGLE_MODE.value
+    CP.flags |= HondaFlags.MEPS_ANGLE_MODE.value
     CP.steerControlType = structs.CarParams.SteerControlType.angle
     # panda's angle rule (honda.h HONDA_PARAM_ANGLE), the standard angle rule: request/payload/target only while lateral
     # is allowed, |target| within the 3.6 m/s^2 angle, per-frame steps within the 3.6 m/s^3 jerk step, the first target
     # within one step of the wheel
-    CP.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.CLARITY_ANGLE.value
+    CP.safetyConfigs[-1].safetyParam |= HondaSafetyFlags.MEPS_ANGLE.value
     profile = angle_profile(CP)
     if profile is not None:
       # a profile car (linear from the start, 0x6A2 the RX check): panda's vehicle-model row, in param bits 15:13. The
@@ -128,7 +130,7 @@ def apply_angle_mode(CP, requested: bool):
 
 
 def angle_mode(CP) -> bool:
-  return bool(CP.flags & HondaFlags.CLARITY_ANGLE_MODE)
+  return bool(CP.flags & HondaFlags.MEPS_ANGLE_MODE)
 
 
 def std_angle_limit(v_ego: float, linear: bool = False, profile: AngleProfile | None = None) -> float:
@@ -237,29 +239,3 @@ class AngleModeSender:
     self.active_frames += 1
     self.sent_active = True
     return angle_to_raw(self.out_angle), True
-
-
-def _follow_step(sender, v_ego: float) -> float:
-  return min(float(np.interp(v_ego, _V, ANGLE_STEP_DEG)), std_angle_step(v_ego, sender.linear, sender.profile))
-
-
-def sender_follow(sender: "AngleModeSender", measured_deg: float, measured_rate_deg_s: float, v_ego: float) -> int:
-  """Protocol v3 YIELD (meps/protocol.py): while the driver overrides, the loop has no authority and the sent target
-  follows the wheel, step-limited (the EPS jump limit and panda's step). The trajectory restarts from the wheel with the
-  engage fade, so on the release the target walks from the wheel to the plan over Override Fade Up (smoothstep effort
-  fade): rwd-xray clarity/CLARITY_ANGLE_MODE_20261117/hand/V3_ANGLE_RAMP_20261124.md."""
-  sender.apply_angle, sender.apply_rate, sender.active_frames = float(measured_deg), float(measured_rate_deg_s), 0
-  step = _follow_step(sender, v_ego)
-  # panda's 3.6 m/s^2 angle is absolute, YIELD frames included: past it the target waits at the limit (the loop has no
-  # authority, so the target only has to pass panda; beyond_limit keeps the frames YIELD until the wheel is back inside)
-  std_lim = std_angle_limit(v_ego, sender.linear, sender.profile)
-  sender.out_angle = float(np.clip(sender.out_angle + np.clip(float(measured_deg) - sender.out_angle, -step, step), -std_lim, std_lim))
-  sender.sent_active = True
-  return angle_to_raw(sender.out_angle)
-
-
-def beyond_limit(sender: "AngleModeSender", measured_deg: float, v_ego: float) -> bool:
-  """The wheel is past panda's 3.6 m/s^2 angle. After a press CarController keeps yielding until it is back inside, so
-  DRIVE never resumes with the loop pulling the wheel in to a clamped target (the engage waits the same way)."""
-  return abs(float(measured_deg)) > std_angle_limit(v_ego, sender.linear, sender.profile)
-

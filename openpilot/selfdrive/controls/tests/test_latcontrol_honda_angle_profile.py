@@ -6,7 +6,7 @@ import math
 import pytest
 
 from opendbc.car import structs
-from opendbc.car.honda import clarity_angle_mode as cam
+from opendbc.car.honda import honda_meps_angle_mode as cam
 from opendbc.car.honda.angle_profiles import OWN_GEOMETRY
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR
@@ -58,7 +58,7 @@ def test_torque_ptm_image_keeps_its_torque_controller():
   assert not isinstance(create_lateral_controller(cp, CarInterface(cp), 0.01, mode=None), LatControlAngle)
 
 
-def test_clarity_angle_mode_uses_the_raw_linear_angle_without_the_vgr_table():
+def test_honda_meps_angle_mode_uses_the_raw_linear_angle_without_the_vgr_table():
   # the Clarity's angle-mode EPS steers in its 0x6A2 raw (rack-linear) angle: StarPilot's LatControlAngle with no VGR
   # table (that table is for Ray's Accord angle-loop EPS, which takes the published angle)
   cp = rdx_cp(fw=b'39990+TRW+A020\x00\x00', candidate=CAR.HONDA_CLARITY)

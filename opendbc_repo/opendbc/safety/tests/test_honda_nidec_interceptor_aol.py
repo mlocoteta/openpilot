@@ -145,7 +145,7 @@ class TestHondaNidecInterceptorAol(TestHondaInterceptor):
     self.assertEqual(self.safety.aol_get_permission_mask(), 0)
 
 
-ANGLE_AOL_WORD = AOL_WORD | int(HondaSafetyFlags.CLARITY_ANGLE)
+ANGLE_AOL_WORD = AOL_WORD | int(HondaSafetyFlags.MEPS_ANGLE)
 
 
 class TestHondaNidecInterceptorAolClarityAngle(TestHondaNidecInterceptorAol):
@@ -170,13 +170,13 @@ class TestHondaNidecInterceptorAolClarityAngle(TestHondaNidecInterceptorAol):
   def steer(self, torque=0x100):
     # a v3 angle frame (DRIVE, 0x4C) at the measured wheel (0); with the angle bit a torque frame (request) is refused.
     # Words without the angle bit keep the parent's torque frame (a target of 0 is "no torque" to the torque rule).
-    if not self.safety_word & int(HondaSafetyFlags.CLARITY_ANGLE):
+    if not self.safety_word & int(HondaSafetyFlags.MEPS_ANGLE):
       return super().steer(torque)
     values = {"STEER_TORQUE": 0, "STEER_TORQUE_REQUEST": 0, "SET_ME_X00": 0x4C, "SET_ME_X00_2": 0}
     return self.tx(self.packer.make_can_msg("STEERING_CONTROL", 0, values))
 
   def test_plain_interceptor_word_has_no_aol(self):
-    self.setup_aol(word=32 | int(HondaSafetyFlags.CLARITY_ANGLE))
+    self.setup_aol(word=32 | int(HondaSafetyFlags.MEPS_ANGLE))
     self.safety.aol_set_host_request(3)
     self.assertEqual(self.safety.aol_get_permission_mask(), 0)
     self.assertFalse(self.steer())

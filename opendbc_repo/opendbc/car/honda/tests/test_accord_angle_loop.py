@@ -65,14 +65,21 @@ def test_angle_fw_selects_angle_control(fw):
   assert CarController({Bus.pt: ACCORD_DBC}, CP).angle_mode
 
 
-@pytest.mark.parametrize("fw", [None, b"39990-TVA-A160\x00\x00", *TORQUE_MOD_FW])
+@pytest.mark.parametrize("fw", TORQUE_MOD_FW)
+def test_torque_ptm_fw_is_dashcam_only(fw):
+  # the torque-PTM images (',' and a digit at the end) are not supported on this branch
+  CP = accord_cp(fw)
+  assert CP.dashcamOnly and not CP.flags & HondaFlags.EPS_MODIFIED and not CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW
+
+
+@pytest.mark.parametrize("fw", [None, b"39990-TVA-A160\x00\x00"])
 def test_other_fw_keeps_torque_control(fw):
   CP = accord_cp(*([] if fw is None else [fw]))
   stock = accord_cp()
   assert CP.steerControlType == SteerControlType.torque
   assert not CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW and not CP.dashcamOnly
-  assert bool(CP.flags & HondaFlags.EPS_MODIFIED) == (fw in TORQUE_MOD_FW)
-  assert list(CP.lateralTuning.pid.kpV) == pytest.approx([0.3] if fw in TORQUE_MOD_FW else [0.6])
+  assert not CP.flags & HondaFlags.EPS_MODIFIED
+  assert list(CP.lateralTuning.pid.kpV) == pytest.approx([0.6])
   assert (CP.steerRatio, CP.steerActuatorDelay) == (stock.steerRatio, stock.steerActuatorDelay)
   assert CP.maxLateralAccel == pytest.approx(get_torque_params()[CAR.HONDA_ACCORD]['MAX_LAT_ACCEL_MEASURED'])
   assert get_honda_vgr_inverse(CP.flags) is None

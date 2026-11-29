@@ -1,7 +1,7 @@
 import math
 
 from openpilot.cereal import log
-from opendbc.car.honda.clarity_angle_mode import angle_mode as honda_angle_mode
+from opendbc.car.honda.honda_meps_angle_mode import angle_mode as honda_angle_mode
 from opendbc.car.honda.steer_ratio import get_honda_vgr_inverse, vgr_linear_to_physical
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.starpilot.car.subaru.angle_tune import _ascent_angle_tracking_target, _ascent_low_speed_angle_target

@@ -1,4 +1,4 @@
-"""SH-2A family linear-angle EPS build 0x0E, protocol v3 (rwd-xray lab/ptm-family SH2A ports) on their angle-profile rows:
+"""SH-2A family linear-angle EPS build 0x15, protocol v3 (rwd-xray lab/ptm-family SH2A ports) on their angle-profile rows:
 Civic (Nidec, row 2: TBA-A030, TEG-A010), Civic Bosch (row 3: TGG-A120, TBA-C020, TBA-C120), CR-V 5G (row 1: TLA-A040,
 TLA-A220), Insight (row 1, shared with the CR-V: TXM-A040).
 
@@ -10,7 +10,7 @@ import pytest
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, structs
-from opendbc.car.honda import clarity_angle_mode as cam
+from opendbc.car.honda import honda_meps_angle_mode as cam
 from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, CAR_ROWS, OWN_GEOMETRY, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.tests import test_rdx_angle_mode as rdx_t
 from opendbc.car.honda.tests.test_modified_eps import eps, params
@@ -45,7 +45,7 @@ def make(car, code, var, kind="angle", angle=True):
 
 class Car(rdx_t.Car):
   """test_rdx_angle_mode.Car with the platform's own DBC and safety model."""
-  def __init__(self, ci, v=10.0, wheel=0.0, send_lin=True, build=0x0E):
+  def __init__(self, ci, v=10.0, wheel=0.0, send_lin=True, build=0x15):
     self.ci, self.v, self.wheel, self.send_lin, self.build = ci, float(v), float(wheel), send_lin, build
     self.ref_latched = 1
     self.bus = rdx_t.CanBus(ci.CP)
@@ -78,9 +78,9 @@ def test_rows_are_the_allocation():
 def test_angle_image_selects_angle_mode_on_its_row(build):
   car, code, var = build
   ci = make(car, code, var)
-  assert ci.CP.flags & HondaFlags.CLARITY_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
+  assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
   sc = ci.CP.safetyConfigs[-1]
-  assert sc.safetyParam & HondaSafetyFlags.CLARITY_ANGLE and (sc.safetyParam & 0xE000) == safety_param_bits(ANGLE_PROFILES[car]) == ROW[car] << 13
+  assert sc.safetyParam & HondaSafetyFlags.MEPS_ANGLE and (sc.safetyParam & 0xE000) == safety_param_bits(ANGLE_PROFILES[car]) == ROW[car] << 13
   bosch = bool(ci.CP.flags & HondaFlags.BOSCH)
   assert sc.safetyModel == (structs.CarParams.SafetyModel.hondaBosch if bosch else structs.CarParams.SafetyModel.hondaNidec)
   assert ci.CP.steerRatio == pytest.approx(OWN_GEOMETRY[car].steer_ratio)
@@ -93,8 +93,8 @@ def test_angle_image_selects_angle_mode_on_its_row(build):
 def test_other_images_and_setting_off_keep_torque_mode(build, kind, angle):
   car, code, var = build
   ci = make(car, code, var, kind, angle)
-  assert not ci.CP.flags & HondaFlags.CLARITY_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
-  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.CLARITY_ANGLE | 0xE000)
+  assert not ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
+  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | 0xE000)
   assert ci.CC.angle_sender is None
 
 
@@ -109,7 +109,7 @@ def test_carstate_angle_is_the_linear_angle(build):
 
 
 def test_build_0e_steers(build):
-  car = Car(make(*build), wheel=3.0, build=0x0E)
+  car = Car(make(*build), wheel=3.0, build=0x15)
   for _ in range(30):
     cs, dat, ok, _ = car.step(True, 3.)
     assert ok
@@ -167,7 +167,7 @@ def test_sender_at_its_clamp_passes_panda(build, v, sign):
 
 @pytest.mark.parametrize("v", [2.2, 20.])
 def test_sender_through_an_override_passes_panda(build, v):
-  # protocol v3: YIELD while pressed with the target following the wheel (inside panda's angle limit), DRIVE after the
+  # build 0x15 (the EPS owns the override law): DRIVE through the press with the target on the plan (the wheel stays inside panda's angle limit), and after the
   # release with the target walking back to the plan
   car, code, var = build
   c = Car(make(car, code, var), v=v)
@@ -180,11 +180,11 @@ def test_sender_through_an_override_passes_panda(build, v):
     _, dat, ok, target = c.step(True, plan, pressed=pressed, torque=3000. if pressed else 0.)
     assert ok, (v, i, target)
     if i > 20:
-      assert request(dat) and dat[2] in (DRIVE, YIELD), (i, hex(dat[2]))
+      assert request(dat) and dat[2] == DRIVE, (i, hex(dat[2]))
     b2.append(dat[2])
     tg.append(target)
-  assert set(b2[21:150]) == {DRIVE} and set(b2[160:400]) == {YIELD} and set(b2[450:]) == {DRIVE}
-  assert 1.5 * plan < tg[399] <= wheel_max + 0.2
+  assert set(b2[21:]) == {DRIVE}   # DRIVE through the press too: the EPS owns the override law
+  assert tg[399] == pytest.approx(plan, abs=0.06)                       # the target stayed on the plan through the press
   assert target == pytest.approx(plan, abs=0.06)
 
 

@@ -23,9 +23,7 @@ from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.lateral_controller_factory import create_lateral_controller
-from openpilot.selfdrive.controls.lib.latcontrol_honda_eps import LatControlHondaEps, ModelActionRamp, get_rack_map, \
-  lateral_delay_schedule, lateral_smooth_seconds, \
-  scheduled_lateral_delay, write_eps_state
+from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_smooth_seconds
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
@@ -66,11 +64,8 @@ ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
 
 
 class Controls:
-  # Night Star port: defaults for the Honda EPS controller's hooks, so a Controls built without __init__ (tests that set
-  # their own state) runs the stock path
-  rack_map = None
+  # defaults so a Controls built without __init__ (tests that set their own state) runs the stock path
   vgr_inverse = None
-  lat_delay_schedule = None
   max_lateral_accel = MAX_LATERAL_ACCEL_NO_ROLL
 
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
@@ -196,17 +191,11 @@ class Controls:
       except Exception:
         self._discard_global_learning()
 
-    # a car on LatControlHondaEps measures curvature through the rack map it steers through, and tells the model
-    # its calibration's measured delay schedule instead of lagd's learned delay
-    honda_eps = isinstance(self.LaC, LatControlHondaEps)
-    self.max_lateral_accel = lateral_accel_limit(self.CP.carFingerprint, honda_eps,
+    self.max_lateral_accel = lateral_accel_limit(self.CP.carFingerprint, False,
                                                 os.getenv("CRV_EPS_LATERAL_ACCEL_TRIAL") == "1")
-    self.rack_map = get_rack_map(self.CP, self.LaC.calibration) if honda_eps else None
     self.vgr_inverse = self.LaC.vgr_inverse if isinstance(self.LaC, LatControlAngle) else None
-    self.lat_delay_schedule = lateral_delay_schedule(self.CP) if honda_eps else None
-    # and keeps vfn's model-curvature smoothing: the 0.1 s low-pass's delay here, and the action ramped across each frame
+    # the Honda angle mode keeps vfn's 0.1 s model-curvature smoothing: its delay is added here
     self.lat_smooth_seconds = lateral_smooth_seconds(self.CP, LAT_SMOOTH_SECONDS)
-    self.model_action_ramp = ModelActionRamp() if honda_eps else None
 
     from openpilot.starpilot.lateral.controller_selection import model_turn_assist_supported
 
@@ -319,11 +308,7 @@ class Controls:
 
     # back through the angle controller's rack map (if any), so a seeded curvature comes back as the same angle
     steer_angle_without_offset = math.radians(vgr_physical_to_linear(CS.steeringAngleDeg - lp.angleOffsetDeg, self.vgr_inverse))
-    if self.rack_map is not None:
-      # the same map the controller steers through, so a held or seeded curvature comes back as the same angle
-      self.curvature = self.rack_map.curvature_from_angle(CS.steeringAngleDeg - lp.angleOffsetDeg, CS.vEgo, lp.roll)
-    else:
-      self.curvature = -self.VM.calc_curvature(steer_angle_without_offset, CS.vEgo, lp.roll)
+    self.curvature = -self.VM.calc_curvature(steer_angle_without_offset, CS.vEgo, lp.roll)
 
     # Update Torque Params
     if isinstance(self.LaC, LatControlTorque) and self.torque_host is None and self.torque_learning_allowed:
@@ -517,8 +502,6 @@ class Controls:
       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
     else:
       new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
-      if getattr(self, 'model_action_ramp', None) is not None:
-        new_desired_curvature = self.model_action_ramp.update(new_desired_curvature, self.sm.updated['modelV2'], CC.latActive)
     assist = self.turn_assist_enabled()
     rolling = math.isfinite(CS.vEgo) and CS.vEgo > max(0.1 * CV.MPH_TO_MS, self.CP.minSteerSpeed)
     assist_ready = (
@@ -606,8 +589,7 @@ class Controls:
         curvature_limited = True
       self.lane_centering_applied = self.desired_curvature - baseline_curvature
     from openpilot.starpilot.car.subaru.smoothing import seconds as subaru_smooth_seconds, control_maximum
-    lateral_delay = scheduled_lateral_delay(self.lat_delay_schedule, CS.vEgo) if self.lat_delay_schedule else \
-      self.sm["lateralDelay"].lateralDelay
+    lateral_delay = self.sm["lateralDelay"].lateralDelay
     lat_delay = (lateral_delay + getattr(self, 'lat_smooth_seconds', LAT_SMOOTH_SECONDS) +
                  subaru_smooth_seconds(CS.vEgo, control_maximum(self)))
 
@@ -653,9 +635,6 @@ class Controls:
       except Exception:
         self._discard_global_learning()
         automatic = None
-    if isinstance(self.LaC, LatControlHondaEps) and self.sm.frame % 100 == 0:
-      # modeld writes it when the driving model's source changes; once a second is enough, the delay ramps over 1 s
-      self.LaC.update_lateral_source(self.params.get("ModelLateralSource") or "unknown")
     if cycle_timing is not None:
       cycle_timing.mark()
     steer, lateral_output, lac_log = self.LaC.update(
@@ -862,9 +841,6 @@ class Controls:
         feedback = learning_feedback
       except Exception:
         self._discard_global_learning()
-    lac = getattr(self, 'LaC', None)  # publish-timing tests run publish() on a Controls stand-in without one
-    if isinstance(lac, LatControlHondaEps):
-      write_eps_state(feedback.starpilotLateralState, lac.starpilot_lateral_state)
     if (automatic is not None and automatic.eligible and automatic.source is not None and
         automatic.source.enabled and not automatic.source.manual and
         self.CP.steerControlType == car.CarParams.SteerControlType.torque):

@@ -139,8 +139,8 @@ def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control,
 
 
 def _create_steering_control_v3(packer, CAN, target, b2):
-  """Modified-EPS protocol v3 (meps/protocol.py): byte 2 carries the angle marker (bits 3:2 = 3, request 0) with DRIVE /
-  YIELD in bit 6, or STANDBY (0x0D); bytes 0-1 the angle target (0 for STANDBY); byte 3 and the request bit stay 0. On
+  """Modified-EPS protocol v3 (meps/protocol.py): byte 2 carries the angle marker (bits 3:2 = 3, request 0) as DRIVE
+  (0x4C), or STANDBY (0x0D); bytes 0-1 the angle target (0 for STANDBY); byte 3 and the request bit stay 0. On
   any EPS firmware without the v3 front end the request bit 0 means no steering."""
   values = {"STEER_TORQUE": target, "STEER_TORQUE_REQUEST": 0}
   sigs = packer.dbc.name_to_msg["STEERING_CONTROL"].sigs

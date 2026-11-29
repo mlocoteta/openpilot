@@ -1,26 +1,27 @@
-"""Modified EPS: the 0x6A4 EPS_CAL_STATUS interlock, protocol v3 only (build 0x0E on; meps/protocol.py, spec
+"""Modified EPS: the 0x6A4 EPS_CAL_STATUS interlock, protocol v3, build 0x15 only (meps/protocol.py, spec
 rwd-xray lab/PROTOCOL_V3_20261125.md). The v1 builds (MM 0x02, angle 0x04-0x0A, 0x6A4 layouts 2/3) fault
-"unsupported_build"; the v2 builds 0x0B-0x0D report layout 4 with a build ID outside KNOWN_BUILDS and fault "unknown_build".
+"unsupported_build"; every layout-4 build outside KNOWN_BUILDS (v2 0x0B-0x0D, the prototypes 0x0E-0x14, or a build newer
+than this openpilot) faults "unknown_build" (eps_fault_text tells which: "flash build 0x15 or newer", or "update openpilot").
 
 On a Clarity with modified EPS firmware the interlock is enabled:
   - no 0x6A4 ever seen: torque mode (CleanPTM, P1) nothing changes; angle mode faults "no_status"
   - 0x6A4 seen, then silent for more than STATUS_TIMEOUT_FRAMES: fault "lost" (as for missing EPS frames)
   - a frame that is not layout 4 (byte 0 bit 7 clear, a v1 build): "unsupported_build"
-  - a layout-4 build that is not in KNOWN_BUILDS (v2 0x0B-0x0D, or a newer build): "unknown_build"
+  - a layout-4 build that is not in KNOWN_BUILDS (anything but 0x15 so far): "unknown_build"
   - torque mode on an angle build that still reports 0x6A4 (it has no torque PTM mode, it runs stock tables): "mode_not_built"
   - active MODE != 1 (angle): "inactive_mode" (the EPS switches at the next LKAS idle, which the fault brings about)
   - FAULT (byte 0 bit 6): "angle_fault (<reason>)"; it drops the request and so clears it
   - an angle request for more than LOOP_START_FRAMES with STEERING (byte 0 bit 5: loop running, no fault, stock LKAS
-    engaged) clear: "loop_not_running (<reason>)". STEERING stays set while yielding (reason AUTHORITY_ZERO), so a
-    driver override does not trip it. Without this a request that never reaches the loop is a silent
+    engaged) clear: "loop_not_running (<reason>)". The EPS keeps STEERING set through a driver override (it owns the
+    override law and openpilot keeps sending DRIVE), so an override does not trip it. Without this a request that never reaches the loop is a silent
     no-steer (audit 11-21 S-4); the fault drops the request, so it retries at the next engage.
 A fault sets carState.steerFaultTemporary. Only checksum- and counter-valid frames count (CANParser drops the others).
 angle_ready is True only when nothing faults; CarController sends angle payloads only then.
 """
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.angle_profiles import angle_profile
-from opendbc.car.honda.clarity_angle_mode import angle_mode
-from opendbc.car.honda.meps.protocol import KNOWN_BUILDS, MODE_ANGLE, decode_layout4, is_layout4, protocol_of
+from opendbc.car.honda.honda_meps_angle_mode import angle_mode
+from opendbc.car.honda.meps.protocol import KNOWN_BUILDS, MODE_ANGLE, V3_BUILDS, decode_layout4, is_layout4, protocol_of
 from opendbc.car.honda.modified_eps import modified_eps
 from opendbc.car.honda.values import CAR
 
@@ -44,6 +45,7 @@ class EpsCalStatus:
     self.enabled = interlock_enabled(CP)
     self.angle = self.enabled and angle_mode(CP)   # angle mode chosen at startup
     self.announced = False      # a valid 0x6A4 seen since start: this EPS is switch-capable
+    self.angle_capable = False  # a valid layout-4 frame with a V3_BUILDS build seen since start: an angle-capable image
     self.frames_since = 0
     self.last_ts = 0
     self.active_mode = -1
@@ -86,6 +88,8 @@ class EpsCalStatus:
     s = decode_layout4(vl)
     self.build_id, self.active_mode = s["build"], s["mode"]
     self.reason, self.clamp = s["reason_name"], s["clamp"]
+    if self.build_id in V3_BUILDS:
+      self.angle_capable = True   # what starpilot/car/honda/honda_meps_angle_mode.py AngleAnnouncement saves (HondaAngleEpsAnnounced)
     if self.build_id not in KNOWN_BUILDS:
       return "unknown_build"
     if not self.angle:
@@ -109,7 +113,7 @@ class EpsCalStatus:
 
   @property
   def protocol(self) -> int | None:
-    """3 (byte-2 angle marker, build 0x0E on); None before a known build reports."""
+    """3 (byte-2 angle marker, build 0x15); None before a known build reports."""
     return protocol_of(self.build_id) if self.announced else None
 
   @property

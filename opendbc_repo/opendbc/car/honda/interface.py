@@ -7,7 +7,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.values import CarControllerParams, HondaFlags, CAR, HondaSafetyFlags, MANUAL_TRANS_CARS, MODIFIED_EPS_FW, DBC, \
-                                     is_accord_eps_angle_loop_fw, is_angle_image
+                                     is_accord_eps_angle_loop_fw
 from opendbc.car.honda.steer_ratio import get_honda_vgr_profile, HONDA_VGR_PROFILE_FLAGS, ACCORD_ANGLE_LOOP_STEER_RATIO
 from opendbc.car.honda.carcontroller import CarController
 from opendbc.car.honda.carstate import CarState
@@ -17,19 +17,6 @@ from opendbc.car.lateral import MAX_LATERAL_ACCEL
 
 TransmissionType = structs.CarParams.TransmissionType
 RADARLESS_PORTS = frozenset((CAR.HONDA_FIT_4G, CAR.ACURA_INTEGRA, CAR.ACURA_ADX))
-
-
-def _modified_eps_tune(ret: structs.CarParams) -> None:
-  # Modified-EPS tune, shared by the Clarity, Civics, Insight, CR-V 5G and PTM RDX 3G: a four-point handoff at
-  # 25 mph (half gains below). The speed banding lives here, not in the runtime LatPScale/LatIScale params, which stay
-  # at 100% as fine trim; do not band in both places. kf is banded in latcontrol_pid; this scalar is its fallback.
-  bp = [0., 25. * CV.MPH_TO_MS - 1e-3, 25. * CV.MPH_TO_MS, 50. * CV.MPH_TO_MS]
-  ret.lateralTuning.pid.kpBP, ret.lateralTuning.pid.kpV = [bp, [0.018, 0.024, 0.048, 0.060]]
-  ret.lateralTuning.pid.kiBP, ret.lateralTuning.pid.kiV = [bp, [0.006, 0.008, 0.016, 0.020]]
-  ret.lateralTuning.pid.kf = 3.6e-6
-  # autoResumeSng and minEnableSpeed are recomputed at the end of _get_params, as on vfn
-  ret.steerAtStandstill, ret.autoResumeSng = True, True
-  ret.minEnableSpeed, ret.minSteerSpeed = -1.0, -1.0
 
 
 class CarInterface(CarInterfaceBase):
@@ -135,10 +122,8 @@ class CarInterface(CarInterfaceBase):
       ret.flags |= HondaFlags.EPS_MODIFIED.value
     elif modified_eps and not eps_angle_loop:
       ret.dashcamOnly = True
-    # an angle image ('+' in both separator slots, EPS build 0x0C) runs the STOCK firmware in its torque mode (protocol
-    # v2 MODE 0): it keeps the stock tune here; its angle mode doesn't use one, and with the angle setting off the
-    # startup hook clears EPS_MODIFIED (clarity_angle_mode.apply_angle_mode), so torque mode is stock end to end
-    ptm_tune = eps_modified and not any(is_angle_image(fw.fwVersion) for fw in eps_observations)
+    # No torque-PTM tune on this branch: an angle image runs the STOCK firmware in its torque mode, and with the angle setting
+    # off the startup hook clears EPS_MODIFIED (honda_meps_angle_mode.apply_angle_mode), so torque mode is stock end to end
 
     # VGR is selected by the exact EPS image, not by vehicle family. Unknown firmware gets no VGR override and
     # keeps the normal fixed steer ratio.
@@ -147,27 +132,17 @@ class CarInterface(CarInterfaceBase):
       ret.flags |= int(HONDA_VGR_PROFILE_FLAGS[vgr_profile])
 
     if candidate == CAR.HONDA_CIVIC:
-      if ptm_tune:
-        _modified_eps_tune(ret)
-      else:
-        ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[1.1], [0.33]]
+      ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[1.1], [0.33]]
 
     elif candidate in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CIVIC_BOSCH_DIESEL):
-      if ptm_tune:
-        _modified_eps_tune(ret)
-      else:
-        ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.8], [0.24]]
-
-    elif candidate == CAR.HONDA_CIVIC_2022 and ptm_tune:
-      # 2.5x modded EPS (no CIVIC_2022 image is on MODIFIED_EPS_FW yet, so this stays off until one is added)
-      ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.3], [0.09]]
+      ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.8], [0.24]]
 
     elif candidate in (CAR.HONDA_CIVIC_2022, CAR.HONDA_PRELUDE_6G):
       ret.lateralTuning.pid.kpBP, ret.lateralTuning.pid.kpV = [[0, 10], [0.05, 0.5]]
       ret.lateralTuning.pid.kiBP, ret.lateralTuning.pid.kiV = [[0, 10], [0.0125, 0.125]]
 
     elif candidate == CAR.HONDA_ACCORD:
-      ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = ([[0.3], [0.09]] if ptm_tune else [[0.6], [0.18]])
+      ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.6], [0.18]]
       if eps_angle_loop:
         # the EPS closes the angle loop, openpilot sends the setpoint
         ret.flags |= HondaFlags.EPS_ANGLE_LOOP_FW.value
@@ -195,11 +170,8 @@ class CarInterface(CarInterfaceBase):
       ret.wheelSpeedFactor = 1.025
 
     elif candidate == CAR.HONDA_CRV_5G:
-      if ptm_tune:
-        _modified_eps_tune(ret)
-      else:
-        ret.lateralTuning.pid.kpBP, ret.lateralTuning.pid.kpV = [[0, 10], [0.16, 0.64]]
-        ret.lateralTuning.pid.kiBP, ret.lateralTuning.pid.kiV = [[0, 10], [0.048, 0.192]]
+      ret.lateralTuning.pid.kpBP, ret.lateralTuning.pid.kpV = [[0, 10], [0.16, 0.64]]
+      ret.lateralTuning.pid.kiBP, ret.lateralTuning.pid.kiV = [[0, 10], [0.048, 0.192]]
       ret.wheelSpeedFactor = 1.025
 
     elif candidate == CAR.HONDA_CRV_HYBRID:
@@ -232,29 +204,15 @@ class CarInterface(CarInterfaceBase):
       ret.lateralTuning.pid.kiBP, ret.lateralTuning.pid.kiV = [[0, 10], [0.0125, 0.125]]
 
     elif candidate == CAR.HONDA_CLARITY:
-      if ptm_tune:
-        _modified_eps_tune(ret)   # angle mode, if chosen, is applied after this by card's startup hook (clarity_angle_mode.py)
-      else:
-        ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.8], [0.24]]
+      # angle mode, if chosen, is applied after this by card's startup hook (honda_meps_angle_mode.py)
+      ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.8], [0.24]]
       ret.stopAccel = 0.0
 
     elif candidate == CAR.ACURA_RDX:
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.8], [0.24]]
 
-    elif candidate in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR) and ptm_tune:
-      # 39990-TJB,A220 PTM, the same image on the same rack for 2019-21 and 2022+ (MMR). Its target map X axis runs
-      # E4 0..4096 and Route A puts the 30000 top there, level with the Clarity's 29982 at its 3840 cap, so the
-      # Clarity's gains carry over 1:1. LatControlHondaEps steers it (honda_eps_calibrations ACURA_RDX_TJB_A220).
-      ret.lateralTuning.init("pid")
-      _modified_eps_tune(ret)
-
     elif candidate == CAR.ACURA_RDX_3G:
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.2], [0.06]]
-
-    elif candidate == CAR.HONDA_ODYSSEY and ptm_tune:
-      # 39990-THR,A020 PTM: the RDX car build ported to THR (its code parent), so the same Route-A target (30000 at
-      # E4 4096) and the Clarity's gains carry over. LatControlHondaEps steers it (honda_eps_calibrations ODYSSEY_THR_A020).
-      _modified_eps_tune(ret)
 
     elif candidate == CAR.HONDA_ODYSSEY:
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.28], [0.08]]
@@ -265,17 +223,8 @@ class CarInterface(CarInterfaceBase):
     elif candidate == CAR.HONDA_PILOT:
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.38], [0.11]]
 
-    elif candidate == CAR.HONDA_RIDGELINE and ptm_tune:
-      # 39990-T6Z,A110 PTM rev b5: its target, P and fades are folded to the Clarity's percent of full scale at every
-      # E4 (E4 4096 per unit), so the Clarity's gains carry over. LatControlHondaEps steers it
-      # (honda_eps_calibrations RIDGELINE_T6Z_A110).
-      _modified_eps_tune(ret)
-
     elif candidate == CAR.HONDA_RIDGELINE:
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.38], [0.11]]
-
-    elif candidate == CAR.HONDA_INSIGHT and ptm_tune:
-      _modified_eps_tune(ret)
 
     elif candidate in (CAR.HONDA_INSIGHT, CAR.HONDA_NBOX_2G):
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.6], [0.18]]

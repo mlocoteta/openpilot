@@ -13,7 +13,7 @@ from opendbc.car.car_helpers import interfaces
 from opendbc.car.chrysler.values import CAR as CHRYSLER
 from opendbc.car.gm.values import CAR as GM, CanBus as GMCanBus
 from opendbc.car.gm.radar_interface import RADAR_HEADER_MSG
-from opendbc.car.honda.values import CAR as HONDA
+from opendbc.car.honda.values import CAR as HONDA, HondaFlags as HONDA_FLAGS
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from opendbc.car.mazda.values import CAR as MAZDA
 from opendbc.car.mg.values import CAR as MG
@@ -253,15 +253,15 @@ def test_rivian_captures_actual_dynamic_max(speed, expected):
 
 
 @pytest.mark.parametrize('platform,fw', (
-  (HONDA.HONDA_CIVIC_BOSCH, b'39990-TGG,A020\x00\x00'),   # modified, no calibration: the modified PID
-  (HONDA.HONDA_CIVIC_BOSCH, b'39990-TBA,C020\x00\x00'),   # calibrated PTM image: LatControlHondaEps
+  (HONDA.HONDA_CIVIC_BOSCH, b'39990+TGG+A120\x00\x00'),   # angle image
+  (HONDA.HONDA_CIVIC_BOSCH, b'39990+TBA+C020\x00\x00'),   # angle image
   (HONDA.HONDA_CLARITY, b'39990-TRW,A020\x00\x00'),
 ))
 def test_modified_eps_honda_refuses_observer(platform, fw):
-  # Night Star port: FLM stays off on modified-EPS Hondas, which steer through their own steering stage
+  # FLM stays off on angle-capable (modified-EPS) Hondas
   firmware = structs.CarParams.CarFw(ecu=structs.CarParams.Ecu.eps, address=0x18DA30F1, subAddress=0, fwVersion=fw, brand='honda')
   ci = make_interface(platform, (firmware,))
-  assert ci.CC.modified_eps_steering is not None
+  assert ci.CP.flags & HONDA_FLAGS.EPS_MODIFIED
   assert install_observer(ci) is False
   assert ci.CC.learning_projection_observer is None
 
@@ -270,7 +270,7 @@ def test_stock_eps_honda_keeps_observer():
   firmware = structs.CarParams.CarFw(ecu=structs.CarParams.Ecu.eps, address=0x18DA30F1, subAddress=0,
                                      fwVersion=b'39990-TBA-C020\x00\x00', brand='honda')
   ci = make_interface(HONDA.HONDA_CIVIC_BOSCH, (firmware,))
-  assert ci.CC.modified_eps_steering is None
+  assert not ci.CP.flags & HONDA_FLAGS.EPS_MODIFIED
   assert install_observer(ci)
 
 

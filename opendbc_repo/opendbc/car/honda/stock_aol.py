@@ -33,7 +33,7 @@ ALT_RADAR_STOCK = frozenset((CAR.ACURA_RDX_3G_MMR, CAR.HONDA_ODYSSEY_5G_MMR,
   CAR.ACURA_TLX_2G, CAR.ACURA_MDX_4G))
 BOSCH_WORDS = frozenset((0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1570, 1571, 2082, 2083, 2211))
 NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804))
-NIDEC_ANGLE_BIT = int(HondaSafetyFlags.CLARITY_ANGLE)
+NIDEC_ANGLE_BIT = int(HondaSafetyFlags.MEPS_ANGLE)
 # Bosch angle mode is always a profile (angle_profiles.py): the angle bit plus the profile in bits 15:13. Panda (honda.h)
 # compares the Bosch word with them masked out, so AOL qualifies as it would in torque mode.
 BOSCH_ANGLE_MASK = NIDEC_ANGLE_BIT | (7 << ANGLE_PROFILE_SHIFT)
@@ -51,10 +51,10 @@ _DETECTED |= int(HondaFlags.VGR_CLARITY_TRW_A020 | HondaFlags.VGR_CIVIC_TBA_C020
                  HondaFlags.VGR_CRV_TLA_A040 | HondaFlags.VGR_CIVIC_TBA_C120 | HondaFlags.VGR_RDX_TJB_A220 |
                  HondaFlags.VGR_RIDGELINE_T6Z_A110 | HondaFlags.VGR_ODYSSEY_THR_A020 |
                  HondaFlags.HYBRID_ALT_BRAKEHOLD | HondaFlags.EPS_ANGLE_LOOP_FW)
-# CLARITY_ANGLE_MODE only says what bytes 0-1 of 0xE4 mean to the angle-mode EPS build; it adds panda's angle rule
-# (safety bit CLARITY_ANGLE, which only tightens 0xE4) and keeps AOL like every other modified-EPS Clarity. The Nidec
+# MEPS_ANGLE_MODE only says what bytes 0-1 of 0xE4 mean to the angle-mode EPS build; it adds panda's angle rule
+# (safety bit MEPS_ANGLE, which only tightens 0xE4) and keeps AOL like every other modified-EPS Clarity. The Nidec
 # word below is compared with that bit masked out, and the bit must be set exactly when the flag is.
-_DETECTED |= int(HondaFlags.CLARITY_ANGLE_MODE)
+_DETECTED |= int(HondaFlags.MEPS_ANGLE_MODE)
 _ALLOWED_FLAGS = {str(car): int(car.config.flags) | _DETECTED
                   for car in CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_RADAR_STOCK | {CAR.HONDA_ACCORD_11G}}
 _BOSCH, _BOSCH_RADARLESS, _BOSCH_ALT_BRAKE = int(HondaFlags.BOSCH), int(HondaFlags.BOSCH_RADARLESS), int(HondaFlags.BOSCH_ALT_BRAKE)
@@ -69,7 +69,7 @@ def _bosch_param(cp, flags, param, expected) -> bool:
   """The Bosch word equals expected with the angle bits masked out, and the angle bits are exactly the car's profile in
   angle mode (none otherwise)."""
   angle_bits = 0
-  if flags & int(HondaFlags.CLARITY_ANGLE_MODE):
+  if flags & int(HondaFlags.MEPS_ANGLE_MODE):
     profile = angle_profile(cp)
     if profile is None:
       return False
@@ -127,7 +127,7 @@ def qualified(cp, *, marked_only=False):
     if fingerprint == CAR.HONDA_ODYSSEY_TWN and cp.alternativeExperience == 32:
       expected |= 256
     angle_bits = 0
-    if flags & int(HondaFlags.CLARITY_ANGLE_MODE):
+    if flags & int(HondaFlags.MEPS_ANGLE_MODE):
       # the Clarity: the angle bit alone (profile 0); a Nidec profile car (the Fit): the angle bit plus its profile, which
       # panda masks out of the Nidec word as it does on Bosch (honda.h)
       profile = angle_profile(cp)

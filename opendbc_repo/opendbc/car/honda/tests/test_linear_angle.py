@@ -1,10 +1,10 @@
-"""Linear-angle EPS (build 0x0E, protocol v3, meps/linear_angle.py): 0x6A2 EPS_LINEAR_ANGLE latches linear mode (as panda does),
+"""Linear-angle EPS (build 0x15, protocol v3, meps/linear_angle.py): 0x6A2 EPS_LINEAR_ANGLE latches linear mode (as panda does),
 carState.steeringAngleDeg becomes the rack-linear angle, the sender's limits switch to linear units, a stale 0x6A2 is a
-temporary fault, and a 0x0E that never sends 0x6A2 never steers. A v2 build (0x0B) never steers and torque mode is unchanged."""
+temporary fault, and a 0x15 that never sends 0x6A2 never steers. A v2 build (0x0B) never steers and torque mode is unchanged."""
 import pytest
 
 from opendbc.car.honda.meps.linear_angle import STALE_FRAMES
-from opendbc.car.honda.tests import test_clarity_angle_mode as T
+from opendbc.car.honda.tests import test_honda_meps_angle_mode as T
 from opendbc.car.honda.tests.test_eps_cal_status import honda_checksum, v4
 
 LIN = 0x6A2
@@ -26,7 +26,7 @@ def angle_on():
   T.ANGLE[0] = False
 
 
-def drive(ci, n, build=0x0E, lin=None, start=0, t0=1_000_000_000):
+def drive(ci, n, build=0x15, lin=None, start=0, t0=1_000_000_000):
   """n carState updates at 100 Hz: 0x6A4 (build) every other one, 0x6A2 every one when lin is not None."""
   cs = None
   for k in range(start, start + n):
@@ -39,7 +39,7 @@ def drive(ci, n, build=0x0E, lin=None, start=0, t0=1_000_000_000):
   return cs
 
 
-def test_0x0E_steers_in_the_linear_angle(angle_on):
+def test_0x15_steers_in_the_linear_angle(angle_on):
   ci = T.clarity()
   cs = drive(ci, 20, lin=120.0)
   assert ci.CS.linear_angle.latched and not cs.steerFaultTemporary
@@ -55,9 +55,9 @@ def test_v2_build_0x0B_never_steers(angle_on):
   assert cs.steeringAngleDeg == ci.CS.published_angle_deg                 # the 0x14A angle, as before
 
 
-def test_0x0E_without_0x6A2_never_steers(angle_on):
+def test_0x15_without_0x6A2_never_steers(angle_on):
   ci = T.clarity()
-  cs = drive(ci, 20, build=0x0E, lin=None)
+  cs = drive(ci, 20, build=0x15, lin=None)
   assert cs.steerFaultTemporary and not ci.CS.linear_angle.latched
 
 
@@ -79,7 +79,7 @@ def test_torque_mode_ignores_0x6A2():
 
 
 def test_sender_uses_linear_limits_when_latched(angle_on):
-  from opendbc.car.honda import clarity_angle_mode as cam
+  from opendbc.car.honda import honda_meps_angle_mode as cam
   ci = T.clarity()
   drive(ci, 20, lin=0.0)
   T.e4(ci, True, 0.0, 0.0)

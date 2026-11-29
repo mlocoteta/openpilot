@@ -29,19 +29,19 @@ class MissingKeyParams(Params):
     raise KeyError(key)   # a params library built before the key: UnknownKeyName
 
 
-CLARITY_ANGLE = NS(brand="honda", carFingerprint="HONDA_CLARITY", steerControlType="angle")
+MEPS_ANGLE = NS(brand="honda", carFingerprint="HONDA_CLARITY", steerControlType="angle")
 
 
 @pytest.mark.parametrize("ms", [0, None, -5, 1, 7, True, 405, 5, 225, 400, 5.0, "225"])
 def test_horizon_only_for_a_valid_setting_on_an_angle_clarity(ms):
   params = Params({KEY: ms})
-  assert clarity_manual_lookahead(params, CLARITY_ANGLE) == (ms / 1000 if type(ms) is int and ms in (5, 225, 400) else None)
+  assert clarity_manual_lookahead(params, MEPS_ANGLE) == (ms / 1000 if type(ms) is int and ms in (5, 225, 400) else None)
   for field, value in (("brand", "toyota"), ("carFingerprint", "HONDA_CIVIC"), ("steerControlType", "torque")):
-    assert clarity_manual_lookahead(params, NS(**(vars(CLARITY_ANGLE) | {field: value}))) is None
+    assert clarity_manual_lookahead(params, NS(**(vars(MEPS_ANGLE) | {field: value}))) is None
 
 
 def test_unknown_key_is_off():
-  assert clarity_manual_lookahead(MissingKeyParams(), CLARITY_ANGLE) is None
+  assert clarity_manual_lookahead(MissingKeyParams(), MEPS_ANGLE) is None
 
 
 def test_timed_action_head():

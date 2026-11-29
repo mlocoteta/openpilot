@@ -93,27 +93,6 @@ class CarControllerParams:
     self.STEER_LOOKUP_V = list(self.STEER_LOOKUP)
     from opendbc.car.honda.parameter_profiles import apply_steering_profile
     apply_steering_profile(self, CP)
-    if CP.flags & HondaFlags.EPS_MODIFIED:
-      # Modified-EPS command maps (vfn interface.py torqueBP/torqueV): the steering command is the output
-      # times the image's cap, one straight segment, where the stock maps are piecewise.
-      eps_map = None
-      if CP.carFingerprint in (CAR.HONDA_CIVIC, CAR.HONDA_CLARITY, CAR.HONDA_INSIGHT, CAR.HONDA_CIVIC_BOSCH):
-        eps_map = ([0, 3840], [0, 3840])   # each image's E4 3840 clamp (the Civic Bosch C020/C120/TGG alike)
-      elif CP.carFingerprint in (CAR.HONDA_CRV_5G, CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR):
-        eps_map = ([0, 4096], [0, 4096])
-      elif CP.carFingerprint == CAR.HONDA_RIDGELINE:
-        eps_map = ([0, 4096], [0, 4096])   # rev b5's target saturates by E4 3732: past 4096 it would only wind up
-      elif CP.carFingerprint == CAR.HONDA_ODYSSEY:
-        eps_map = ([0, 4096], [0, 4096])   # THR-A020 PTM: a = E4 / 4 clamps at 1024, as the RDX's
-      elif CP.carFingerprint == CAR.HONDA_CIVIC_BOSCH_DIESEL:
-        eps_map = ([0, 4096], [0, 4096])   # its EPS image has not been read
-      elif CP.carFingerprint == CAR.HONDA_CIVIC_2022:
-        eps_map = ([0, 2564, 8000], [0, 2564, 3840])
-      if eps_map is not None:
-        bp, values = eps_map
-        self.STEER_MAX = bp[-1]
-        self.STEER_LOOKUP = [-x for x in reversed(bp[1:])] + list(bp)
-        self.STEER_LOOKUP_V = [-x for x in reversed(values[1:])] + list(values)
 
 
 class HondaSafetyFlags(IntFlag):
@@ -130,9 +109,9 @@ class HondaSafetyFlags(IntFlag):
   ALT_RADAR_AOL = 1024  # Exact marked DEBUG alpha owner; physical EPS/gear token.
   NIDEC_PEDAL_AOL = 512  # Model1 only; distinct from model20 STOCK_TJA.
   STOCK_TJA = 512  # Marked MDX4G AOL; EPS status1 is healthy TJA lockout.
-  # Nidec Clarity angle-mode EPS (HondaFlags.CLARITY_ANGLE_MODE): panda bounds the 0xE4 angle target (honda.h). Independent
+  # Nidec Clarity angle-mode EPS (HondaFlags.MEPS_ANGLE_MODE): panda bounds the 0xE4 angle target (honda.h). Independent
   # of every other Nidec option, which panda and stock_aol compare with this bit masked out.
-  CLARITY_ANGLE = 4096
+  MEPS_ANGLE = 4096
 
 
 class HondaFlags(IntFlag):
@@ -175,10 +154,10 @@ class HondaFlags(IntFlag):
   # the Odyssey's THR-A020 rack is constant-ratio by Honda's spec and its image has no angle table (see steer_ratio.py)
   VGR_ODYSSEY_THR_A020 = 8388608
   # Clarity angle-mode EPS build (rwd-xray lab/clarity/CLARITY_ANGLE_MODE_20261117): openpilot sends an angle target in
-  # 0xE4 instead of a torque, only once 0x6A4 reports mode 3 on an angle build (clarity_angle_mode.py). Chosen at startup.
-  CLARITY_ANGLE_MODE = 16777216
+  # 0xE4 instead of a torque, only once 0x6A4 reports mode 3 on an angle build (honda_meps_angle_mode.py). Chosen at startup.
+  MEPS_ANGLE_MODE = 16777216
   # the Accord EPS reports the angle-loop firmware (is_accord_eps_angle_loop_fw); also selects its rack map (steer_ratio.py)
-  EPS_ANGLE_LOOP_FW = 33554432  # 16777216 is CLARITY_ANGLE_MODE
+  EPS_ANGLE_LOOP_FW = 33554432  # 16777216 is MEPS_ANGLE_MODE
 
 
 # Accord EPS angle-loop firmware families: 39990-TVA,A16 (the A160 compile: A16A, A16B, A16C ...) or 39990-TVA,A34
@@ -571,34 +550,23 @@ def is_angle_image(fw_version: bytes) -> bool:
   return fw_version[5:6] == b"+" and fw_version[9:10] == b"+"
 
 
+# EPS images openpilot talks to the 0x6A4 interlock on (HondaFlags.EPS_MODIFIED): angle PTM images, '+' in both separator
+# slots (angle_profiles.py rows; build 0x15), and the Clarity's ',' image, whose 0x6A4 announcement tells whether it is an
+# angle build. The torque-PTM images (',' on every other car) are not supported on this branch: a comma image outside this list
+# is dashcam only (interface.py). Angle Mode off, or no angle build announced, steers as a stock EPS: stock tune, stock maps.
 MODIFIED_EPS_FW = {
-  # '+' in both separator slots marks PTM 2.0 / angle PTM images (EPS build 0x05 on; rwd-xray lab CLARITY_ANGLE_MODE_0x05_20261118)
   CAR.HONDA_CLARITY: (b'39990-TRW,A020\x00\x00', b'39990+TRW+A020\x00\x00'),
-  # TEG-A010 shares the Civic fingerprint (its own measured calibration lives in honda_eps_firmware_ff)
-  # '+': the SH-2A family linear-angle builds 0x0C (rwd-xray lab/ptm-family/SH2A_0x0C_PORTS_20261122), angle_profiles.py rows
-  CAR.HONDA_CIVIC: (b'39990-TBA,A030\x00\x00', b'39990-TEG,A010\x00\x00', b'39990+TBA+A030\x00\x00', b'39990+TEG+A010\x00\x00'),
-  # 2x torque images. ,A160 / ,A340 end in a digit: the angle-loop family (is_accord_eps_angle_loop_fw) ends in a letter
-  CAR.HONDA_ACCORD: (b'39990-TVA,A150\x00\x00', b'39990-TVA,A160\x00\x00', b'39990-TVA,A340\x00\x00'),
-  # C020 and C120 are modified Civic Bosch images with their own calibrations
-  CAR.HONDA_CIVIC_BOSCH: (b'39990-TGG,A020\x00\x00', b'39990-TGG,A120\x00\x00', b'39990-TBA,C020\x00\x00', b'39990-TBA,C120\x00\x00',
-                          b'39990+TGG+A120\x00\x00', b'39990+TBA+C020\x00\x00', b'39990+TBA+C120\x00\x00'),
-  CAR.HONDA_CRV_5G: (b'39990-TLA,A040\x00\x00', b'39990-TLA,A220\x00\x00', b'39990+TLA+A040\x00\x00', b'39990+TLA+A220\x00\x00'),
-  # modified-EPS fleet beyond 7.0's list
-  CAR.HONDA_INSIGHT: (b'39990-TXM,A040\x00\x00', b'39990+TXM+A040\x00\x00'),
-  # PTM; stock A220 accepts every RDX 3G image as a source. '+': the angle PTM image (build 0x0C on, angle_profiles.py)
-  CAR.ACURA_RDX_3G: (b'39990-TJB,A220\x00\x00', b'39990+TJB+A220\x00\x00'),
-  CAR.ACURA_RDX_3G_MMR: (b'39990-TJB,A220\x00\x00', b'39990+TJB+A220\x00\x00'),
-  # PTM rev b5 only: it reports the hybrid part number (dash, comma). The earlier builds, including the PTM2045 one,
-  # report 39990,T6Z,A110 and are not calibrated, so they stay dashcam. '+': the angle PTM image (V850 build 0x0C, profile 5)
-  CAR.HONDA_RIDGELINE: (b'39990-T6Z,A110\x00\x00', b'39990+T6Z+A110\x00\x00'),
-  # '+' only: the angle PTM image (V850 build 0x0C, profile 6, PROVISIONAL geometry: no Pilot routes yet). +TG7+A060 is the
-  # same build on the stock A060 app (code byte-identical to A070; A060's own variant table and calibration kept)
+  # '+': the SH-2A family linear-angle builds (angle_profiles.py rows)
+  CAR.HONDA_CIVIC: (b'39990+TBA+A030\x00\x00', b'39990+TEG+A010\x00\x00'),
+  CAR.HONDA_CIVIC_BOSCH: (b'39990+TGG+A120\x00\x00', b'39990+TBA+C020\x00\x00', b'39990+TBA+C120\x00\x00'),
+  CAR.HONDA_CRV_5G: (b'39990+TLA+A040\x00\x00', b'39990+TLA+A220\x00\x00'),
+  CAR.HONDA_INSIGHT: (b'39990+TXM+A040\x00\x00',),
+  CAR.ACURA_RDX_3G: (b'39990+TJB+A220\x00\x00',),
+  CAR.ACURA_RDX_3G_MMR: (b'39990+TJB+A220\x00\x00',),
+  CAR.HONDA_RIDGELINE: (b'39990+T6Z+A110\x00\x00',),
+  # '+' only: the V850 angle build (profile 6; +TG7+A060 is the same build on the stock A060 app)
   CAR.HONDA_PILOT: (b'39990+TG7+A070\x00\x00', b'39990+TG7+A060\x00\x00'),
-  # PTM 2026-11-10 (the RDX car build ported to THR, its code parent): every variant record reports the comma
-  # '+': the angle PTM image (build 0x0C, rwd-xray THR_0x0C_PORTS); it gets angle mode only once the Odyssey has a panda row
-  # (angle_profiles.py). Until then it runs its stock torque mode (apply_angle_mode clears EPS_MODIFIED for an angle image)
-  CAR.HONDA_ODYSSEY: (b'39990-THR,A020\x00\x00', b'39990+THR+A020\x00\x00'),
-  # angle PTM image only (build 0x0C, rwd-xray THR_0x0C_PORTS/t5r): no Fit torque-PTM image exists; mode 0 is stock
+  CAR.HONDA_ODYSSEY: (b'39990+THR+A020\x00\x00',),
   CAR.HONDA_FIT: (b'39990+T5R+C030\x00\x00',),
 }
 

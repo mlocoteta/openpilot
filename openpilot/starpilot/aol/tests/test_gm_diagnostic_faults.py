@@ -237,9 +237,9 @@ def test_interceptor_clarity_in_angle_mode_keeps_the_same_admission():
   fp = gen_empty_fingerprint()
   fp[0][0x201] = 6
   cp = CarInterface.get_params(CAR.HONDA_CLARITY, fp, [], False, False, False)
-  cp.flags |= int(HondaFlags.EPS_MODIFIED | HondaFlags.CLARITY_ANGLE_MODE)
+  cp.flags |= int(HondaFlags.EPS_MODIFIED | HondaFlags.MEPS_ANGLE_MODE)
   cp.steerControlType = 'angle'
-  cp.safetyConfigs[0].safetyParam = 544 | int(HondaSafetyFlags.CLARITY_ANGLE)
+  cp.safetyConfigs[0].safetyParam = 544 | int(HondaSafetyFlags.MEPS_ANGLE)
   cp.alternativeExperience = 32
   assert cp.safetyConfigs[0].safetyParam == 4640
   for bits in (0, 1 << 2, 1 << 3, (1 << 2) | (1 << 3)):
@@ -247,5 +247,5 @@ def test_interceptor_clarity_in_angle_mode_keeps_the_same_admission():
   for bits in (1 << 0, 1 << 18, (1 << 3) | (1 << 0)):
     assert blocking_fault_mask(bits, cp)
   # the angle bit must match the angle-mode flag
-  cp.flags &= ~int(HondaFlags.CLARITY_ANGLE_MODE)
+  cp.flags &= ~int(HondaFlags.MEPS_ANGLE_MODE)
   assert blocking_fault_mask(1 << 3, cp)

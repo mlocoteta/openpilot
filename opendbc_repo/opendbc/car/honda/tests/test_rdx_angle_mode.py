@@ -1,4 +1,4 @@
-"""RDX 3G (TJB) angle mode on the linear-angle EPS build 0x0E (protocol v3), the first angle-profile car (angle_profiles.py).
+"""RDX 3G (TJB) angle mode on the linear-angle EPS build 0x15 (protocol v3), the first angle-profile car (angle_profiles.py).
 
 The whole openpilot side runs as on the car: CarInterface on the angle PTM image, carState from 0x6A2 / 0x6A4 frames the
 EPS would send, the real CarController and packer (Bosch STEERING_CONTROL), and every 0xE4 it builds goes through panda's
@@ -8,7 +8,7 @@ import pytest
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, structs
-from opendbc.car.honda import clarity_angle_mode as cam
+from opendbc.car.honda import honda_meps_angle_mode as cam
 from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
@@ -19,7 +19,7 @@ from opendbc.car.honda.tests.test_modified_eps import eps, params
 from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags
 from opendbc.safety.tests.libsafety import libsafety_py
 
-ANGLE_FW = b'39990+TJB+A220\x00\x00'   # angle PTM (build 0x0E)
+ANGLE_FW = b'39990+TJB+A220\x00\x00'   # angle PTM (build 0x15)
 TORQUE_FW = b'39990-TJB,A220\x00\x00'  # torque PTM (FadeMatch)
 STOCK_FW = b'39990-TJB-A220\x00\x00'
 PROFILE = ANGLE_PROFILES[CAR.ACURA_RDX_3G]
@@ -46,7 +46,7 @@ def lin_frame(lin_deg, pub_deg, counter, loop=1, ref_latched=1):
 
 class Car:
   """The EPS side of the bus at 100 Hz (0x6A2 every frame, 0x6A4 every other), openpilot's CarInterface, and panda."""
-  def __init__(self, ci, v=10.0, wheel=0.0, send_lin=True, build=0x0E):
+  def __init__(self, ci, v=10.0, wheel=0.0, send_lin=True, build=0x15):
     self.ci, self.v, self.wheel, self.send_lin, self.build = ci, float(v), float(wheel), send_lin, build
     self.ref_latched = 1
     self.bus = CanBus(ci.CP)
@@ -95,11 +95,11 @@ class Car:
     return cs, dat, ok, target
 
 
-DRIVE, YIELD = meps_protocol.v3_byte2(True), meps_protocol.v3_byte2(False)
+DRIVE, YIELD = meps_protocol.V3_DRIVE, 0x0C   # YIELD: the prototype builds' frame, never sent
 
 
 def request(dat):
-  """Protocol v3: 'steering' is an angle frame, DRIVE or YIELD (byte 2 bits 3:2 = 3, request bit 0); never steering is
+  """Protocol v3: 'steering' is an angle frame, DRIVE (0x4C: byte 2 bits 3:2 = 3, request bit 0); never steering is
   STANDBY with a zero target. Byte 3 is always 0."""
   assert dat[3] == 0 and not dat[2] & 0x80
   if not meps_protocol.is_v3_angle(dat[2]):
@@ -112,9 +112,9 @@ def request(dat):
 
 def test_angle_image_selects_angle_mode_with_profile_1():
   ci = rdx()
-  assert ci.CP.flags & HondaFlags.CLARITY_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
+  assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
   param = ci.CP.safetyConfigs[-1].safetyParam
-  assert param & HondaSafetyFlags.CLARITY_ANGLE and (param & 0xE000) == safety_param_bits(PROFILE) == 1 << 13
+  assert param & HondaSafetyFlags.MEPS_ANGLE and (param & 0xE000) == safety_param_bits(PROFILE) == 1 << 13
   assert ci.CP.steerRatio == pytest.approx(OWN_GEOMETRY[CAR.ACURA_RDX_3G].steer_ratio) == pytest.approx(16.79)         # paramsd starts at the on-center ratio, not 11.95
   assert ci.CP.maxLateralAccel == 3.0                               # the torque bar's angle-mode scale (ISO)
   assert ci.CC.angle_sender.profile is PROFILE and ci.CC.angle_sender.linear
@@ -125,8 +125,8 @@ def test_angle_image_selects_angle_mode_with_profile_1():
                          ids=["torque_ptm", "setting_off", "stock"])
 def test_other_images_and_setting_off_keep_torque_mode(fw, angle):
   ci = rdx(fw, angle)
-  assert not ci.CP.flags & HondaFlags.CLARITY_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
-  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.CLARITY_ANGLE | 0xE000)
+  assert not ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
+  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | 0xE000)
   assert ci.CC.angle_sender is None
   assert not ci.CS.eps_cal_status.enabled and not ci.CS.linear_angle.enabled
 
@@ -161,7 +161,7 @@ def test_carstate_angle_is_the_linear_angle():
   assert car.ci.CS.linear_angle.published_deg == pytest.approx(0.97 * 12.5, abs=0.05)
 
 
-@pytest.mark.parametrize("build", [0x0E, 0x0B])
+@pytest.mark.parametrize("build", [0x15, 0x0B])
 def test_no_linear_angle_never_steers(build):
   # a profile car needs 0x6A2 whatever build 0x6A4 reports (panda: it is the RX check); never a silent fallback
   car = Car(rdx(), send_lin=False, build=build)
@@ -234,9 +234,8 @@ def test_sender_at_its_clamp_passes_panda(v, sign):
 
 @pytest.mark.parametrize("v", [2.2, 10., 20.])
 def test_sender_through_an_override_passes_panda(v):
-  # protocol v3 override: YIELD (0x0C) while the driver turns the wheel away at 350 deg/s, the target following the
-  # wheel; DRIVE (0x4C) at once after the release, the target walking from the wheel back to the plan. The wheel stays
-  # inside panda's lateral-accel angle (a wheel beyond it: test_yield_follow_beyond_the_limit_passes_panda below)
+  # build 0x15 override: DRIVE (0x4C) through the whole press (the driver turns the wheel away at 350 deg/s), the target on
+  # the plan, never YIELD; panda passes every frame (a wheel beyond its lateral-accel angle: test_press_beyond_the_limit_passes_panda)
   car = Car(rdx(), v=v)
   plan = 0.5 * vm_angle_limit(v, PROFILE)
   wheel_max = 0.9 * vm_angle_limit(v, PROFILE)
@@ -247,16 +246,16 @@ def test_sender_through_an_override_passes_panda(v):
     _, dat, ok, target = car.step(True, plan, pressed=pressed, torque=3000. if pressed else 0.)
     assert ok, (v, i, target)
     if i > 20:
-      assert request(dat) and dat[2] in (DRIVE, YIELD), (i, hex(dat[2]))
+      assert request(dat) and dat[2] == DRIVE, (i, hex(dat[2]))
     b2.append(dat[2])
     tg.append(target)
-  assert set(b2[21:150]) == {DRIVE} and set(b2[160:400]) == {YIELD} and set(b2[450:]) == {DRIVE}
-  assert 1.5 * plan < tg[399] <= wheel_max + 0.2   # the target left the plan and followed the wheel
-  assert target == pytest.approx(plan, abs=0.06)                        # walked from the wheel back to the plan
+  assert set(b2[21:]) == {DRIVE}   # DRIVE through the press too: the EPS owns the override law
+  assert tg[399] == pytest.approx(plan, abs=0.06)                       # the target stayed on the plan through the press
+  assert target == pytest.approx(plan, abs=0.06)                        # and still on it after the release
 
 
-def test_yield_follow_beyond_the_limit_passes_panda():
-  # the wheel goes far past panda's lateral-accel angle while pressed: the YIELD target waits at the limit, every frame passes
+def test_press_beyond_the_limit_passes_panda():
+  # the wheel goes far past panda's lateral-accel angle while pressed: the target stays on the plan, every frame passes
   v = 20.
   car = Car(rdx(), v=v)
   for i in range(700):

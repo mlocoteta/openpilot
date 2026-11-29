@@ -17,25 +17,21 @@ class TestModifiedEpsPreferences(unittest.TestCase):
     self.assertEqual(read_settings(self.params), DEFAULT_SETTINGS)
 
   def test_saved_values_are_read_and_clamped(self):
-    self.params.put("HondaOverrideStartTorque", 1840, block=True)
-    self.params.put("HondaOverrideEndTorque", 700, block=True)
     self.params.put("HondaMinSteerSpeed", 0, block=True)
-    self.params.put("HondaOverrideFadeUpSecs", 0.8, block=True)
-    self.params.put("HondaOverrideTorqueScale", 250, block=True)
+    self.params.put("HondaEpsAngleRateLimit", 5000, block=True)
     settings = read_settings(self.params)
-    self.assertEqual((settings.override_start_torque, settings.override_end_torque), (1840, 700))
     self.assertEqual(settings.min_steer_speed_mph, 0)
-    self.assertAlmostEqual(settings.fade_up_s, 0.8)
-    self.assertEqual(settings.torque_scale, 1.0)
+    self.assertEqual(settings.angle_rate_limit_deg_s, 2000.0)
+    self.assertEqual(set(settings.__dataclass_fields__), {"min_steer_speed_mph", "angle_rate_limit_deg_s"})   # no override settings
 
   def test_refreshes_once_a_second(self):
     now = [0]
     preferences = ModifiedEpsPreferences(self.params, clock=lambda: now[0])
-    self.params.put("HondaOverrideStartTorque", 1840, block=True)
+    self.params.put("HondaMinSteerSpeed", 7, block=True)
     now[0] = REFRESH_NS - 1
-    self.assertEqual(preferences.current().override_start_torque, 1560)
+    self.assertEqual(preferences.current().min_steer_speed_mph, 1)
     now[0] = REFRESH_NS
-    self.assertEqual(preferences.current().override_start_torque, 1840)
+    self.assertEqual(preferences.current().min_steer_speed_mph, 7)
 
 
 if __name__ == "__main__":

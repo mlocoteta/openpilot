@@ -405,8 +405,7 @@ def inspect_projection(CI: Any, CC: Any, output: Any, witness: Any) -> bool | No
 
 
 def _modified_eps_honda(CP: Any) -> bool:
-  """Night Star port: a modified-EPS Honda steers through its own steering stage (LatControlHondaEps or the modified
-  PID), not the modified-Civic path this projection models, so FLM stays off on it."""
+  """An angle-capable (modified-EPS) Honda is not the modified-Civic torque path this projection models, so FLM stays off on it."""
   if str(CP.brand) != 'honda':
     return False
   from opendbc.car.honda.values import HondaFlags

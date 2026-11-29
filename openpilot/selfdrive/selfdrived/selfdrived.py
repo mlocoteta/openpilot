@@ -94,9 +94,8 @@ HKG_ANGLE_LIMIT_WARNING_NS = 200_000_000
 
 
 def suppress_steer_saturated_alert(CP) -> bool:
-  # a modified-EPS Honda reaches full authority routinely, so "steer saturated" is noise there. A future clean
-  # branch may restore openpilot's alert behavior.
-  return CP.brand == "honda" and bool(CP.flags & HondaFlags.EPS_MODIFIED)
+  # an angle-mode Honda reaches full authority routinely, so "steer saturated" is noise there. Stock torque mode keeps the alert.
+  return CP.brand == "honda" and bool(CP.flags & HondaFlags.MEPS_ANGLE_MODE)
 
 
 class SelfdriveD:

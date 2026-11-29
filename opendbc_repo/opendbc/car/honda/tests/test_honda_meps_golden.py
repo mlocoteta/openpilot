@@ -1,16 +1,16 @@
-"""Golden frames: every 0xE4 byte the Clarity angle-mode CarController sends in scripted scenarios, protocol v3 (0x6A4
-layout 4, build 0x0E; byte 2 = DRIVE 0x4C / YIELD 0x0C / STANDBY 0x0D, byte 3 = 0), replayed byte for byte.
+"""Golden frames: every 0xE4 byte the angle-mode CarController sends in scripted scenarios, protocol v3 (0x6A4
+layout 4, build 0x15; byte 2 = DRIVE 0x4C / STANDBY 0x0D, byte 3 = 0), replayed byte for byte.
 
 History: the first recording was protocol v2 (build 0x0B: request + payload bit, byte 3 = MODE | AUTH), checked frame by
 frame against the post-parity v1 recording. v2 was then removed. The v3 recording of 2026-11-26 was regenerated with the
 documented path below. It is NOT byte-identical to the v2 recording in the target bytes: v3 sends no authority ramp, so
-the engage is the sender's effort fade over Override Fade Up (the target walks in from the wheel over about a second
+the engage is the sender's effort fade over ENGAGE_FADE_S (the target walks in from the wheel over about a second
 instead of at the trajectory rate), the scenarios run on the linear angle (fresh 0x6A2, so the linear limits: 50.8 deg
-vs 51.8 deg at 15 m/s), and the override scenario now YIELDs with the target following the wheel instead of holding the
-plan. Only the scenarios with nothing to send (inactive, the waits, the fault stand-by frames) agree in bytes 0-1. The
-behaviour itself is covered by test_clarity_angle_mode.py and test_meps_v3.py; this file pins it against change.
+vs 51.8 deg at 15 m/s), and the override scenario holds the plan through the press (2026-11-28: build 0x15 owns the override law, the frames never YIELD,
+the recording was regenerated for that). Only the scenarios with nothing to send (inactive, the waits, the fault stand-by frames) agree in bytes 0-1. The
+behaviour itself is covered by test_honda_meps_angle_mode.py and test_honda_meps_v3.py; this file pins it against change.
 
-Regenerate (only after a deliberate behaviour change, and review the diff): MEPS_GOLDEN_REGEN=1 pytest test_meps_golden.py
+Regenerate (only after a deliberate behaviour change, and review the diff): MEPS_GOLDEN_REGEN=1 pytest test_honda_meps_golden.py
 """
 import dataclasses
 import json
@@ -19,10 +19,10 @@ import os
 import pytest
 
 from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
-from opendbc.car.honda.tests import test_clarity_angle_mode as T
+from opendbc.car.honda.tests import test_honda_meps_angle_mode as T
 from opendbc.car.honda.tests.test_eps_cal_status import v4
 
-GOLDEN = os.path.join(os.path.dirname(__file__), "meps_golden_frames.json")
+GOLDEN = os.path.join(os.path.dirname(__file__), "honda_meps_golden_frames.json")
 
 
 def _settings(ci, **kw):
@@ -34,7 +34,7 @@ def _start(status=None, **settings):
   ci = T.clarity()
   if settings:
     _settings(ci, **settings)
-  f = T.ready(ci)     # 0x0E status frames and fresh 0x6A2 linear-angle frames
+  f = T.ready(ci)     # 0x15 status frames and fresh 0x6A2 linear-angle frames
   return ci, f
 
 
@@ -113,7 +113,7 @@ def test_golden_frames_unchanged():
   frames = record()
   if os.environ.get("MEPS_GOLDEN_REGEN") == "1":
     with open(GOLDEN, "w") as f:
-      json.dump({"source": "protocol v3 (0x6A4 layout 4, build 0x0E), meps/protocol.py; see the module docstring", "v3": frames}, f, indent=0)
+      json.dump({"source": "protocol v3 (0x6A4 layout 4, build 0x15), meps/protocol.py; see the module docstring", "v3": frames}, f, indent=0)
     pytest.skip("regenerated")
   _compare(json.load(open(GOLDEN))["v3"], frames)
 
@@ -135,11 +135,12 @@ def test_golden_scenarios_exercise_what_they_claim():
     return P.is_v3_angle(int(h[4:6], 16))
 
   def yielding(h):
-    return int(h[4:6], 16) == P.v3_byte2(False)
+    return int(h[4:6], 16) == 0x0C   # the prototype builds' YIELD frame
   assert not any(active(h) for h in golden["inactive"])
   assert all(active(h) for h in golden["engage_straight"][1:])
   ov = golden["override_plan_target_and_ramp_back"]
-  assert all(yielding(h) for h in ov[151:231]) and not any(yielding(h) for h in ov[:151] + ov[231:])   # YIELD while pressed
+  assert not any(yielding(h) for h in ov)                                               # never YIELD: the EPS owns the override law
+  assert len({h[:4] for h in ov[151:]}) == 1                                            # the target stays the plan through the press
   assert all(active(h) for h in ov[1:])                                                 # the loop frame never drops
   assert not any(active(h) for h in golden["engage_beyond_limit_waits"][1:31])         # waits beyond the limit
   assert any(active(h) for h in golden["engage_beyond_limit_waits"][-40:])

@@ -72,7 +72,7 @@ from openpilot.starpilot.car.hyundai.aol import retained_shared_long_cancel_inte
 from openpilot.starpilot.car.ford.aol import (brake_pause_active as ford_brake_pause_active,
                                                awaiting_initial_request as ford_awaiting_initial_request)
 from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, current_axis, current_native
-from openpilot.starpilot.aol.honda_override import honda_override_shield
+from openpilot.starpilot.aol.honda_override import honda_denial_grace, honda_override_shield
 from openpilot.starpilot.aol.vehicle import create_intent as create_aol_intent, native_latch_rejected, policy_for as aol_policy_for
 from openpilot.starpilot.aol.wire import IntentState, encode_intent
 from openpilot.starpilot.conditional_mode.manual import Button, ButtonTracker, IoniqMediaMapCache, WheelMapCache, Press, ioniq6_media_eligible
@@ -298,8 +298,8 @@ class Car:
             cp, long_cp, enabled=eligible, is_release=is_release)
           self.ioniq6_long_selected = self.ioniq6_long_pending
         cp = startup_preferences.prepare(cp, fingerprints=fingerprints)
-        from openpilot.starpilot.car.honda.clarity_angle_mode import prepare as prepare_clarity_angle_mode
-        cp = prepare_clarity_angle_mode(cp, self.params)   # before the interface exists (steerControlType)
+        from openpilot.starpilot.car.honda.honda_meps_angle_mode import prepare as prepare_meps_angle_mode
+        cp = prepare_meps_angle_mode(cp, self.params)   # before the interface exists (steerControlType)
         from openpilot.starpilot.car.ford.longitudinal_preferences import prepare_release_long as prepare_ford_release_long
         cp = prepare_ford_release_long(cp, self.params, is_release=is_release, enabled=openpilot_enabled_toggle)
         return self.vehicle_startup.prepare(cp, interfaces[candidate], self.can_callbacks,
@@ -320,6 +320,11 @@ class Car:
         raise ValueError('explicit car interface requires a radar interface')
       self.RI = RI
 
+    from openpilot.starpilot.car.honda.honda_meps_angle_mode import AngleAnnouncement
+    self.honda_angle_announce = AngleAnnouncement.create(self.CP, self.params)   # saves HondaAngleEpsAnnounced (Angle Mode row, flag)
+    from opendbc.car.honda.eps_fault_text import FaultTextPublisher
+    from opendbc.car.honda.modified_eps import modified_eps
+    self.honda_eps_fault_text = FaultTextPublisher() if modified_eps(self.CP) else None   # names the EPS interlock fault in the alert
     self.volt_cc_selected = gm_cc_transport_required(self.CP)
     self.volt_cc_boot_offset_ns = None
     self.volt_cc_source_floor_ns = 0
@@ -523,6 +528,12 @@ class Car:
     # Update carState from CAN
     observe_controller_can(self.CI, can_list)
     CS = self.CI.update(can_list)
+    angle_announce = getattr(self, 'honda_angle_announce', None)
+    if angle_announce is not None:
+      angle_announce.update(self.CI.CS.eps_cal_status, CS.vEgo, bool(CS.canValid and not CS.canTimeout))
+    eps_fault_text = getattr(self, 'honda_eps_fault_text', None)
+    if eps_fault_text is not None:
+      eps_fault_text.update(self.CI.CS.eps_cal_status)
     self.RI.v_ego = CS.vEgo   # the Honda Bosch-A decoder bounds a reversing coast with it
     seatbelt_check = getattr(self, 'seatbelt_check', None)
     if seatbelt_check is not None:
@@ -635,6 +646,15 @@ class Car:
         acknowledged_arm_ns=getattr(self, '_angle_aol_acknowledged_arm_ns', 0))
       # Night Star: a Honda override's temporary EPS fault feeds neither the transport tracker nor native loss
       honda_shield = honda_override_shield(self, self.CP, CS, self.aol_card_intent.allowed_latch)
+      # a denial that reaches card before the override's temporary fault gets a short grace (honda_override.py) on the transport / lost-grant paths
+      # only (native rejection
+      # stays immediate, test_stock_aol), unless a cancel / brake source is pending
+      honda_grace = False
+      if self.CP.brand == 'honda' and qualified_honda_stock_aol(self.CP, marked_only=True) and not cancel_source_ns and not brake_source_ns:
+        early = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_axis_session())
+        honda_grace = honda_denial_grace(self, self.CP, CS, native_denied=bool(early is not None and early.requestedLateral and not early.lateralAllowed),
+                                         latched=self.aol_card_intent.allowed_latch, now_ns=now_ns)
+      honda_shield = bool(honda_shield or honda_grace)
       ford_initial_wait = bool(not self.aol_transport_feedback.ever_lateral_active and
         self.aol_card_intent.allowed_latch and qualified_ford_aol(self.CP, marked_only=True) and
         ford_awaiting_initial_request(self.CP, CS, self.sm,

@@ -1,7 +1,7 @@
 """Angle profiles of the fleet's linear-angle EPS builds (0x0C on).
 
 Panda (safety/modes/honda.h HONDA_ANGLE_VM_PARAMS) selects one with safety param bits 15:13 next to the angle bit
-(HondaSafetyFlags.CLARITY_ANGLE, 4096). Profile 0 is the Clarity rule (its own EPS clamp table, clarity_angle_mode.py).
+(HondaSafetyFlags.MEPS_ANGLE, 4096). Profile 0 is the Clarity rule (its own EPS clamp table, honda_meps_angle_mode.py).
 Profile 1..7 is one platform: the EPS takes and publishes (0x6A2) the rack-linear angle in steering-wheel degrees at the
 on-center ratio, so the 3.6 m/s^2 angle is the standard vehicle model at that ratio. These rows and the panda rows must
 match: test_honda.py checks both against this file.

@@ -20,7 +20,7 @@ def _diagnostic_mask(cp):
       from opendbc.car.honda.stock_aol import qualified, NIDEC_ANGLE_BIT
       from opendbc.car.honda.values import CAR, HondaFlags
       param = int(cp.safetyConfigs[0].safetyParam)
-      angle = bool(int(cp.flags) & int(HondaFlags.CLARITY_ANGLE_MODE))
+      angle = bool(int(cp.flags) & int(HondaFlags.MEPS_ANGLE_MODE))
       if ((param & ~NIDEC_ANGLE_BIT) == 544 and bool(param & NIDEC_ANGLE_BIT) == angle and
           cp.carFingerprint == CAR.HONDA_CLARITY and int(cp.flags) & int(HondaFlags.GAS_INTERCEPTOR) and
           qualified(cp, marked_only=True)):

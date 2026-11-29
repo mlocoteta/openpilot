@@ -31,12 +31,12 @@ NIDEC_INTERCEPTOR_CARS = frozenset((
 
 # Clarity angle mode's panda bit (honda.h HONDA_PARAM_ANGLE) only tightens 0xE4; it is masked out of the exact param
 # match and must be set exactly when angle mode is (without this the pedal got no commands on the 11-21 parity build)
-_ANGLE_BIT = int(HondaSafetyFlags.CLARITY_ANGLE)
+_ANGLE_BIT = int(HondaSafetyFlags.MEPS_ANGLE)
 
 
 def qualified(cp):
   configs = [config for config in cp.safetyConfigs if config.safetyModel != structs.CarParams.SafetyModel.noOutput]
-  if len(configs) != 1 or bool(configs[0].safetyParam & _ANGLE_BIT) != bool(cp.flags & HondaFlags.CLARITY_ANGLE_MODE):
+  if len(configs) != 1 or bool(configs[0].safetyParam & _ANGLE_BIT) != bool(cp.flags & HondaFlags.MEPS_ANGLE_MODE):
     return False
   param = configs[0].safetyParam & ~_ANGLE_BIT
   return (cp.brand == "honda" and cp.carFingerprint in NIDEC_INTERCEPTOR_CARS and

@@ -404,23 +404,13 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"Version", {PERSISTENT, STRING}},
 
-    // Honda modified-EPS controller (selfdrive/controls/lib/latcontrol_honda_eps.py)
+    // Honda angle mode (opendbc/car/honda/honda_meps_angle_mode.py, modified_eps.py)
     {"HondaEpsAngleRateLimit", {PERSISTENT, INT, "300"}},  // deg/s ceiling on desired wheel-angle slew; 0 disables
-    {"HondaOverrideFadeUpSecs", {PERSISTENT, FLOAT, "1.25"}},  // s; Night Star page (angle mode: the target walks from the wheel to the plan)
-    {"HondaAngleDefaultsReset", {PERSISTENT, BOOL}},  // one-time clear of saved Fade Up / Fade Down / Override Threshold
-    {"HondaClarityAngleMode", {PERSISTENT, BOOL, "1"}},  // Clarity on the angle-mode EPS build (0x04): steer by angle; read at car start
+    {"HondaMepsAngleMode", {PERSISTENT, BOOL, "1"}},  // modified-EPS angle mode (EPS build 0x15): steer by angle; read at car start. Was HondaClarityAngleMode (migrated once, honda_eps_settings)
+    {"HondaAngleEpsAnnounced", {PERSISTENT, BOOL, "0"}},  // written by card: the Clarity EPS announced an angle-capable build (0x6A4 layout 4, V3_BUILDS); gates the Angle Mode row and the flag
     {"NrdrClarityAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Clarity angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad)
     {"DisableSeatbeltCheck", {PERSISTENT, BOOL, "0"}},  // Night Star: card clears seatbeltUnlatched
-    // Honda modified-EPS steering in the car controller and car state (opendbc/car/honda/modified_eps.py)
-    {"HondaOverrideStartTorque", {PERSISTENT, INT, "1560"}},  // driver torque that starts steeringPressed on a modified EPS (stock units, 1200 = stock); angle mode x1.28 from 45 deg
-    {"HondaOverrideEndTorque", {PERSISTENT, INT, "624"}},  // steeringPressed ends once torque stays under this for 0.1 s; angle mode x1.28 from 45 deg
-    {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; no steering torque below this
-    {"HondaOverrideFadeDownSecs", {PERSISTENT, FLOAT, "0.0"}},  // s; 0 cuts at once; Night Star page
-    {"HondaOverrideTorqueScale", {PERSISTENT, INT, "0"}},  // percent of torque kept while the driver overrides
-    {"HondaDriverAssistDuringOverride", {PERSISTENT, BOOL, "0"}},
+    {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
-
-    // Modified-EPS PID fine trim, percent per speed band (selfdrive/controls/lib/latcontrol_honda_modified_pid.py).
-    // The base banding is in interface.py; these stay 100 (I: 20 low / 0 highway) unless trimming.
 };
