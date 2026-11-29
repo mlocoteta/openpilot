@@ -2,6 +2,7 @@
 import math
 import importlib
 import os
+import threading
 import time
 from numbers import Number
 
@@ -655,7 +656,7 @@ class Controls:
         automatic = None
     if isinstance(self.LaC, LatControlHondaEps) and self.sm.frame % 100 == 0:
       # modeld writes it when the driving model's source changes; once a second is enough, the delay ramps over 1 s
-      self.LaC.update_lateral_source(self.params.get("ModelLateralSource") or "unknown")
+      self.LaC.update_lateral_source(self.read_lateral_source())
     if cycle_timing is not None:
       cycle_timing.mark()
     steer, lateral_output, lac_log = self.LaC.update(
@@ -890,7 +891,25 @@ class Controls:
     if publish_timing is not None:
       publish_timing.mark()
 
+  def read_lateral_source(self) -> str:
+    """The 100 Hz loop must not wait on the flash: a param read that misses the page cache blocked it
+    for 20-40 ms about once every ten minutes (route 0000005e--8e1710e613, I/O wait on this core in
+    the same two seconds). run() starts a reader thread; without one (tests) the read stays inline."""
+    reader = getattr(self, 'lateral_source_reader', None)
+    if reader is None or not reader.is_alive():
+      self.lateral_source_value = self.params.get("ModelLateralSource") or "unknown"
+    return self.lateral_source_value
+
+  def lateral_source_thread(self, stop: threading.Event) -> None:
+    while not stop.is_set():
+      self.lateral_source_value = self.params.get("ModelLateralSource") or "unknown"
+      stop.wait(1.0)
+
   def run(self):
+    if isinstance(getattr(self, 'LaC', None), LatControlHondaEps):
+      self.lateral_source_value = self.params.get("ModelLateralSource") or "unknown"
+      self.lateral_source_reader = threading.Thread(target=self.lateral_source_thread, args=(threading.Event(),), daemon=True)
+      self.lateral_source_reader.start()
     rk = Ratekeeper(100, print_delay_threshold=None)
     next_overrun_log_ns = 0
     self.control_cycle_timing = ControlCycleTiming()

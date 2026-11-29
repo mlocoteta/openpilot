@@ -103,11 +103,13 @@ class TestHondaCurrentCaller(unittest.TestCase):
 
   def run_current_caller(self, *, candidate, word, fault=None, alternate_brake=False, alpha=False, speed_mps=12.5,
                          pedal=False, host_scenario=None, serialized=False, override=False, refault=False, brake_override=None,
-                         brake_race=False, cancel=False, eps_pedal=None, hybrid=False):
+                         brake_race=False, cancel=False, eps_pedal=None, hybrid=False, stale_grace_tick=None,
+                         held_pedal=None, sd_stall_tick=None, stale_len=4):
     safety = libsafety_py.libsafety
     with (
       OpenpilotPrefix(),
       patch('opendbc.car.honda.interface.disable_ecu', return_value=True),
+      patch('openpilot.selfdrive.selfdrived.selfdrived.AOL_STALE_ALERT_NS', 100_000_000 if stale_grace_tick is not None else 0),
       patch.dict(os.environ, {'SIMULATION': '1', 'AOL_REPLAY_RUNTIME': '0', 'FINGERPRINT': '', 'SKIP_FW_QUERY': '', 'DISABLE_FW_CACHE': '1'}),
     ):
       saved = Params()
@@ -193,6 +195,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
       tx_parser = CANParser(tx_dbc.name, tx_messages, ci.CC.CAN.lkas)
       previous, driven, receipt = structs.CarControl(), {}, None
       controls_published, controls_latest, driven_new = {}, {}, {}
+      buffered_can = []
       base = time.monotonic_ns() + 100_000_000
       def braking(tick):   # brake_override: the brake is held through the override, moving or stopped
         if cancel:   # CANCEL ends long at tick 50 instead of the brake; lateral must stay with the AOL latch
@@ -225,9 +228,9 @@ class TestHondaCurrentCaller(unittest.TestCase):
             cruise_button=2 if host_scenario == 'cancel' and tick == 40 else
               3 if tick == 20 or host_scenario == 'long_reengage' and tick == 130 else 2 if cancel and 50 <= tick < 53 else 0,
             cruise=int(21 <= tick < (52 if brake_race else 50) and not cancelled or reengage),
-            brake=braking(tick) or eps_pedal == 'brake' and 80 <= tick < 95,
+            brake=braking(tick) or eps_pedal == 'brake' and 80 <= tick < 95 or held_pedal == 'brake' and 56 <= tick < 78,
             eps=(2 if eps_pedal else 6) if eps_fault(tick) else 0,
-            gas=20 if eps_pedal == 'gas' and 80 <= tick < 95 else 0,
+            gas=20 if eps_pedal == 'gas' and 80 <= tick < 95 or held_pedal == 'gas' and 56 <= tick < 78 else 0,
             steering_torque=3000 if override and 78 <= tick < 97 else 1301 if eps_pedal and 80 <= tick < 95 else 0,
             gear=2 if 110 <= tick < 125 else None,
             lkas=0, speed_kph=speed(tick) * 3.6,
@@ -251,6 +254,29 @@ class TestHondaCurrentCaller(unittest.TestCase):
             pre_host_status = (int(safety.aol_get_request_mask()), int(safety.aol_get_permission_mask()))
             self.assertEqual(pre_host_status, (0, 0), (tick, pre_host_status))
             self.assertFalse(pandad.heartbeat)
+          if stale_grace_tick is not None and stale_grace_tick < tick < stale_grace_tick + stale_len:
+            buffered_can.append((now, incoming))
+            continue
+          if stale_grace_tick is not None and tick == stale_grace_tick + stale_len:
+            stale_now = now - 5_000_000
+            absent = messaging.new_message('aolSafetyWire', 0, valid=False, logMonoTime=stale_now)
+            current_receipt = receipt if receipt is not None else absent
+            driven_new = selfdrive_step(
+              sd, published, current_receipt, controls_published, cp, safety, stale_now, calibration='calibrated',
+              driver_lockout=host_scenario == 'driver_lockout' and tick >= 135,
+              driver_monitoring_valid=not (host_scenario == 'driver_lockout' and tick >= 140))
+            driven.update(driven_new)
+            pause_axis = driven_new['aolAxisState'].aolAxisState
+            pause_events = [e.name for e in driven_new['onroadEvents'].onroadEvents] if 'onroadEvents' in driven_new else []
+            if stale_len * 10_000_000 >= 100_000_000:
+              # Past the grace the pause is never silent: the driver is told and the output stays withdrawn.
+              self.assertFalse(pause_axis.lateralActive or pause_axis.longitudinalActive)
+              self.assertTrue('commIssue' in pause_events or 'controlsMismatch' in pause_events, (pause_axis.to_dict(), pause_events))
+              return
+            self.assertEqual(str(pause_axis.faultReason), 'availabilityPause', pause_axis.to_dict())
+            self.assertEqual(pause_axis.sourceCarStateMonoTime, 0)
+            self.assertNotIn('commIssue', pause_events)
+            self.assertNotIn('controlsMismatch', pause_events)
           panda = messaging.new_message('pandaStates', 1, valid=True, logMonoTime=now)
           panda.pandaStates[0].safetyModel = cp.safetyConfigs[0].safetyModel
           panda.pandaStates[0].safetyParam, panda.pandaStates[0].alternativeExperience = word, 32
@@ -262,7 +288,10 @@ class TestHondaCurrentCaller(unittest.TestCase):
           previous_event = controls_latest.get('carControl')
           if previous_event is not None:
             self.assertEqual(previous_event.carControl.to_dict(), previous.to_dict())
-            self.assertEqual(int(previous_event.logMonoTime), int(((base + (tick - 1) * 10_000_000 + 2000) / 1e9) * 1e9))
+            if stale_grace_tick is not None and tick == stale_grace_tick + stale_len:
+              self.assertEqual(int(previous_event.logMonoTime), int(((base + stale_grace_tick * 10_000_000 + 2000) / 1e9) * 1e9))
+            else:
+              self.assertEqual(int(previous_event.logMonoTime), int(((base + (tick - 1) * 10_000_000 + 2000) / 1e9) * 1e9))
             self.assertGreater(now - int(previous_event.logMonoTime), 0)
             self.assertLessEqual(now - int(previous_event.logMonoTime), 150_000_000)
           # No fabricated validity or renewed source stamp at the consumer boundary.
@@ -284,11 +313,13 @@ class TestHondaCurrentCaller(unittest.TestCase):
           def stamped(service, size=None, _new=real_new, _now=now, **kwargs):
             return _new(service, size, **({'logMonoTime': _now} | kwargs))
 
+          card_can = buffered_can + [(now, incoming)]
+          buffered_can.clear()
           controller_frame_before = ci.CC.frame
           with (
             patch.object(card.sm, 'update'),
             patch('openpilot.selfdrive.car.card.messaging.drain_sock_raw', return_value=[b'can']),
-            patch('openpilot.selfdrive.car.card.can_capnp_to_list', return_value=[(now, incoming)]),
+            patch('openpilot.selfdrive.car.card.can_capnp_to_list', return_value=card_can),
             patch('openpilot.selfdrive.car.card.REPLAY', False),
             patch('openpilot.selfdrive.car.card.time.monotonic_ns', return_value=now + 2000),
             patch('openpilot.selfdrive.car.card.time.monotonic', return_value=(now + 2000) / 1e9),
@@ -324,20 +355,41 @@ class TestHondaCurrentCaller(unittest.TestCase):
           self.assertFalse(cs.steerFaultPermanent)
           self.assertEqual(cs.steerFaultTemporary, eps_fault(tick))
           self.assertEqual(cs.gearShifter, structs.CarState.GearShifter.reverse if 110 <= tick < 125 else structs.CarState.GearShifter.drive)
-          self.assertEqual(cs.brakePressed, braking(tick) or eps_pedal == 'brake' and 80 <= tick < 95)
+          self.assertEqual(cs.brakePressed, braking(tick) or eps_pedal == 'brake' and 80 <= tick < 95 or held_pedal == 'brake' and 56 <= tick < 78)
           self.assertTrue(cs.cruiseState.available)
           self.assertEqual(cs.cruiseState.enabled, 21 <= tick < (52 if brake_race else 50) and not cancelled or reengage)
           intent = decode_intent(published['aolIntentWire'].aolIntentWire)
           self.assertIsNotNone(intent)
+          if stale_grace_tick is not None and tick == stale_grace_tick + stale_len:
+            self.assertTrue(card.aol_card_intent.allowed_latch)
+            self.assertTrue(intent.allowedLatch)
+            self.assertFalse(card.aol_transport_feedback.failed)
+          elif stale_grace_tick is not None and tick == stale_grace_tick + stale_len + 1:
+            self.assertFalse(card.aol_transport_feedback.failed)
+            self.assertTrue(card.aol_card_intent.allowed_latch)
           # Initial receipt is unavailable until actual negotiator completes its zero acknowledgment.
           absent = messaging.new_message('aolSafetyWire', 0, valid=False, logMonoTime=now)
           current_receipt = receipt if receipt is not None else absent
-          driven_new = selfdrive_step(
-            sd, published, current_receipt, controls_published, cp, safety, now, calibration='calibrated',
-            driver_lockout=host_scenario == 'driver_lockout' and tick >= 135,
-            driver_monitoring_valid=not (host_scenario == 'driver_lockout' and tick >= 140))
+          if sd_stall_tick is not None and sd_stall_tick < tick < sd_stall_tick + 4:
+            # SelfdriveD alone misses three cycles; Card and Controls keep running on its last output.
+            driven_new = {}
+          else:
+            driven_new = selfdrive_step(
+              sd, published, current_receipt, controls_published, cp, safety, now, calibration='calibrated',
+              driver_lockout=host_scenario == 'driver_lockout' and tick >= 135,
+              driver_monitoring_valid=not (host_scenario == 'driver_lockout' and tick >= 140))
           retained = dict(driven)
           driven.update(driven_new)
+          if sd_stall_tick is not None and sd_stall_tick + 4 <= tick <= sd_stall_tick + 6:
+            # Route 0000005e--8e1710e613 segment 80: the lease lapsed on SelfdriveD's own late step, with a
+            # fresh carState waiting. That is not a mismatch, and steering resumes on the fresh source.
+            late_axis = driven_new['aolAxisState'].aolAxisState
+            self.assertEqual(str(late_axis.faultReason), 'none', (tick, late_axis.to_dict()))
+            self.assertNotIn('controlsMismatch', [str(event.name) for event in driven['onroadEvents'].onroadEvents])
+            self.assertTrue(card.aol_card_intent.allowed_latch)
+            self.assertFalse(card.aol_transport_feedback.failed)
+            if tick == sd_stall_tick + 6:
+              self.assertTrue(late_axis.lateralActive, late_axis.to_dict())
           for service, event in retained.items():
             if service not in driven_new:
               self.assertIs(driven[service], event)
