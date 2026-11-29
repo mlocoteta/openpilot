@@ -915,15 +915,13 @@ class TransportPauseFeedback:
       cs.gasPressed and not cs.brakePressed and not cs.regenBraking and self.lateral_only_baseline and
       not native.requestedLongitudinal and not native.longitudinalAllowed)
     stock_user = stock_lateral_user_event(cp)
-    # The newest nominal LAT axis of this session dates a silent pause. lateral_source_ns is the
-    # baseline of the LAT-only owner and can be minutes old (route 0000005e--8e1710e613).
+    # Date a silent pause from the newest nominal LAT axis; lateral_source_ns can be minutes old.
     if (previous is not None and previous[0] == self.session and previous[5] == 'none' and
         previous[9] and previous[11] and previous[13] and 0 < previous[8] <= previous[2] <= stamp):
       self.silent_source_ns = int(previous[8])
     silent_source_ns = max(self.lateral_source_ns, self.silent_source_ns)
     silent_fresh = bool(0 < silent_source_ns <= stamp and stamp - silent_source_ns < STALE_ALERT_NS)
-    # Honda stock ACC off: the driver's own gas or brake is the normal state of the LAT-only
-    # owner, admitted here only for a pause that young.
+    # Honda stock ACC off: held gas or brake is normal LAT-only, admitted for a young pause only.
     honda_pedal = bool(cp.brand == 'honda' and stock_user is not None and silent_fresh and
       (cs.brakePressed or cs.gasPressed) and not cs.regenBraking and self.lateral_only_baseline and
       not native.requestedLongitudinal and not native.longitudinalAllowed)
@@ -968,11 +966,8 @@ class TransportPauseFeedback:
     host_source_off = bool(reason == 'availabilityPause' and axis.sourceCarStateMonoTime == 0 and
       not axis.lateralActive and not axis.longitudinalActive)
     issue = live_event and (availability_only(events) or host_source_off and host_source_availability_only(events))
-    # SelfdriveD's <100 ms stale-carState grace publishes availabilityPause with source 0 and NO fault event
-    # (no commIssue/selfdrivedLagging). That is a silent pause, not an unverifiable one: treat it as an issue
-    # only when no fault and no userDisable event is present, so pedal/steer/critical paths are unchanged,
-    # and only while the last source is inside that grace (past it selfdrived must have sent commIssue).
-    # Route 000000f1 seg 8: a 39.6 ms carState gap cleared the latch (disarming_fault) without this.
+    # SelfdriveD's <100 ms stale-carState grace publishes availabilityPause with source 0 and no fault event:
+    # a silent pause, an issue only with no fault/userDisable and inside that grace (route 000000f1 seg 8).
     silent_grace = bool(live_event and host_source_off and not faults and silent_fresh and
       not any(e.userDisable for e in events))
     issue = issue or silent_grace
