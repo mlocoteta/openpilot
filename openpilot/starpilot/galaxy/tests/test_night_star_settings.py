@@ -75,6 +75,7 @@ class TestNightStarSettings(unittest.TestCase):
 
   def test_angle_mode_is_hidden_until_the_eps_announces_an_angle_build(self):
     # the Angle Mode default is "on": the row must not follow it, or a stock / torque PTM Clarity would be offered it
+    self.use(vehicle(), parked=False)   # a Clarity in torque mode (no angle build announced yet)
     self.assertNotIn('Angle Mode', self.labels())
     self.params.put_bool('HondaMepsAngleMode', True, block=True)
     self.assertNotIn('Angle Mode', self.labels())
