@@ -52,7 +52,8 @@ def steering_pressed_threshold(CP, torque: int) -> float:
 
 
 # Angle mode (the EPS owns the override law; CarState runs this detector on the fixed ANGLE_OVERRIDE_* levels): both levels
-# rise in sharp turns, by ANGLE_THRESHOLD_SCALE (the levels are the straight-road values, up to 5 deg). Owner's 0x05 angle-mode drive 11-19 (route 000000ea, 15 segments, lateral active,
+# rise in sharp turns, by ANGLE_THRESHOLD_SCALE (the levels are the straight-road values, up to 5 deg).
+# Owner's 0x05 angle-mode drive 11-19 (route 000000ea, 15 segments, lateral active,
 # no press within 2 s): |torque| max 1193 / p99.9 991 at 0-5 deg, 591 at 5-15, 1218 at 15-45, but 1601 (p99.9 1585, 21
 # frames > 1300) at 45-90 deg; real presses peaked 1500-2700. A false press in a sharp turn would yield the angle loop
 # mid-turn, so from 45 deg the levels are 1.28 x (start 1560 -> 2000, the old single setting's
