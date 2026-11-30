@@ -10,6 +10,7 @@ was a new USER_DISABLE, so the source grace refused it and the stale source beca
 cancel leaves lateral on the AOL latch.
 """
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 from opendbc.car.honda.values import CAR
@@ -75,13 +76,13 @@ class TestHondaStaleLateralOnly(lifecycle.TestHondaCurrentCaller):
 def standing_users(*events, brand='honda', cruise=False, was_enabled=False, active=False, previous=None, **flags):
   users = [SimpleNamespace(name=name, userDisable=True, softDisable=flags.get('soft', False),
                            immediateDisable=flags.get('immediate', False)) for name in events]
-  owner = SimpleNamespace(CP=SimpleNamespace(brand=brand), active=active, events_prev=flags.get('prev', []),
+  owner: Any = SimpleNamespace(CP=SimpleNamespace(brand=brand), active=active, events_prev=flags.get('prev', []),
                           events=SimpleNamespace(to_msg=lambda: users),
                           CS_prev=SimpleNamespace(cruiseState=SimpleNamespace(enabled=cruise),
                                                   brakePressed=False, regenBraking=False))
   previous = previous or SimpleNamespace(longitudinal_active=False, desired_longitudinal=False, lateral_active=True,
                                          desired_lateral=True, native_acknowledged=True)
-  cs = SimpleNamespace(cruiseState=SimpleNamespace(enabled=cruise), brakePressed=False, regenBraking=False)
+  cs: Any = SimpleNamespace(cruiseState=SimpleNamespace(enabled=cruise), brakePressed=False, regenBraking=False)
   with patch('openpilot.starpilot.aol.transport_pause.stock_lateral_user_event', return_value=EventName.cruiseDisabled):
     return SelfdriveD.standing_lateral_only_users(owner, cs, previous, was_enabled)
 
