@@ -1385,20 +1385,27 @@ class SelfdriveD:
     With stock ACC off and AOL steering, cruiseDisabled is present on every frame and
     pedalPressed on every frame the brake is held. Neither is a new request to stop
     steering, so neither may turn a single late carState into controlsMismatch
-    (route 0000005e--8e1710e613 segments 80 and 89). A new event name is an edge and still blocks."""
+    (route 0000005e--8e1710e613 segments 80 and 89). A held pedal must already be present: its edge blocks.
+    A cancel press ends stock ACC and leaves lateral on the AOL latch, so the cancel and the cruise-off it
+    causes never block either (route 0000006a--f4e5868a42 segment 193: cancel inside a 37 ms SelfdriveD step)."""
     if self.CP.brand != 'honda':
       return False
     from openpilot.starpilot.aol.transport_pause import stock_lateral_user_event
     stock_user = stock_lateral_user_event(self.CP)
     users = [event for event in self.events.to_msg() if event.userDisable]
-    if (stock_user is None or not users or was_enabled or self.active or previous is None or
+    if (stock_user is None or not users or self.active or previous is None or
         previous.longitudinal_active or previous.desired_longitudinal or
         not (previous.lateral_active or previous.desired_lateral) or not previous.native_acknowledged or
-        CS.cruiseState.enabled or self.CS_prev.cruiseState.enabled):
+        any(event.softDisable or event.immediateDisable for event in users)):
+      return False
+    standing = [event for event in users if event.name != EventName.buttonCancel]
+    if not standing:
+      return True
+    if was_enabled or CS.cruiseState.enabled:
       return False
     held_brake = bool((CS.brakePressed or CS.regenBraking) and (self.CS_prev.brakePressed or self.CS_prev.regenBraking))
-    return all(event.name in self.events_prev and not event.softDisable and not event.immediateDisable and
-               (event.name == stock_user or held_brake and event.name == EventName.pedalPressed) for event in users)
+    return all(event.name == stock_user or held_brake and event.name == EventName.pedalPressed and
+               event.name in self.events_prev for event in standing)
 
   def _expire_axis_source(self, CS, now_ns):
     if REPLAY or not self.aol_replay or not self.axis_transport_required:
