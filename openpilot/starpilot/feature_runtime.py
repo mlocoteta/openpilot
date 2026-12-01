@@ -10,7 +10,7 @@ from dataclasses import replace
 from opendbc.car.gm.feature_capabilities import longitudinal_supported as gm_long_supported
 
 from openpilot.starpilot.conditional_mode.preferences import PreferenceError, decode_preferences
-from openpilot.starpilot.aol.intent import independent_axis_requested, read_settings as read_aol_settings
+from openpilot.starpilot.aol.intent import independent_axis_requested, read_settings as read_aol_settings, vehicle_settings as aol_vehicle_settings
 from openpilot.starpilot.aol.vehicle import policy_for as aol_policy_for
 from openpilot.starpilot.feature_capabilities import display_supported, longitudinal_supported
 from openpilot.starpilot.longitudinal.profile_runtime import read_settings as read_profile_settings, selected_profiles_requested, read_global_powertrain_preset
@@ -78,7 +78,9 @@ def enabled(params, cp, feature: str, environment: Mapping[str, str], *, saved_s
     return bool(policy.runtime_supported and
                 (environment.get(flags[feature]) == '1' or
                  (policy.normal_runtime_supported and (policy.full_axis_runtime_required or policy.physical_stalk_owner or requested(params, feature,
-                    include_auxiliary=policy.intent_supported and not policy.explicit_latch)))))
+                    include_auxiliary=policy.intent_supported and not policy.explicit_latch) or
+                    # Master setting off, LKAS mapped to the toggle, on a vehicle that arms from LKAS.
+                    aol_vehicle_settings(read_aol_settings(params), policy).lkas_arm_only))))
   if feature == 'vision' and environment.get('SLC_REPLAY_RUNTIME') == '1' and environment.get(flags[feature]) == '1':
     return True
   if feature != 'vision' and environment.get(flags[feature]) == '1':

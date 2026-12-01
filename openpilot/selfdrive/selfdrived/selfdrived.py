@@ -42,7 +42,7 @@ from opendbc.car.gm.steering_authority import monitored_profile
 from openpilot.starpilot.car.gm.steering_companion import SteeringCompanion
 from openpilot.starpilot.car.hyundai.aol import qualified_ioniq6
 from opendbc.car.gm.values import GMFlags, is_volt_ascm_longitudinal
-from openpilot.starpilot.aol.intent import read_settings
+from openpilot.starpilot.aol.intent import read_settings, vehicle_settings
 from openpilot.starpilot.aol.intent_companion import IntentCompanion
 from openpilot.starpilot.aol.transport_pause import AvailabilityPause, TransportPause, availability_only, cp_identity, healthy_transport
 from openpilot.starpilot.aol.source_availability import (
@@ -218,7 +218,8 @@ class SelfdriveD:
 
     # read params
     self.is_metric = self.params.get_bool("IsMetric")
-    self.aol_settings = read_settings(self.params) if self.aol_replay else None
+    self.aol_vehicle_policy = axis_policy_for(self.CP)
+    self.aol_settings = vehicle_settings(read_settings(self.params), self.aol_vehicle_policy) if self.aol_replay else None
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
     self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
     self.radar_recovery_enabled = self.params.get_bool("RadarRecoveryAlert")
@@ -2486,7 +2487,7 @@ class SelfdriveD:
     while not evt.is_set():
       self.is_metric = self.params.get_bool("IsMetric")
       if self.aol_replay:
-        self.aol_settings = read_settings(self.params)
+        self.aol_settings = vehicle_settings(read_settings(self.params), getattr(self, 'aol_vehicle_policy', None))
       self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
       self.radar_recovery_enabled = self.params.get_bool("RadarRecoveryAlert")
