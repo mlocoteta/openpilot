@@ -61,6 +61,7 @@ def exercise_startup(identity, alpha, release, aol, base_word, monkeypatch, firm
 
     initial = CarInterface.get_params(identity, fingerprint, list(firmware), card_module.alpha_long_requested(saved, is_release=release), release, False)
     from openpilot.starpilot.car.honda.honda_meps_angle_mode import prepare as prepare_meps_angle_mode
+    initial.carFw = list(firmware)   # car_helpers sets it before card's startup hook
     initial = prepare_meps_angle_mode(initial, saved)   # card's startup hook (default on)
     initial.carVin = "0" * 17
     initial.carFw = list(firmware)
@@ -149,11 +150,11 @@ def test_actual_stock_owner_card_publication_and_disabled_controls(identity, alp
 
 
 def test_honda_meps_angle_mode_with_a_pedal_keeps_stock_aol_and_the_interceptor(monkeypatch):
-  # the owner's car (11-21 parity drive: no lateral): Clarity on the modified EPS with a pedal interceptor, angle mode on
+  # the owner's car (11-21 parity drive: no lateral): Clarity on the angle EPS image ('+') with a pedal interceptor, angle mode on
   # by default, Always On Lateral. Before angle mode route f7 ran hondaNidec 544, alternativeExperience 32; with angle
   # mode it must be 544 | 4096 = 4640 with 32, and the interceptor must still get commands.
   firmware = (structs.CarParams.CarFw(ecu=structs.CarParams.Ecu.eps, address=0x18DA30F1,
-                                     subAddress=0, fwVersion=b"39990-TRW,A020\x00\x00", brand="honda"),)
+                                     subAddress=0, fwVersion=b"39990+TRW+A020\x00\x00", brand="honda"),)
   word = int(HondaSafetyFlags.GAS_INTERCEPTOR | HondaSafetyFlags.MEPS_ANGLE)
   assert word == 4128
   exercise_startup(CAR.HONDA_CLARITY, False, False, True, word, monkeypatch, firmware, pedal=True)
@@ -164,6 +165,6 @@ def test_known_eps_stock_owner_card_publication(identity, version, monkeypatch):
   firmware = (structs.CarParams.CarFw(ecu=structs.CarParams.Ecu.eps, address=0x18DA30F1,
                                      subAddress=0, fwVersion=version, brand="honda"),)
   word = 1 if identity == CAR.HONDA_CRV_5G else 0
-  if identity == CAR.HONDA_CLARITY:   # TRW,A020 = modified EPS: angle mode (default on) adds panda's angle rule bit
+  if identity == CAR.HONDA_CLARITY and version[5:6] == b"+":   # only the '+' angle image runs angle mode (default on): it adds panda's angle rule bit
     word |= int(HondaSafetyFlags.MEPS_ANGLE)
   exercise_startup(identity, False, False, True, word, monkeypatch, firmware)

@@ -76,7 +76,8 @@ def _run(block, model, manual, cls_catalog, jetlink):
   ctx = {"np": np, "DT_MDL": 0.05, "CatalogModelState": cls_catalog, "jetlink_model": jetlink, "model": model, "sm": sm,
          "prev_action": prev_action, "lat_delay": 0.15, "long_delay": 0.5, "v_ego": 12.0, "vec_desire": np.zeros(8),
          "traffic_convention": np.array([1., 0.]), "frame_drop_ratio": 0.0, "manual_lookahead": manual,
-         "lateral_model_times": lateral_model_times, "timed_action_head": timed_action_head}
+         "lateral_model_times": lateral_model_times, "timed_action_head": timed_action_head,
+         "LaboratoryPair": type("LaboratoryPair", (), {})}   # modeld's frame block now tests isinstance(model, LaboratoryPair)
   exec(block, ctx)
   return ctx
 
