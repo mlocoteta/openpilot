@@ -585,6 +585,10 @@ msgstr "ソフトウェア"
 msgid "Standard"
 msgstr "スタンダード"
 
+#: openpilot/starpilot/ui/feature_settings_owner.py
+msgid "Steering arms each time openpilot engages and stays on after the brake"
+msgstr "openpilotの作動ごとにステアリング支援が有効になり、ブレーキ後も継続します"
+
 #: openpilot/selfdrive/ui/onroad/alert_renderer.py
 msgid "System Unresponsive"
 msgstr "システムが応答しません"
@@ -604,6 +608,10 @@ msgstr "対象ブランチ"
 #: openpilot/system/ui/widgets/network.py
 msgid "Tethering Password"
 msgstr "テザリングのパスワード"
+
+#: openpilot/starpilot/ui/feature_settings_owner.py
+msgid "The brake ends steering unless you arm it with a mapped LKAS button"
+msgstr "割り当てたLKASボタンで有効にしない限り、ブレーキでステアリング支援が終了します"
 
 #: openpilot/selfdrive/ui/layouts/settings/settings.py
 msgid "Toggles"
