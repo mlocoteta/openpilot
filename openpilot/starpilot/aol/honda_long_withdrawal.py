@@ -51,8 +51,13 @@ def brake_lateral_current(self, sm, cp, cs, axis, now_ns, *, latched, brake_sour
   native_first = not source_ns and not cs.brakePressed and not cancel
   if native_first and latched and self.session and not self.failed and qualified(cp, marked_only=True):
     first = independent_lateral_health(sm, cp, cs, self.session, now_ns)
+    # pandad reads health before the native permission, so the pedal frame can land between the two and leave
+    # health saying controls allowed. With openpilot longitudinal the permission read is itself the proof: the
+    # policy grants LONG only while controls_allowed, so LAT granted with the requested LONG denied means it
+    # went false (route 0000007e--68d5940c55 segment 1, 67.88 s).
     if (first is not None and not first.longitudinalAllowed and first.pandaInventory and
-        not any(p.controlsAllowed for p in first.pandaInventory)):
+        (not any(p.controlsAllowed for p in first.pandaInventory) or
+         cp.openpilotLongitudinalControl and first.requestedLongitudinal)):
       self.honda_native_first_ns = self.honda_native_first_ns or int(first.observedMonoTime)
       source_ns = self.honda_native_first_ns
     elif first is not None and first.longitudinalAllowed:
