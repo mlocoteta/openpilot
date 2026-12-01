@@ -320,8 +320,6 @@ class Car:
         raise ValueError('explicit car interface requires a radar interface')
       self.RI = RI
 
-    from openpilot.starpilot.car.honda.honda_meps_angle_mode import AngleAnnouncement
-    self.honda_angle_announce = AngleAnnouncement.create(self.CP, self.params)   # saves HondaAngleEpsAnnounced (Angle Mode row, flag)
     from opendbc.car.honda.eps_fault_text import FaultTextPublisher
     from opendbc.car.honda.modified_eps import modified_eps
     self.honda_eps_fault_text = FaultTextPublisher() if modified_eps(self.CP) else None   # names the EPS interlock fault in the alert
@@ -528,9 +526,6 @@ class Car:
     # Update carState from CAN
     observe_controller_can(self.CI, can_list)
     CS = self.CI.update(can_list)
-    angle_announce = getattr(self, 'honda_angle_announce', None)
-    if angle_announce is not None:
-      angle_announce.update(self.CI.CS.eps_cal_status, CS.vEgo, bool(CS.canValid and not CS.canTimeout))
     eps_fault_text = getattr(self, 'honda_eps_fault_text', None)
     if eps_fault_text is not None:
       eps_fault_text.update(self.CI.CS.eps_cal_status)

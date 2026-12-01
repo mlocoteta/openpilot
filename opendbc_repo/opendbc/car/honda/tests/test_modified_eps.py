@@ -244,7 +244,7 @@ def test_angle_image_torque_mode_is_stock(candidate, version):
 
 
 def test_the_clarity_comma_image_is_untouched_by_the_angle_setting():
-  # its 0x6A4 announcement decides angle mode (HondaAngleEpsAnnounced); with it off it stays an interlock car on the stock tune
+  # only a '+' angle image runs angle mode, so with the setting off it stays an interlock car on the stock tune
   from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
   for candidate, version in KNOWN_CASES + FLEET_CASES:
     if is_angle_image(version):

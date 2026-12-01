@@ -1,17 +1,17 @@
 """Steering Prediction Time (port of nrdr/openpilot 25f309ef "modeld: allow an absolute steering horizon on angle PTM
-Clarity"): an absolute lateral action horizon for a Clarity in angle mode, in place of the runner's timing.
+Clarity"): an absolute lateral action horizon for a Honda in angle mode, in place of the runner's timing.
 
 Setting NrdrClarityAngleLookaheadMs (INT, default 0 = "Previous": the runner's own timing), 5-400 ms in steps of 5, the
 same name and semantics as nrdr so the two forks stay portable. Read once when modeld starts (offroad-only).
 
 Applies only when all of these hold, otherwise every model input is exactly what it was:
-  - the car is a Honda Clarity steering by angle (Angle Mode on, modified EPS firmware)
+  - the car is a Honda steering by angle (Angle Mode on, an angle-capable EPS image), the Clarity like the rest of the fleet
   - the setting is a valid value (5..400, step 5)
   - the running model has a timed action head: it outputs an action and takes an action_t input (a plan-only model
     reads its plan at lat_action_t and is left alone)
 Then lateral_model_times returns (manual, manual): action_t's lateral horizon and the delay in lateral_control_params
 both become the manual value (nrdr's modeld_v2 variant). nrdr gates on LagdToggle off (no live delay learning); this
-branch has no such toggle: in Clarity angle mode the model's lateral delay is always lagd's learned delay
+branch has no such toggle: in Honda angle mode the model's lateral delay is always lagd's learned delay
 (no delay schedule exists on this branch), so a non-zero setting is the choice to replace it.
 """
 KEY = "NrdrClarityAngleLookaheadMs"
@@ -20,7 +20,7 @@ VALID_MS = range(5, 401, 5)
 
 def clarity_manual_lookahead(params, CP) -> float | None:
   """Final lateral action horizon in seconds, or None to retain the runner's timing."""
-  if CP.brand != "honda" or CP.carFingerprint != "HONDA_CLARITY" or CP.steerControlType != "angle":
+  if CP.brand != "honda" or CP.steerControlType != "angle":
     return None
   try:
     ms = params.get(KEY, return_default=True)

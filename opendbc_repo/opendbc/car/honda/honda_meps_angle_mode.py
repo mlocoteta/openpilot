@@ -82,14 +82,12 @@ RAW_MAX = 32767
 
 
 def angle_build(CP) -> bool:
-  """An EPS image that can run angle mode. The Clarity: any modified image (the 0x6A4 interlock finds out which build it
-  is). A car with an angle profile (angle_profiles.py): only an angle PTM image, which reports '+' in both separator
-  slots (39990+TJB+A220); its torque PTM image (39990-TJB,A220) keeps torque mode whatever the setting says."""
+  """An EPS image that can run angle mode: the Clarity (profile 0) and every car with an angle profile
+  (angle_profiles.py), only on an angle PTM image, which reports '+' in both separator slots (39990+TJB+A220,
+  39990+TRW+A020); a torque PTM image (39990-TJB,A220) keeps torque mode whatever the setting says."""
   if not CP.flags & HondaFlags.EPS_MODIFIED:
     return False
-  if CP.carFingerprint == CAR.HONDA_CLARITY:
-    return True
-  return angle_profile(CP) is not None and angle_image(CP)
+  return (CP.carFingerprint == CAR.HONDA_CLARITY or angle_profile(CP) is not None) and angle_image(CP)
 
 
 def angle_image(CP) -> bool:

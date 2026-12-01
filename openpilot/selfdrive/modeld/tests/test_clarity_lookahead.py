@@ -1,5 +1,5 @@
 """Steering Prediction Time (NrdrClarityAngleLookaheadMs, port of nrdr 25f309ef). Exercises modeld's actual frame-input
-block (extracted from main() by AST) without a GPU or a vehicle: with the setting off, on any other car, in torque
+block (extracted from main() by AST) without a GPU or a vehicle: with the setting off, on any other brand, in torque
 mode, or on a plan-only model, every model input must equal what the runner built before the port (the block with its
 original lat_action_t line restored)."""
 import ast
@@ -36,7 +36,9 @@ MEPS_ANGLE = NS(brand="honda", carFingerprint="HONDA_CLARITY", steerControlType=
 def test_horizon_only_for_a_valid_setting_on_an_angle_clarity(ms):
   params = Params({KEY: ms})
   assert clarity_manual_lookahead(params, MEPS_ANGLE) == (ms / 1000 if type(ms) is int and ms in (5, 225, 400) else None)
-  for field, value in (("brand", "toyota"), ("carFingerprint", "HONDA_CIVIC"), ("steerControlType", "torque")):
+  civic = NS(**(vars(MEPS_ANGLE) | {"carFingerprint": "HONDA_CIVIC_BOSCH"}))   # any angle-mode Honda, the Clarity like the fleet
+  assert clarity_manual_lookahead(params, civic) == (ms / 1000 if type(ms) is int and ms in (5, 225, 400) else None)
+  for field, value in (("brand", "toyota"), ("steerControlType", "torque")):
     assert clarity_manual_lookahead(params, NS(**(vars(MEPS_ANGLE) | {field: value}))) is None
 
 

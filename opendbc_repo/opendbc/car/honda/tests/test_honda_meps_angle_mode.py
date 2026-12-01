@@ -21,7 +21,8 @@ from opendbc.car.honda.values import CAR, HondaFlags
 
 ADDR = 0x6A4
 FRAMES = json.load(open(os.path.join(os.path.dirname(__file__), "honda_meps_v3_status_frames.json")))
-MODIFIED = b'39990-TRW,A020\x00\x00'
+MODIFIED = b'39990-TRW,A020\x00\x00'          # the Clarity's torque PTM image
+ANGLE_IMAGE = b'39990+TRW+A020\x00\x00'       # its angle image: the only one that runs angle mode, as on the rest of the fleet
 
 
 def datas(name):
@@ -49,9 +50,20 @@ def angle_file():
   ANGLE[0] = False
 
 
-def clarity(fw=MODIFIED, candidate=CAR.HONDA_CLARITY):
-  # card: CarParams from the interface, then the pre-create hook applies the setting, then the interface is built
-  return CarInterface(cam.apply_angle_mode(params(candidate, [eps(fw)]), ANGLE[0]))
+def clarity(fw=None, candidate=CAR.HONDA_CLARITY):
+  # card: CarParams from the interface, then the pre-create hook applies the setting, then the interface is built. With
+  # angle mode on the Clarity runs its '+' angle image, with it off its ',' torque PTM image (the interlock car)
+  fw = fw or (ANGLE_IMAGE if ANGLE[0] else MODIFIED)
+  cp = params(candidate, [eps(fw)])
+  cp.carFw = [eps(fw)]   # car_helpers sets it before the startup hook
+  return CarInterface(cam.apply_angle_mode(cp, ANGLE[0]))
+
+
+def apply(fw, requested):
+  """card's pre-create hook on a Clarity with this EPS image (car_helpers has set carFw by then)."""
+  cp = params(CAR.HONDA_CLARITY, [eps(fw)])
+  cp.carFw = [eps(fw)]
+  return cam.apply_angle_mode(cp, requested)
 
 
 def ready(ci, n=8):
@@ -125,6 +137,14 @@ def test_angle_setting_selects_angle_mode_on_modified_clarity_only(angle_file):
   stock = clarity(b'39990-TRW-A020\x00\x00')
   assert not stock.CP.flags & HondaFlags.MEPS_ANGLE_MODE and stock.CP.steerControlType == structs.CarParams.SteerControlType.torque
   assert stock.CC.angle_sender is None
+
+
+def test_clarity_torque_ptm_image_never_runs_angle_mode(angle_file):
+  # the Clarity is like the rest of the fleet: only the '+' angle image can run angle mode, whatever the setting says
+  ci = clarity(MODIFIED)
+  assert not ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
+  assert ci.CC.angle_sender is None and not ci.CS.eps_cal_status.angle
+  assert ci.CP.flags & HondaFlags.EPS_MODIFIED   # still the torque PTM interlock car
 
 
 def test_angle_setting_off_keeps_torque_mode():
@@ -351,7 +371,7 @@ def test_angle_mode_sets_the_panda_angle_bit():
   from opendbc.car.honda.values import HondaSafetyFlags
   bit = int(HondaSafetyFlags.MEPS_ANGLE)
   off = cam.apply_angle_mode(params(CAR.HONDA_CLARITY, [eps(MODIFIED)]), False)
-  on = cam.apply_angle_mode(params(CAR.HONDA_CLARITY, [eps(MODIFIED)]), True)
+  on = apply(ANGLE_IMAGE, True)
   stock = cam.apply_angle_mode(params(CAR.HONDA_CLARITY, [eps(b'39990-TRW-A020\x00\x00')]), True)
   assert on.safetyConfigs[-1].safetyParam & bit and not off.safetyConfigs[-1].safetyParam & bit
   assert not stock.safetyConfigs[-1].safetyParam & bit                   # stock EPS firmware: no angle mode, no bit
@@ -368,7 +388,7 @@ def test_angle_mode_reports_the_angle_lateral_limit():
   # the UI torque bar scales its angle-mode estimate by CP.maxLateralAccel, as on the other angle cars
   from opendbc.car.lateral import ISO_LATERAL_ACCEL
   off = cam.apply_angle_mode(params(CAR.HONDA_CLARITY, [eps(MODIFIED)]), False)
-  on = cam.apply_angle_mode(params(CAR.HONDA_CLARITY, [eps(MODIFIED)]), True)
+  on = apply(ANGLE_IMAGE, True)
   stock = cam.apply_angle_mode(params(CAR.HONDA_CLARITY, [eps(b'39990-TRW-A020\x00\x00')]), True)
   assert on.maxLateralAccel == ISO_LATERAL_ACCEL == 3.0
   assert off.maxLateralAccel == stock.maxLateralAccel != on.maxLateralAccel   # torque mode / stock EPS: unchanged
@@ -381,7 +401,7 @@ def test_angle_mode_with_a_pedal_qualifies_like_the_pedal_alone():
   from opendbc.car.honda.stock_aol import qualified
   from opendbc.car.honda.nidec_interceptor import qualified as interceptor_qualified
   from opendbc.car.honda.values import HondaFlags, HondaSafetyFlags
-  cps = [cam.apply_angle_mode(params(CAR.HONDA_CLARITY, [eps(MODIFIED)]), angle) for angle in (False, True)]
+  cps = [apply(ANGLE_IMAGE if angle else MODIFIED, angle) for angle in (False, True)]
   for cp in cps:
     cp.alternativeExperience = 32
     cp.flags |= HondaFlags.GAS_INTERCEPTOR.value

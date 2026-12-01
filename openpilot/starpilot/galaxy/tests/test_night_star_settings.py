@@ -8,7 +8,7 @@ from openpilot.common.params import Params
 from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsChanged, SettingsGateway
 
 
-def angle_vehicle(car=CAR.HONDA_CLARITY, fw_version=b'39990-TRW,A020\x00\x00'):
+def angle_vehicle(car=CAR.HONDA_CLARITY, fw_version=b'39990+TRW+A020\x00\x00'):   # the Clarity's angle image
   from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
   return apply_angle_mode(vehicle(car, fw_version), True)
 
@@ -88,28 +88,21 @@ class TestNightStarSettings(unittest.TestCase):
     self.assertEqual(row['value'], '170')
     self.assertTrue(row['available'])
 
-  def test_angle_mode_is_hidden_until_the_eps_announces_an_angle_build(self):
-    # the Angle Mode default is "on": the row must not follow it, or a stock / torque PTM Clarity would be offered it
-    self.use(vehicle(), parked=False)   # a Clarity in torque mode (no angle build announced yet)
+  def test_angle_mode_is_hidden_on_a_clarity_torque_ptm_image(self):
+    # the Clarity is like the rest of the fleet: Angle Mode is offered only on its '+' angle image, never on a ',' torque PTM image
+    self.use(vehicle(), parked=False)
     self.assertNotIn('Angle Mode', self.labels())
     self.params.put_bool('HondaMepsAngleMode', True, block=True)
     self.assertNotIn('Angle Mode', self.labels())
     self.params.put_bool('HondaMepsAngleMode', False, block=True)
     self.assertNotIn('Angle Mode', self.labels())
-    self.params.put_bool('HondaAngleEpsAnnounced', True, block=True)    # card saw a layout-4 V3 build on 0x6A4
-    self.assertIn('Angle Mode', self.labels())
-    self.params.put_bool('HondaMepsAngleMode', True, block=True)
-    self.assertIn('Angle Mode', self.labels())                         # the row stays so it can be switched off
-    self.params.put_bool('HondaAngleEpsAnnounced', False, block=True)  # cleared: the EPS went back to a stock / PTM image
-    self.assertNotIn('Angle Mode', self.labels())
 
   def test_angle_mode_row_is_shown_while_the_car_runs_angle_mode(self):
-    from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
-    self.use(apply_angle_mode(vehicle(), True), parked=True)
+    self.use(angle_vehicle(CAR.HONDA_CLARITY, b'39990+TRW+A020\x00\x00'), parked=True)
     self.assertIn('Angle Mode', self.labels())
 
   def test_clarity_has_angle_mode_on_by_default(self):
-    self.params.put_bool('HondaAngleEpsAnnounced', True, block=True)
+    self.use(angle_vehicle(CAR.HONDA_CLARITY, b'39990+TRW+A020\x00\x00'), parked=True)
     row = next(row for row in self.page()['rows'] if row['label'] == 'Angle Mode')
     self.assertEqual((row['value'], row.get('default_value', 'On')), ('On', 'On'))
     self.assertTrue(self.set('Angle Mode', 'Off'))
@@ -147,11 +140,12 @@ class TestNightStarSettings(unittest.TestCase):
     labels = self.labels()
     self.assertNotIn('Honda EPS Controller', labels)
     self.assertEqual(labels[0], 'Steering Angle Rate Limit')
+    self.assertIn('Steering Prediction Time', labels)   # any angle-mode Honda, not only the Clarity
 
   def test_a_clarity_in_torque_mode_has_no_angle_rows(self):
     # the comma image with no angle build announced steers as a stock EPS: no rate limit, no minimum steer speed, no override rows
     self.use(vehicle(), parked=True)
-    self.assertEqual(self.labels(), ['Steering Prediction Time', 'Disable Seatbelt Check'])   # the Clarity's lookahead row stays
+    self.assertEqual(self.labels(), ['Disable Seatbelt Check'])   # no lookahead row either: it is an angle-mode setting, as on the rest of the fleet
 
   def test_other_cars_see_only_the_seatbelt_check(self):
     self.use(vehicle(fw_version=b'39990-TRW-A010\x00\x00'), parked=True)   # a stock Clarity EPS
