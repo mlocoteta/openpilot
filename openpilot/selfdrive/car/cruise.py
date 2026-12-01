@@ -68,15 +68,31 @@ def read_engage_66(params) -> bool:
   return value is not False
 
 
-def engage_initial_speed(saved: object, experimental_mode: bool, stock_planner: bool, engage_66: bool = True) -> object:
-  return E2E_ENGAGE_SPEED_KPH if engage_66 and experimental_mode and stock_planner else saved
+# Set Speed Assist (default off) makes the set speed a target the car pulls toward in Experimental Mode, so with
+# it on an engage does not jump to 66 mph: SET takes the current speed and RES the last set speed, as in Chill.
+# The string matches set_speed_assist.controller.PARAM; importing that module here would pull modeld into card.
+SET_SPEED_ASSIST_KEY = "SetSpeedAssist"
+
+
+def read_set_speed_assist(params) -> bool:
+  """The setting, off when unset, unreadable or unknown to the params library."""
+  try:
+    return params.get(SET_SPEED_ASSIST_KEY, return_default=True) is True
+  except Exception:
+    return False
+
+
+def engage_initial_speed(saved: object, experimental_mode: bool, stock_planner: bool, engage_66: bool = True,
+                         set_speed_assist: bool = False) -> object:
+  return E2E_ENGAGE_SPEED_KPH if engage_66 and experimental_mode and stock_planner and not set_speed_assist else saved
 
 
 # Peter's call (2026-10-22): with the stock planner in Chill, a fresh engage keeps the current speed even
 # below the 25 mph initial speed, so lifting off after SET does not brake back up to 25 mph. Below
 # V_CRUISE_MIN (about 5 mph) the saved initial speed still applies.
-def engage_keeps_speed(experimental_mode: bool, stock_planner: bool) -> bool:
-  return stock_planner and not experimental_mode
+# With Set Speed Assist on, Experimental follows the same rule (see SET_SPEED_ASSIST_KEY).
+def engage_keeps_speed(experimental_mode: bool, stock_planner: bool, set_speed_assist: bool = False) -> bool:
+  return stock_planner and (not experimental_mode or set_speed_assist)
 
 
 def slc_target_kph(target_mps: float, is_metric: bool) -> float:
