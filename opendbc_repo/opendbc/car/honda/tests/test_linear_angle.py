@@ -10,10 +10,13 @@ from opendbc.car.honda.tests.test_eps_cal_status import honda_checksum, v4
 LIN = 0x6A2
 
 
-def lin_frame(lin_deg, pub_deg, counter):
+def lin_frame(lin_deg, pub_deg, counter, ref_latched=1):
+  """The Clarity's 0x6A2. byte 6 bit 1 REF_LATCHED: the 11-30 Clarity 0x15 sets it like every fleet build (default); the
+  11-29 image sent 0."""
   b = bytearray(8)
   b[0:2] = (int(round(-10 * lin_deg)) & 0xFFFF).to_bytes(2, "big")   # 0.1 deg, STEER_ANGLE sign (raw = -10 x deg)
   b[2:4] = (int(round(-10 * pub_deg)) & 0xFFFF).to_bytes(2, "big")
+  b[6] = (ref_latched & 1) << 1
   b[7] = (counter & 3) << 4
   b[7] |= honda_checksum(bytes(b), LIN)
   return bytes(b)
@@ -26,7 +29,7 @@ def angle_on():
   T.ANGLE[0] = False
 
 
-def drive(ci, n, build=0x15, lin=None, start=0, t0=1_000_000_000):
+def drive(ci, n, build=0x15, lin=None, start=0, t0=1_000_000_000, ref_latched=1):
   """n carState updates at 100 Hz: 0x6A4 (build) every other one, 0x6A2 every one when lin is not None."""
   cs = None
   for k in range(start, start + n):
@@ -34,7 +37,7 @@ def drive(ci, n, build=0x15, lin=None, start=0, t0=1_000_000_000):
     if k % 2 == 0:
       frames.append((0x6A4, v4(build=build, counter=(k // 2) % 4), 0))
     if lin is not None:
-      frames.append((LIN, lin_frame(lin, lin * 0.93, k % 4), 0))
+      frames.append((LIN, lin_frame(lin, lin * 0.93, k % 4, ref_latched), 0))
     cs = ci.update([(t0 + k * 10_000_000, frames)])
   return cs
 
@@ -45,6 +48,16 @@ def test_0x15_steers_in_the_linear_angle(angle_on):
   assert ci.CS.linear_angle.latched and not cs.steerFaultTemporary
   assert cs.steeringAngleDeg == pytest.approx(120.0, abs=0.05)          # the rack-linear angle, not 0x14A
   assert ci.CS.linear_angle.published_deg == pytest.approx(111.6, abs=0.05)
+
+
+def test_0x15_without_ref_latched_never_steers(angle_on):
+  # fleet parity: the Clarity DBC carries REF_LATCHED like every platform; an image that sends 0 (the 11-29 Clarity 0x15)
+  # is not aligned: temporary fault, no angle request, until it is reflashed with the 11-30 file
+  ci = T.clarity()
+  cs = drive(ci, 20, lin=120.0, ref_latched=0)
+  assert cs.steerFaultTemporary and ci.CS.linear_angle.fault_reason == "linear_angle_not_aligned" and not ci.CS.linear_angle.steer_ok
+  cs = drive(ci, 20, lin=120.0, start=20)                                 # the 11-30 image: latched, steers
+  assert not cs.steerFaultTemporary and ci.CS.linear_angle.steer_ok
 
 
 def test_v2_build_0x0B_never_steers(angle_on):
