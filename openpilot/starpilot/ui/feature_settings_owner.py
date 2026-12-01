@@ -1225,7 +1225,8 @@ class FeatureSettingsOwner:
                                        "model holds back. The model still makes every slowdown. Turns off Accel Boost while on."))
       rows.append(self._bool_row(ENGAGE_66_KEY, "Engage at 66 mph in Experimental", self.authority("preferences"),
                                 reason="With the upstream planner in Experimental mode, engaging sets 66 mph or the current " +
-                                       "speed if faster. Off uses the saved initial cruise speed."))
+                                       "speed if faster. Off uses the saved initial cruise speed. " +
+                                       "With Set Speed Assist on, engaging sets the current speed instead."))
       if self._galaxy():
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
       document, raw, valid = self._document()
