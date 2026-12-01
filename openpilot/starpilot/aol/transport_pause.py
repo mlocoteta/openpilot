@@ -1,7 +1,7 @@
 """Reason-qualified intent retention; this module never grants an axis."""
 from openpilot.cereal import log
 from openpilot.starpilot.aol.panda_faults import blocking_fault_mask, blocking_fault_list
-from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, SAFETY_MAX_AGE_NS, current_native, native_inventory_matches_cp
+from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, SAFETY_MAX_AGE_NS, STALE_ALERT_NS, current_native, native_inventory_matches_cp
 from openpilot.starpilot.aol.wire import SafetyState, decode_intent
 
 
@@ -114,7 +114,7 @@ def stock_lateral_user_event(cp):
 
 
 def stock_lateral_off(cp, cs, native, *, allow_independent_cancel=False, allow_independent_brake=False,
-  allow_independent_gas=False, allow_independent_main=False):
+  allow_independent_gas=False, allow_independent_main=False, honda_held_pedal=False):
   from openpilot.starpilot.nostalgia import physical_cancel
   from opendbc.car.hyundai.canfd_angle_aol import qualified as angle_qualified
 
@@ -137,8 +137,8 @@ def stock_lateral_off(cp, cs, native, *, allow_independent_cancel=False, allow_i
     (not cs.cruiseState.enabled or independent_brake and allow_independent_brake and cs.brakePressed) and
     cs.canValid and not cs.canTimeout and not cs.steerFaultPermanent and not cs.steerFaultTemporary and
     not cs.accFaulted and not cs.doorOpen and not cs.seatbeltUnlatched and
-    (not cs.brakePressed or independent_brake and allow_independent_brake) and
-    not cs.regenBraking and (not cs.gasPressed or independent_angle or
+    (not cs.brakePressed or independent_brake and allow_independent_brake or honda_held_pedal) and
+    not cs.regenBraking and (not cs.gasPressed or independent_angle or honda_held_pedal or
       allow_independent_gas and (stock_gas or toyota_qualified(cp, marked_only=True) or
         cp.brand == 'hyundai' and (stock_canfd_qualified(cp, marked_only=True) or classic_stock))) and
     (not physical_cancel(cs, cp) or independent_angle and allow_independent_cancel) and
@@ -291,6 +291,7 @@ class TransportPauseFeedback:
     self.temporary_eps_gas_override = False
     self.hkg_eps_join_until_ns = 0
     self.lateral_source_ns = 0
+    self.silent_source_ns = 0
     self.lateral_inventory = None
     self.lateral_native_ns = 0
     self.longitudinal_cancel_ns = 0
@@ -914,10 +915,21 @@ class TransportPauseFeedback:
       cs.gasPressed and not cs.brakePressed and not cs.regenBraking and self.lateral_only_baseline and
       not native.requestedLongitudinal and not native.longitudinalAllowed)
     stock_user = stock_lateral_user_event(cp)
+    # Date a silent pause from the newest nominal LAT axis; lateral_source_ns can be minutes old.
+    if (previous is not None and previous[0] == self.session and previous[5] == 'none' and
+        previous[9] and previous[11] and previous[13] and 0 < previous[8] <= previous[2] <= stamp):
+      self.silent_source_ns = int(previous[8])
+    silent_source_ns = max(self.lateral_source_ns, self.silent_source_ns)
+    silent_fresh = bool(0 < silent_source_ns <= stamp and stamp - silent_source_ns < STALE_ALERT_NS)
+    # Honda stock ACC off: held gas or brake is normal LAT-only, admitted for a young pause only.
+    honda_pedal = bool(cp.brand == 'honda' and stock_user is not None and silent_fresh and
+      (cs.brakePressed or cs.gasPressed) and not cs.regenBraking and self.lateral_only_baseline and
+      not native.requestedLongitudinal and not native.longitudinalAllowed)
     stock_lateral = bool(reason == 'availabilityPause' and axis.sourceCarStateMonoTime == 0 and
       not axis.lateralActive and not axis.longitudinalActive and not axis.desiredLongitudinal and
       stock_lateral_off(cp, cs, native, allow_independent_brake=toyota_pedal,
-                        allow_independent_gas=stock_gas or toyota_pedal and cs.gasPressed) and previous is not None and
+                        allow_independent_gas=stock_gas or toyota_pedal and cs.gasPressed,
+                        honda_held_pedal=honda_pedal) and previous is not None and
       previous[0] == self.session and previous[7] == self.session and
       previous[14] == intent_producer_session and previous[15] == self.availability_epoch and
       (previous[11] and not previous[12] and previous[13] and not previous[10] and
@@ -935,11 +947,11 @@ class TransportPauseFeedback:
        0 <= now_ns - previous[8] <= SAFETY_MAX_AGE_NS))
     if stock_lateral:
       users = [event for event in events if event.userDisable]
-      if any((event.name != stock_user and not (toyota_pedal and event.name == log.OnroadEvent.EventName.pedalPressed)) or
+      if any((event.name != stock_user and not ((toyota_pedal or honda_pedal) and event.name == log.OnroadEvent.EventName.pedalPressed)) or
              event.softDisable or event.immediateDisable for event in users):
         return False
       events = [event for event in events if not ((event.name == stock_user or
-        toyota_pedal and event.name == log.OnroadEvent.EventName.pedalPressed) and
+        (toyota_pedal or honda_pedal) and event.name == log.OnroadEvent.EventName.pedalPressed) and
         event.userDisable and not event.softDisable and not event.immediateDisable)]
     if cp.brand == 'gm':
       from openpilot.starpilot.car.gm.aol import gm_lateral_pedal_source_zero
@@ -954,6 +966,11 @@ class TransportPauseFeedback:
     host_source_off = bool(reason == 'availabilityPause' and axis.sourceCarStateMonoTime == 0 and
       not axis.lateralActive and not axis.longitudinalActive)
     issue = live_event and (availability_only(events) or host_source_off and host_source_availability_only(events))
+    # SelfdriveD's <100 ms stale-carState grace publishes availabilityPause with source 0 and no fault event:
+    # a silent pause, an issue only with no fault/userDisable and inside that grace (route 000000f1 seg 8).
+    silent_grace = bool(live_event and host_source_off and not faults and silent_fresh and
+      not any(e.userDisable for e in events))
+    issue = issue or silent_grace
     if reason not in ('none', 'availabilityPause') or faults and not issue:
       return False
     typed = bool(reason == 'availabilityPause' and not axis.lateralActive and not axis.longitudinalActive and
@@ -963,7 +980,7 @@ class TransportPauseFeedback:
     # Fresh OFF/source-zero retains intent with fixed producer/epoch/config/inventory;
     # missing events keep original 30ms join.
     continuing_intent = bool(source_expired and self.retention_verified and issue)
-    if source_expired and not (0 < self.lateral_source_ns <= now_ns and
+    if source_expired and not silent_grace and not (0 < self.lateral_source_ns <= now_ns and
         (now_ns <= self.lateral_source_ns + SAFETY_MAX_AGE_NS or continuing_intent)):
       return False
     baseline_age_limit = SAFETY_MAX_AGE_NS if source_expired else AXIS_MAX_AGE_NS
@@ -972,7 +989,7 @@ class TransportPauseFeedback:
     if not occurrence or occurrence < self.retention_event_ns:
       return False
     if matched:
-      if not self.retention_verified and not 0 <= now_ns - self.lateral_baseline_ns <= baseline_age_limit:
+      if not self.retention_verified and not silent_grace and not 0 <= now_ns - self.lateral_baseline_ns <= baseline_age_limit:
         return False
       if self.retention_started_ns and now_ns - self.retention_started_ns > AXIS_MAX_AGE_NS:
         return False
@@ -981,7 +998,7 @@ class TransportPauseFeedback:
       self.retention_event_ns = occurrence
     else:
       if not self.retention_started_ns:
-        if not self.retention_verified and not 0 <= now_ns - self.lateral_baseline_ns <= baseline_age_limit:
+        if not self.retention_verified and not silent_grace and not 0 <= now_ns - self.lateral_baseline_ns <= baseline_age_limit:
           return False
         self.retention_started_ns = now_ns
         self.retention_event_ns = occurrence
