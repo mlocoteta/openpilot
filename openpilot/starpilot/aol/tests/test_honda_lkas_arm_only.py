@@ -246,3 +246,55 @@ def test_master_setting_off_without_admission_ignores_the_button():
   for _ in range(5):
     drive.lkas()
   assert drive.state == (False, False, False)
+
+
+class WireSource:
+  """Stand-in SubMaster holding one published intent."""
+
+  def __init__(self, latched, *, alive=True):
+    from openpilot.starpilot.aol.wire import INTENT_SERVICE, IntentState, encode_intent
+    intent = IntentState(producerSessionId='s' * 32, sequence=1, carStateLogMonoTime=1, observedMonoTime=1,
+                         validUntilMonoTime=2, allowedLatch=latched, pauseLateral=False, pauseLongitudinal=False,
+                         settingsQualified=True, lateralArmed=latched)
+    self.data = {INTENT_SERVICE: encode_intent(intent)}
+    self.seen = self.valid = {INTENT_SERVICE: True}
+    self.alive = {INTENT_SERVICE: alive}
+
+  def __getitem__(self, service):
+    return self.data[service]
+
+
+def test_notice_reads_the_latch_only_in_the_lkas_armed_mode():
+  from openpilot.starpilot.aol.latch_notice import latch_state
+  assert latch_state(WireSource(True), lkas_mapped()) is True
+  assert latch_state(WireSource(False), lkas_mapped()) is False
+  assert latch_state(WireSource(True), lkas_mapped(arm_only=False)) is None   # master setting on: no notice
+  assert latch_state(WireSource(True), None) is None
+  assert latch_state(WireSource(True, alive=False), lkas_mapped()) is None
+  assert latch_state(object(), lkas_mapped()) is None
+
+
+def test_notice_announces_each_change_once_for_three_seconds():
+  from openpilot.starpilot.aol.latch_notice import DISABLED_TEXT, ENABLED_TEXT, NOTICE_NS, LatchNotice
+  notice = LatchNotice()
+  second = 1_000_000_000
+  assert notice.observe(False, second) is None                   # the first known state is silent
+  assert notice.observe(False, 2 * second) is None
+  shown = notice.observe(True, 3 * second)
+  assert (shown.alert_text_1, shown.alert_text_2, shown.alert_type) == (ENABLED_TEXT, '', 'alwaysOnLateralLatch/warning')
+  assert notice.observe(True, 3 * second + NOTICE_NS - 1).alert_text_1 == ENABLED_TEXT
+  assert notice.observe(True, 3 * second + NOTICE_NS) is None
+  assert notice.observe(False, 10 * second).alert_text_1 == DISABLED_TEXT
+  assert notice.observe(True, 11 * second).alert_text_1 == ENABLED_TEXT   # a quick second press replaces the text
+  assert notice.observe(True, 20 * second) is None
+
+
+def test_notice_stays_silent_across_unknown_state():
+  from openpilot.starpilot.aol.latch_notice import LatchNotice
+  notice = LatchNotice()
+  second = 1_000_000_000
+  assert notice.observe(True, second) is None
+  assert notice.observe(None, 2 * second) is None
+  assert notice.observe(False, 3 * second) is None               # unknown in between: not announced as a change
+  assert notice.observe(True, 4 * second) is not None
+  assert notice.observe(None, 5 * second) is None                # and an unknown state ends a running notice

@@ -1100,6 +1100,11 @@ class FeatureSettingsOwner:
                           reason="Invalid saved master preference" if not master_valid or master not in ("0", "1") else
                                  "Invalid saved brake threshold" if not threshold_valid else
                                  "Applies after the next startup" if pending else
+                                 # Where LKAS can arm the latch with this setting off, say what each choice does.
+                                 "Steering arms each time openpilot engages and stays on after the brake"
+                                 if getattr(policy, "lkas_arm_when_off", False) and master == "1" else
+                                 "The brake ends steering unless you arm it with a mapped LKAS button"
+                                 if getattr(policy, "lkas_arm_when_off", False) else
                                  "Keep steering assistance available independently of cruise control"))
       threshold_available = allowed and unit_valid and all(self._readable(key) for key in
                                                           (AOL_THRESHOLD, AOL_LEGACY_THRESHOLD, "IsMetric"))

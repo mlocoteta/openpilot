@@ -44,6 +44,7 @@ from openpilot.starpilot.car.hyundai.aol import qualified_ioniq6
 from opendbc.car.gm.values import GMFlags, is_volt_ascm_longitudinal
 from openpilot.starpilot.aol.intent import read_settings, vehicle_settings
 from openpilot.starpilot.aol.intent_companion import IntentCompanion
+from openpilot.starpilot.aol.latch_notice import LatchNotice, latch_state
 from openpilot.starpilot.aol.transport_pause import AvailabilityPause, TransportPause, availability_only, cp_identity, healthy_transport
 from openpilot.starpilot.aol.source_availability import (
   ordinary_source_availability, fresh_ordinary_lag_continuation, stock_lateral_role, stock_lateral_fault_proof,
@@ -219,6 +220,7 @@ class SelfdriveD:
     # read params
     self.is_metric = self.params.get_bool("IsMetric")
     self.aol_vehicle_policy = axis_policy_for(self.CP)
+    self.aol_latch_notice = LatchNotice()
     self.aol_settings = vehicle_settings(read_settings(self.params), self.aol_vehicle_policy) if self.aol_replay else None
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
     self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
@@ -1200,6 +1202,12 @@ class SelfdriveD:
       abort_alert = None
     if abort_alert is not None:
       alerts.append(abort_alert)
+    # LKAS-armed latch (master setting off): say which state a press left Always On Lateral in.
+    latch_notice = getattr(self, 'aol_latch_notice', None)
+    if latch_notice is not None:
+      latch_alert = latch_notice.observe(latch_state(self.sm, getattr(self, 'aol_settings', None)), now_ns)
+      if latch_alert is not None:
+        alerts.append(latch_alert)
     switchback = bool(self.switchback_capable and self.sm.seen['slcState'] and self.sm.alive['slcState'] and
                       self.sm.valid['slcState'] and self.sm['carControl'].latActive and
                       self.switchback_status.sample_state(self.sm['slcState'], drive_id=drive, now_ns=now_ns,
