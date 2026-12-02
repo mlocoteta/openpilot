@@ -23,3 +23,14 @@ def test_unlisted_bosch_words_stay_refused_with_angle_bits():
 
 def test_nidec_unchanged():
   assert native_profile_supported(NIDEC, 544 | 4096) and not native_profile_supported(NIDEC, 2 | 4096)
+
+
+def test_nidec_angle_profile_words_are_native_profiles():
+  # 12-01 Fit tester (Biscuit-Labs#149): Nidec alt 4 | angle 4096 | profile 7 << 13 = 61444. Masking only the angle bit refused
+  # pandad's receipt, AOL went critical and selfdrived raised controlsMismatch from boot.
+  assert native_profile_supported(NIDEC, 61444)
+  for base in (0, 4, 260, 544, 548, 804):
+    for profile in range(8):
+      assert native_profile_supported(NIDEC, base | 0x1000 | (profile << 13))
+  for base in (2, 3, 0x40, 0x100):
+    assert not native_profile_supported(NIDEC, base | 0x1000 | (7 << 13))
