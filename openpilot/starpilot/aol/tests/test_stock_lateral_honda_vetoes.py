@@ -86,3 +86,78 @@ def test_honda_host_gap_retains_every_non_nominal_veto(veto):
         assert log.OnroadEvent.EventName.speedTooLow in sd.events.names
     finally:
       case.doCleanups()
+
+
+@pytest.mark.parametrize(('mph', 'brake', 'warm', 'eps_fault', 'grant', 'expected'), [
+  (25, True, True, False, True, True),
+  (16, True, True, False, True, True),
+  (25, False, True, False, True, True),
+  (25, True, False, False, True, False),
+  (16, True, True, True, True, False),
+  (16, True, True, False, False, False),
+  (0, True, True, False, True, False),
+])
+def test_fit_armed_lateral_below_pcm_cruise_minimum(mph, brake, warm, eps_fault, grant, expected):
+  from opendbc.car.honda.values import CAR
+  from openpilot.starpilot.aol.tests.stock_lateral_test_helpers import car_state
+
+  with OpenpilotPrefix():
+    case = family_case('honda', False)
+    try:
+      case.family_cp = case.interface_type.get_non_essential_params(CAR.HONDA_FIT).as_reader()
+      assert case.family_cp.minSteerSpeed == 0.0 and case.family_cp.minEnableSpeed > 25 * .44704
+      sd, _, step, _, _ = case.family_callers(False)
+      assert sd.aol_ever_active
+      sd.aol_ever_active = warm
+      physical = car_state(brake=brake)
+      physical.vEgo, physical.standstill = mph * .44704, mph == 0
+      physical.steerFaultTemporary = eps_fault
+      physical.cruiseState.available = True
+      axis, _, command = step(2, observed_state=physical, allowed=grant)
+      assert log.OnroadEvent.EventName.belowEngageSpeed in sd.events.names
+      assert command.latActive == expected
+      assert not command.longActive and not axis.longitudinalActive
+    finally:
+      case.doCleanups()
+
+
+@pytest.mark.parametrize(('mph', 'warm', 'eps_fault', 'grant', 'park', 'expected'), [
+  (25, False, False, True, False, True),    # cold start below the cruise minimum: allowed on the angle EPS
+  (10, False, False, True, False, True),
+  (25, True, False, True, False, True),
+  (16, False, True, True, False, False),    # an EPS fault still withholds it
+  (16, False, False, False, False, False),  # so does a refused grant
+  (0, False, False, True, False, True),     # angle mode steers at standstill (steerAtStandstill, minSteerSpeed -1)
+  (0, False, False, True, True, False),     # but not in park
+])
+def test_angle_mode_fit_starts_lateral_below_pcm_cruise_minimum(mph, warm, eps_fault, grant, park, expected):
+  from opendbc.car.honda import honda_meps_angle_mode as cam
+  from opendbc.car.honda.tests.test_modified_eps import eps, params
+  from opendbc.car.honda.values import CAR, HondaFlags
+  from openpilot.starpilot.aol.tests.stock_lateral_test_helpers import car_state
+
+  with OpenpilotPrefix():
+    case = family_case('honda', False)
+    try:
+      # the angle PTM image, read at startup, as on the Fit tester's car (test_fit_angle_mode.fit)
+      firmware = [eps(b'39990+T5R+C030\x00\x00')]
+      cp = params(CAR.HONDA_FIT, firmware)
+      cp.carFw = firmware
+      cp = cam.apply_angle_mode(cp, True)
+      assert cp.flags & HondaFlags.MEPS_ANGLE_MODE and cp.minEnableSpeed > 25 * .44704
+      case.family_cp = cp.as_reader()
+      sd, _, step, _, _ = case.family_callers(False)
+      assert sd.CP.flags & HondaFlags.MEPS_ANGLE_MODE
+      sd.aol_ever_active = warm
+      physical = car_state(brake=True)
+      physical.vEgo, physical.standstill = mph * .44704, mph == 0
+      physical.steerFaultTemporary = eps_fault
+      physical.cruiseState.available = True
+      if park:
+        physical.gearShifter = car.CarState.GearShifter.park
+      axis, _, command = step(2, observed_state=physical, allowed=grant)
+      assert log.OnroadEvent.EventName.belowEngageSpeed in sd.events.names
+      assert command.latActive == expected
+      assert not command.longActive and not axis.longitudinalActive
+    finally:
+      case.doCleanups()
