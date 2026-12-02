@@ -181,7 +181,8 @@ def test_controlsd_non_gm_combined_axis_survives_lease_crossing_mid_cycle():
 
 def test_controlsd_combined_refresh_keeps_this_cycles_update_flags():
   # The firing combined refresh runs sm.update(0), which clears every `updated` flag. Flags already set this
-  # cycle must survive it (the Honda model ramp reads updated['modelV2'] later), and newly received ones stay set.
+  # cycle must survive it (later consumers read updated['modelV2'] this cycle), and newly received ones stay set. The
+  # Honda ModelActionRamp that once read it was removed with the HondaEPS controller (fa68e8d92a).
   from contextlib import ExitStack
   from openpilot.common.prefix import OpenpilotPrefix
   from openpilot.starpilot.aol.tests import test_ioniq_availability as fixture
@@ -211,23 +212,19 @@ def test_controlsd_combined_refresh_keeps_this_cycles_update_flags():
     top = old_deadline - COMBINED_REFRESH_MARGIN_NS + 1_000_000
     late = old_deadline + 1_000_000
     clock = iter([top])
-    ramp_reads = []
 
     def receive(timeout):
       assert timeout == 0
       controls.sm.update_msgs(top / 1e9, pending)
       assert not controls.sm.updated['modelV2']  # the receive itself clears it
 
-    ramp = SimpleNamespace(update=lambda curvature, model_updated, active: ramp_reads.append(model_updated) or curvature)
     with (
       patch.object(controls.sm, 'update', side_effect=receive) as receive_latest,
-      patch.object(controls, 'model_action_ramp', ramp, create=True),
       patch('openpilot.selfdrive.controls.controlsd.time.monotonic_ns', side_effect=lambda: next(clock, late)),
       patch('openpilot.cereal.messaging.Poller'),
     ):
       controls.state_control()
     receive_latest.assert_called_once_with(0)
-    assert ramp_reads == [True]
     assert controls.sm.updated['modelV2']
     assert all(controls.sm.updated[s] for s in received)
     assert not controls.sm.updated[untouched]

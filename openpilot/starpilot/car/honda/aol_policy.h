@@ -19,8 +19,11 @@ inline bool honda_stock_aol_param(uint16_t param_raw) {
 
 // Clarity angle mode's panda bit (4096, opendbc honda.h HONDA_PARAM_ANGLE) only tightens 0xE4: 544 | 4096 is the same
 // AOL configuration (11-21: the owner's pedal Clarity in angle mode reports 4640). Panda checks the bit against its mode.
+// A Nidec angle-profile car also carries its profile in bits 15:13, which panda masks out of the Nidec word as it does on
+// Bosch (12-01: the Fit, profile 7, reports 4 | 4096 | 7 << 13 = 61444; masking only 4096 refused it, so pandad never
+// published aolSafetyWire and selfdrived raised commIssue from boot, Biscuit-Labs#149).
 inline bool honda_nidec_aol_param(uint16_t param_raw) {
-  const uint16_t param = param_raw & static_cast<uint16_t>(~4096U);
+  const uint16_t param = param_raw & static_cast<uint16_t>(~0xF000U);
   return (param == 0U) || (param == 4U) || (param == 260U) || (param == 544U) || (param == 548U) || (param == 804U);
 }
 

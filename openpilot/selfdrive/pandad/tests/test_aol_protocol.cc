@@ -580,6 +580,12 @@ int main() {
     const bool nidec = word == 0U || word == 4U || word == 260U || word == 544U || word == 548U || word == 804U;
     assert(aol_capable(angle_honda, 1U, VEHICLE_REGISTRY) == nidec);
     assert(aol_runtime_enabled(false, angle_honda, VEHICLE_REGISTRY) == nidec);
+    // a Nidec angle-profile car (the Fit, profile 7) adds its profile in bits 15:13; Nidec accepts it exactly as the word
+    for (uint16_t profile = 0U; profile < 8U; ++profile) {
+      angle_honda.safety_param = static_cast<uint16_t>(word | 4096U | (profile << 13));
+      assert(aol_capable(angle_honda, 1U, VEHICLE_REGISTRY) == nidec);
+      assert(aol_runtime_enabled(false, angle_honda, VEHICLE_REGISTRY) == nidec);
+    }
     const bool bosch = word == 0U || word == 1U || word == 8U || word == 9U || word == 10U || word == 11U || word == 16U ||
                        word == 17U || word == 80U || word == 81U || word == 512U || word == 513U || word == 1058U ||
                        word == 1059U || word == 1570U || word == 1571U || word == 2082U || word == 2083U || word == 2211U;
@@ -601,6 +607,12 @@ int main() {
     owner.safety_mode = 1U;
     owner.safety_param = 4640U;
     assert(aol_capable(owner, 1U, VEHICLE_REGISTRY) && aol_runtime_enabled(false, owner, VEHICLE_REGISTRY));
+  }
+  {
+    auto fit = status();   // the Fit tester's word (Biscuit-Labs#149): Nidec alt 4 | angle 4096 | profile 7 << 13
+    fit.safety_mode = 1U;
+    fit.safety_param = 61444U;
+    assert(aol_capable(fit, 1U, VEHICLE_REGISTRY) && aol_runtime_enabled(false, fit, VEHICLE_REGISTRY));
   }
 
   for (const uint16_t word : {1058U, 1059U, 1570U, 1571U, 2082U, 2083U, 2211U}) {
