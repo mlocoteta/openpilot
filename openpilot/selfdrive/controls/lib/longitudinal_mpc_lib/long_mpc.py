@@ -62,6 +62,20 @@ LEAD_T_IDXS_MODEL = np.asarray(ModelConstants.LEAD_T_IDXS, dtype=np.float64)
 MODEL_LEAD_TRAJECTORY_MAX_LEAD_BRAKE = 0.5
 MODEL_LEAD_TRAJECTORY_MAX_CLOSING_TTC = 7.0
 
+# Young radar-lead decel floor. Replay evidence only (fresh/opt2, open loop, 2026-12-01; Peter accepted a ~2 m slam limit): the MPC extrapolates a
+# radar lead's aLeadK no harder than RADAR_LEAD_FLOOR for the first RADAR_LEAD_FLOOR_S of a decel (aLeadK <= RADAR_LEAD_DECEL_FROM), then stock.
+# A bank-glitch aLeadK reaches the -3.0 publish clamp in a few frames, a real brake builds slower and its vLead/dRel still reach the MPC.
+# X=-1.0/T=0.7: 18 real brakes soften <= 0.30 each (window min), 11f s13 -2.68 -> -1.86, 11a -3.39 -> -2.74 (car); slam closes <= 2.0 m extra.
+# The age re-arms only after aLeadK stayed above DECEL_FROM for RADAR_LEAD_CALM_S (a one-frame aLeadK flicker mid-brake must not restart the floor).
+# FCW / crash_cnt stay at stock timing (replay, fresh/opt2fcw, 2026-12-01): a floored frame whose crash check trips on the unfloored lead vs the floored plan
+# solves a spare unfloored plan, that plan decides crash_cnt, the floored plan is the one kept. Slam: FCW onset within 1 model frame of stock on 30/30
+# cases (check on the floored lead alone: up to 0.46 s late; check on the unfloored lead vs the floored plan: up to 1.0 s early and 2 crash frames on PTM 11f s13).
+# Cost: one extra solve (~0.3 ms on the PC, not measured on aarch64) only on trip frames: 2 frames in 40 car/PTM segment runs, ~10 per slam run.
+RADAR_LEAD_DECEL_FROM = -0.5  # m/s^2
+RADAR_LEAD_FLOOR = -1.0       # m/s^2
+RADAR_LEAD_FLOOR_S = 0.7      # s
+RADAR_LEAD_CALM_S = 0.5       # s
+
 def should_trigger_planner_fcw(lead, v_ego: float) -> bool:
   if lead is None or not lead.present or float(lead.modelProb) <= 0.9:
     return False
@@ -515,6 +529,28 @@ class LongitudinalMpc:
     lead_xv = np.column_stack((x_lead_traj, v_lead_traj))
     return lead_xv
 
+  _radar_floor_on = True
+  _radar_floored = False
+
+  def radar_lead_accel(self, lead):
+    """aLeadK the MPC extrapolates for a radar lead: floored at RADAR_LEAD_FLOOR while the decel is younger than RADAR_LEAD_FLOOR_S.
+    The published aLeadK (SBF emergency latch, NeedFloor) is not touched. shortcut: state keyed by radarTrackId is never pruned, upgrade if ids grow."""
+    a = lead.aLeadK
+    st = self.__dict__.setdefault('_radar_decel', {}).setdefault(int(lead.radarTrackId), [None, 0.0])  # [age, calm]
+    st[1] = st[1] + DT_MDL if a > RADAR_LEAD_DECEL_FROM else 0.0
+    if st[0] is not None and st[1] >= RADAR_LEAD_CALM_S - 1e-9:
+      st[0] = None
+    if st[0] is None:
+      if a > RADAR_LEAD_DECEL_FROM:
+        return a
+      st[0] = 0.0
+    else:
+      st[0] += DT_MDL
+    if st[0] < RADAR_LEAD_FLOOR_S and a < RADAR_LEAD_FLOOR:
+      self._radar_floored = True
+      return RADAR_LEAD_FLOOR
+    return a
+
   def process_lead(self, lead, model_lead=None, *, model_v_ego=None):
     v_ego = self.x0[1]
     model_path = build_model_lead_trajectory(model_lead, lead, v_ego, model_v_ego)
@@ -523,7 +559,7 @@ class LongitudinalMpc:
     if lead is not None and lead.present:
       x_lead = lead.dRel
       v_lead = lead.vLead
-      a_lead = lead.aLeadK
+      a_lead = self.radar_lead_accel(lead) if lead.radar and self._radar_floor_on else lead.aLeadK
       a_lead_tau = lead.aLeadTau
     else:
       # Fake a fast lead car, so mpc can keep running in the same mode
@@ -551,9 +587,41 @@ class LongitudinalMpc:
     model_leads = getattr(modelV2, "leadsV3", ()) if modelV2 is not None else ()
     velocity = getattr(getattr(modelV2, 'velocity', None), 'x', ()) if modelV2 is not None else ()
     model_v_ego = velocity[0] if len(velocity) else None
+    self._radar_floored = False
     lead_xv_0 = self.process_lead(radarstate.leadOne, model_leads[0] if len(model_leads) > 0 else None, model_v_ego=model_v_ego)
+    lead_xv_crash = lead_xv_0
+    floored = self._radar_floored  # leadOne only: leadTwo's floor must not trigger the spare solve
+    if floored:
+      # FCW must not wait for the floor: the crash check sees the unfloored lead (the floor only shapes the plan)
+      self._radar_floor_on = False
+      try:
+        lead_xv_crash = self.process_lead(radarstate.leadOne, model_leads[0] if len(model_leads) > 0 else None, model_v_ego=model_v_ego)
+      finally:
+        self._radar_floor_on = True
     lead_xv_1 = self.process_lead(radarstate.leadTwo, model_leads[1] if len(model_leads) > 1 else None, model_v_ego=model_v_ego)
 
+    a_prev0 = self.a_prev.copy()
+    self._solve(lead_xv_0, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m)
+    if floored and self._crash_hit(lead_xv_crash, radarstate):
+      # the floored plan sits closer to the lead, so this trip may be the floor's doing: ask the unfloored plan (solved, checked, then dropped)
+      keep = (self.params.copy(), self.x_sol.copy(), self.u_sol.copy(), self.a_prev.copy(), self.solution_status, self.solve_time, self.source)
+      self.a_prev = a_prev0
+      self._solve(lead_xv_crash, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m)
+      hit = self._crash_hit(lead_xv_crash, radarstate)
+      self.params, self.x_sol, self.u_sol, self.a_prev, self.solution_status, self.solve_time, self.source = keep
+      self.v_solution, self.a_solution, self.j_solution = self.x_sol[:,1], self.x_sol[:,2], self.u_sol[:,0]
+      for i in range(N+1):
+        self.solver.set(i, 'x', self.x_sol[i])
+      for i in range(N):
+        self.solver.set(i, 'u', self.u_sol[i])
+    else:
+      hit = self._crash_hit(lead_xv_0, radarstate)
+    self.crash_cnt = self.crash_cnt + 1 if hit else 0
+
+  def _crash_hit(self, lead_xv, radarstate):
+    return bool(np.any(lead_xv[FCW_IDXS,0] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and radarstate.leadOne.modelProb > 0.9)
+
+  def _solve(self, lead_xv_0, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m):
     # To estimate a safe distance from a moving lead, we calculate how much stopping
     # distance that lead needs as a minimum. We can add that to the current distance
     # and then treat that as a stopped car/obstacle at this new distance.
@@ -590,11 +658,6 @@ class LongitudinalMpc:
     self.params[:,5] = LEAD_DANGER_FACTOR
 
     self.run()
-    if (np.any(lead_xv_0[FCW_IDXS,0] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and
-            radarstate.leadOne.modelProb > 0.9):
-      self.crash_cnt += 1
-    else:
-      self.crash_cnt = 0
 
   def run(self):
     for i in range(N+1):
