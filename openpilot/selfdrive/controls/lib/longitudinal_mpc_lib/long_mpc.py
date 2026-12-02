@@ -69,7 +69,8 @@ MODEL_LEAD_TRAJECTORY_MAX_CLOSING_TTC = 7.0
 # The age re-arms only after aLeadK stayed above DECEL_FROM for RADAR_LEAD_CALM_S (a one-frame aLeadK flicker mid-brake must not restart the floor).
 # FCW / crash_cnt stay at stock timing (replay, fresh/opt2fcw, 2026-12-01): a floored frame whose crash check trips on the unfloored lead vs the floored plan
 # solves a spare unfloored plan, that plan decides crash_cnt, the floored plan is the one kept. Slam: FCW onset within 1 model frame of stock on 30/30
-# cases (check on the floored lead alone: up to 0.46 s late; check on the unfloored lead vs the floored plan: up to 1.0 s early and 2 crash frames on PTM 11f s13).
+# cases (check on the floored lead alone: up to 0.46 s late; check on the unfloored lead vs the floored plan: up to 1.0 s early
+# and 2 crash frames on PTM 11f s13).
 # Cost: one extra solve (~0.3 ms on the PC, not measured on aarch64) only on trip frames: 2 frames in 40 car/PTM segment runs, ~10 per slam run.
 RADAR_LEAD_DECEL_FROM = -0.5  # m/s^2
 RADAR_LEAD_FLOOR = -1.0       # m/s^2

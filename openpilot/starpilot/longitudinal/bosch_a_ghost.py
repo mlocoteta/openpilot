@@ -71,7 +71,8 @@ def _snap(lead):
 # Widened trigger "the cause of the brake has gone" (replay arm W; nothing on the car): the lead is still there but its speed
 # rose CG_REC m/s within CG_WIN_S while its accel still reads <= CG_ALEAD (a lead cannot brake hard and speed up).
 # Evidence (REPLAY only, fresh/ghost PH1 tune, post-hoc): 0 change on the 18 real brakes (E2) except 7 fires on 0000011a s09 changing aT <= 0.03 and
-# 1 fire on 0000011f s12 (+0.05 PTM); lifts the 11f/11a tail ~1.0-1.1 m/s of commanded speed; costs: up to 0.64 harder rows after a lift, trigger tuned on replay.
+# 1 fire on 0000011f s12 (+0.05 PTM); lifts the 11f/11a tail ~1.0-1.1 m/s of commanded speed; costs: up to 0.64 harder rows after a lift,
+# trigger tuned on replay.
 CG_ALEAD = -2.0       # m/s^2
 CG_REC = 1.0           # m/s
 CG_WIN_S = 0.4           # s
@@ -96,6 +97,7 @@ class Ghost:
     self.gas_clear = False
     self.cam_clear_s = 0.0
     self.raw_seen = False
+    self.counted = False
 
   def advance(self, dt: float, v_ego: float):
     self.age += dt
@@ -203,7 +205,7 @@ class GhostLetoff:
         g.letoff_clear = True
       # Arm G3: a ghost extrapolated behind us is no longer a clear (84 s7 dropout "cleared" that way at 1.65 s): it only
       # shows the extrapolation was wrong, not that the car left. The ghost then runs out on GHOST_MAX_S.
-      if g.letoff_clear and not getattr(g, 'counted', False):
+      if g.letoff_clear and not g.counted:
         g.counted = True
         self.cleared += 1
       if g.gas_clear:
