@@ -63,9 +63,11 @@ def policy_for(CP) -> AolVehiclePolicy:
 def native_profile_supported(model: int, param: int) -> bool:
   # a Bosch angle car adds the angle bit and its profile (bits 15:13) to the word, as Nidec adds the angle bit; panda
   # (honda.h) masks both, and opendbc's stock_aol qualifies the masked word, so the native receipt must too (11-24: every
-  # Bosch angle car was refused here, pandad never published aolSafetyWire, and Set raised commIssue)
+  # Bosch angle car was refused here, pandad never published aolSafetyWire, and Set raised commIssue). A Nidec angle-profile
+  # car carries its profile in bits 15:13 too (12-01: the Fit, 4 | 4096 | 7 << 13 = 61444): masking only the angle bit
+  # refused pandad's receipt, AOL went critical and selfdrived raised controlsMismatch (Biscuit-Labs#149).
   return ((model == int(car.CarParams.SafetyModel.hondaBosch) and (param & ~BOSCH_ANGLE_MASK) in BOSCH_WORDS | {34, 35, 163}) or
-          (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~NIDEC_ANGLE_BIT) in NIDEC_WORDS))
+          (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~BOSCH_ANGLE_MASK) in NIDEC_WORDS))
 
 
 def native_accepts_cp(CP, model: int, param: int) -> bool:
