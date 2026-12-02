@@ -75,3 +75,9 @@ def test_crash_check_asks_unfloored_plan_and_keeps_floored_plan():
   q1, q2, nq = run_mpc(False)
   assert nq == 2 and n > nq, "scenario must trip the floored crash check and cost a spare solve"
   assert np.array_equal(p1, q1) and np.allclose(p2, q2, atol=1e-4)   # frame 2 differs ~1e-6: acados duals are not restored
+
+
+def test_lead_without_track_id_stays_stock():
+  mpc = Mpc(_radar_floored=False)
+  assert mpc.radar_lead_accel(SimpleNamespace(aLeadK=-3.0)) == -3.0
+  assert step(mpc, -3.0, tid=-1) == -3.0 and not mpc._radar_floored

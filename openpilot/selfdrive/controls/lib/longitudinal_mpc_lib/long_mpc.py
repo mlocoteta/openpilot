@@ -536,7 +536,10 @@ class LongitudinalMpc:
     """aLeadK the MPC extrapolates for a radar lead: floored at RADAR_LEAD_FLOOR while the decel is younger than RADAR_LEAD_FLOOR_S.
     The published aLeadK (SBF emergency latch, NeedFloor) is not touched. shortcut: state keyed by radarTrackId is never pruned, upgrade if ids grow."""
     a = lead.aLeadK
-    st = self.__dict__.setdefault('_radar_decel', {}).setdefault(int(lead.radarTrackId), [None, 0.0])  # [age, calm]
+    tid = int(getattr(lead, 'radarTrackId', -1))
+    if tid < 0:  # no track id: leads would share one age, so stay stock
+      return a
+    st = self.__dict__.setdefault('_radar_decel', {}).setdefault(tid, [None, 0.0])  # [age, calm]
     st[1] = st[1] + DT_MDL if a > RADAR_LEAD_DECEL_FROM else 0.0
     if st[0] is not None and st[1] >= RADAR_LEAD_CALM_S - 1e-9:
       st[0] = None
