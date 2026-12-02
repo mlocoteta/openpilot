@@ -363,9 +363,19 @@ class TestHondaCurrentCaller(unittest.TestCase):
           if stale_grace_tick is not None and tick == stale_grace_tick + stale_len:
             self.assertTrue(card.aol_card_intent.allowed_latch)
             self.assertTrue(intent.allowedLatch)
-            self.assertFalse(card.aol_transport_feedback.failed)
+            # Either the stale-grace hold carries the latch, or (LAT-only with stock ACC off, where cruiseDisabled and
+            # pedalPressed are USER_DISABLE on every frame and the hold declines) the silent-pause availability
+            # retention has already verified it (#140).
+            feedback = card.aol_transport_feedback
+            if feedback.stale_grace_source_ns:
+              self.assertEqual(feedback.stale_grace_source_ns, base + (stale_grace_tick - 1) * 10_000_000)
+            else:
+              self.assertTrue(feedback.retention_verified)
+              self.assertFalse(cs.cruiseState.enabled)
+            self.assertFalse(feedback.failed)
           elif stale_grace_tick is not None and tick == stale_grace_tick + stale_len + 1:
             self.assertFalse(card.aol_transport_feedback.failed)
+            self.assertEqual(card.aol_transport_feedback.stale_grace_source_ns, 0)
             self.assertTrue(card.aol_card_intent.allowed_latch)
           # Initial receipt is unavailable until actual negotiator completes its zero acknowledgment.
           absent = messaging.new_message('aolSafetyWire', 0, valid=False, logMonoTime=now)
