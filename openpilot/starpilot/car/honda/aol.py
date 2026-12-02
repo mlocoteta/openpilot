@@ -83,9 +83,14 @@ def native_latch_rejected(CP, native):
 
 
 def below_engage_lateral_allowed(cp, cs, intent, *, previously_active):
-  """Keep armed Fit steering independent of the PCM cruise minimum."""
+  """Keep armed Fit steering independent of the PCM cruise minimum.
+
+  A stock-EPS Fit (torque mode) needs lateral to have been active once this drive, as upstream does. An angle-mode Fit
+  (the modified 0x15 EPS, which steers down to standstill) may also start below the cruise minimum: neither the panda's
+  Honda safety nor that EPS has a speed floor, so the cruise minimum is the only thing that would hold it off."""
+  angle_mode = bool(cp.flags & HondaFlags.MEPS_ANGLE_MODE)
   return bool(cp.carFingerprint == CAR.HONDA_FIT and cp.pcmCruise and
-              qualified_stock(cp, marked_only=True) and previously_active and
+              qualified_stock(cp, marked_only=True) and (previously_active or angle_mode) and
               cs.canValid and not cs.canTimeout and cs.cruiseState.available and
               intent is not None and intent.settingsQualified and intent.allowedLatch and
               intent.lateralArmed and not intent.pauseLateral)
