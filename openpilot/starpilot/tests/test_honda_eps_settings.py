@@ -82,7 +82,8 @@ class TestHondaEpsSettings(unittest.TestCase):
 
   def test_retired_settings_are_deleted(self):
     from openpilot.starpilot.honda_eps_settings import RETIRED_HONDA_EPS_KEYS
-    for key in ("HondaSteerDeltaLimiter", "LatPScaleHighway", "HondaTorqueOutputLowPassFilter", "HondaEpsFirmwareVgr"):
+    for key in ("HondaSteerDeltaLimiter", "LatPScaleHighway", "HondaTorqueOutputLowPassFilter", "HondaEpsFirmwareVgr",
+                "ModelLateralSource", "ReprojectRotation", "ReprojectSessionActive"):
       self.assertIn(key, RETIRED_HONDA_EPS_KEYS)
       self.write_raw(key, b"1")
     migrate_honda_eps_param_names(self.params)
