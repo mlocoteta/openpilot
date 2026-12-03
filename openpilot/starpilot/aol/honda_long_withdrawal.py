@@ -72,3 +72,16 @@ def cancel_lateral_current(self, sm, cp, cs, axis, now_ns, *, latched, cancel_so
   if native is not None:
     self.honda_cancel_ns = source_ns
   return native
+
+
+def brake_or_cancel_retained(self, sm, cp, cs, axis, stamp, now_ns, *, latched, signature, brake_source_ns, cancel_source_ns):
+  """A held brake, else CANCEL, keeps its own baseline fresh; True when this frame is retained."""
+  native = self._honda_brake_lateral_current(sm, cp, cs, axis, now_ns, latched=latched, brake_source_ns=brake_source_ns)
+  if native is None:
+    native = self._honda_cancel_lateral_current(sm, cp, cs, axis, now_ns, latched=latched, cancel_source_ns=cancel_source_ns)
+  if native is None:
+    return False
+  self.healthy_feedback_ns = stamp
+  self.healthy_native_ns = int(native.observedMonoTime)
+  self.sequence, self.signature = int(axis.sequence), signature
+  return True
