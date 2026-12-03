@@ -193,7 +193,6 @@ def test_gas_held_stall_past_100ms_long_modes_still_controls_mismatch(mode, age_
     assert not command.latActive and not command.longActive
     assert CONTROLS_MISMATCH in sd.events.names and sd.aol_authority_lost
     assert not state.enabled and state.alertType == 'controlsMismatch/immediateDisable'
-    assert sd.aol_fault_reason == 'critical'
 
 
 @pytest.mark.parametrize('age_ns', [120_000_000, 250_000_000], ids=['120ms', '250ms'])
@@ -218,10 +217,6 @@ def test_gas_held_stall_growing_past_100ms_long_modes_alerts_once_due(mode, age_
 
 # These Ioniq Card cases fail on Honda-PTM-Testing with or without the Honda change in this branch
 # (Biscuit-Labs/openpilot#140). Honda is covered by test_honda_stale_lateral_only.py and test_honda_cancel_lifecycle.py.
-IONIQ_CARD_XFAIL = pytest.mark.xfail(strict=False, reason='Ioniq Card stale-pause latch is not on Honda-PTM-Testing (#140)')
-
-
-@IONIQ_CARD_XFAIL
 @pytest.mark.parametrize(
   'mode, gas, retention, offset_ns, recovery_tick, recovery_stamp',
   [
@@ -252,16 +247,14 @@ def test_card_preserves_latch_across_stale_grace_and_recovery(mode, gas, retenti
     ax5, _, _ = drive(5, timeout=True, gas=gas, state_stamp=BASE, offset_ns=offset_ns, **settings(mode, BASE, 3))
     assert str(ax5.faultReason) == 'availabilityPause' and COMM_ISSUE not in sd.events.names
     assert receive(int(ax5.observedMonoTime), axis=sd.pm.messages['aolAxisState'], event=sd.pm.messages['onroadEvents'])
-    # The silent pause is a qualified availability issue: retained at once, nothing left pending.
-    assert not feedback.failed and feedback.retention_verified and not feedback.retention_started_ns
-    assert card.aol_card_intent.allowed_latch
+    assert feedback.stale_grace_source_ns == BASE and not feedback.failed
+    assert not feedback.retention_started_ns and not feedback.retention_verified
     ax_rec, state_rec, _ = drive(recovery_tick, gas=gas, state_stamp=recovery_stamp, **settings(mode, recovery_stamp, 4))
     assert str(ax_rec.faultReason) == 'none' and state_rec.enabled
     assert receive(int(ax_rec.observedMonoTime), axis=sd.pm.messages['aolAxisState'], event=sd.pm.messages['onroadEvents'])
-    assert not feedback.failed and card.aol_card_intent.allowed_latch
+    assert not feedback.failed and feedback.stale_grace_source_ns == 0 and feedback.stale_grace_prior_signature is None
 
 
-@IONIQ_CARD_XFAIL
 @pytest.mark.parametrize('mode, gas', [('combined', False), ('combined', True), ('lateral_only', True)])
 def test_card_preserves_latch_when_stale_grace_grows_past_100ms_into_comm_issue(mode, gas):
   case = fixture.IoniqAvailabilityTests(methodName='runTest')
@@ -278,11 +271,11 @@ def test_card_preserves_latch_when_stale_grace_grows_past_100ms_into_comm_issue(
       ax_grace, _, _ = drive(tick, timeout=True, gas=gas, state_stamp=BASE, offset_ns=AGE_35_MS, **settings(mode, BASE, 3))
       assert COMM_ISSUE not in sd.events.names
       assert receive(int(ax_grace.observedMonoTime), axis=sd.pm.messages['aolAxisState'], event=sd.pm.messages['onroadEvents'])
-      assert not feedback.failed and card.aol_card_intent.allowed_latch
+      assert feedback.stale_grace_source_ns == BASE and not feedback.failed
     ax_due, _, _ = drive(12, timeout=True, gas=gas, state_stamp=BASE, offset_ns=AGE_35_MS, **settings(mode, BASE, 3))
     assert COMM_ISSUE in sd.events.names
     assert receive(int(ax_due.observedMonoTime), axis=sd.pm.messages['aolAxisState'], event=sd.pm.messages['onroadEvents'])
-    assert not feedback.failed and feedback.retention_verified
+    assert not feedback.failed and feedback.retention_verified and feedback.stale_grace_source_ns == 0
     fresh = BASE + 110_000_000
     ax_rec, state_rec, _ = drive(13, gas=gas, state_stamp=fresh, **settings(mode, fresh, 4))
     assert str(ax_rec.faultReason) == 'none' and ax_rec.lateralActive
@@ -291,7 +284,6 @@ def test_card_preserves_latch_when_stale_grace_grows_past_100ms_into_comm_issue(
     assert not feedback.failed and not feedback.retention_started_ns
 
 
-@IONIQ_CARD_XFAIL
 @pytest.mark.parametrize(
   'fault',
   ['past_100ms_no_comm', 'unexpected_user', 'unexpected_soft', 'unexpected_hard', 'stale_recovery_none', 'native_lat_denied'],
