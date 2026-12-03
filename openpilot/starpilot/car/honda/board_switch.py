@@ -63,6 +63,9 @@ def running_board(CP):
   try:
     if str(CP.carFingerprint) != 'HONDA_ACCORD_9G' or CP.passive:
       return None
+    from opendbc.car.honda.values import HondaFlags
+    if int(CP.flags) & HondaFlags.SERIAL_STEERING_V2:
+      return 'ssv2'
     from opendbc.car.honda.torque_interceptor import ti_qualified
     return 'ti' if ti_qualified(CP) else 'ssv3'
   except Exception:
@@ -278,4 +281,7 @@ def install(CP, params):
   import os
   if 'REPLAY' in os.environ or getattr(CP, 'carFingerprint', None) != 'HONDA_ACCORD_9G':
     return None
+  from opendbc.car.honda.values import HondaFlags
+  if int(getattr(CP, 'flags', 0)) & HondaFlags.SERIAL_STEERING_V2:
+    return None  # 7V2 branch: the SSV2 board is the only board; there is nothing to switch to
   return BoardSwitch(CP, params)

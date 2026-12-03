@@ -75,7 +75,8 @@ class NidecInterceptor:
     self.command = 0.0
     # Accord 9G pedal: bounded, gated, slow gas-factor learner and a launch-speed cap (pedal_learner.py).
     # The stock learner walked 1.557 -> 2.044 on the first 7.0 drive (2026-10-23) and 0.67-3.0 on 6.x.
-    self.guarded = cp.carFingerprint == CAR.HONDA_ACCORD_9G
+    # 7V2: the SSV2 car keeps the stock learner (these numbers were measured on the TI car; 6.x SSV2 branch b3bd71b4d).
+    self.guarded = cp.carFingerprint == CAR.HONDA_ACCORD_9G and not (cp.flags & HondaFlags.SERIAL_STEERING_V2)
     self.pedal_guard = None
     self.pitch = 0.0
     self.frame = 0

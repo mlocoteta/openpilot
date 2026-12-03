@@ -8,7 +8,8 @@ import opendbc.safety.tests.common as common
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.common import MAX_WRONG_COUNTERS
 
-HONDA_N_COMMON_TX_MSGS = [[0xE4, 0], [0x194, 0], [0x1FA, 0], [0x30C, 0], [0x33D, 0]]
+# [0xE4, 2]: STEERING_CONTROL to the 9G Accord serial steering (SSV2) board on the camera side (7V2; test_honda_ssv2.py)
+HONDA_N_COMMON_TX_MSGS = [[0xE4, 0], [0x194, 0], [0x1FA, 0], [0x30C, 0], [0x33D, 0], [0xE4, 2]]
 
 
 class Btn:

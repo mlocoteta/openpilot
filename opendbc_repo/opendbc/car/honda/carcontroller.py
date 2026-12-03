@@ -12,7 +12,8 @@ from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, qualified as bosch_long_qualified
 from opendbc.car.honda.torque_interceptor import TI_LIMITS, TorqueInterceptor, create_ti_steering_control, ti_qualified
 from opendbc.car.honda.ssv3 import Ssv3Controller, ssv3_qualified, ssv3_steer_command
-from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, CarControllerParams
+from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, CarControllerParams, SSV2_LIMITS
+from opendbc.car.honda.serial_steering import apply_ssv2_steer_torque_limits
 from opendbc.car.interfaces import CarControllerBase
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
@@ -113,18 +114,24 @@ class CarController(CarControllerBase):
     # Accord 9G pedal long: hold the friction brake off at a steady cruise (set-speed brake taps). card.py feeds it the
     # plan (starpilot/car/honda/cruise_brake_caller.py); None on every other car.
     self.cruise_brake_deadband = (CruiseBrakeDeadband() if self.nidec_interceptor is not None and
-                                  CP.carFingerprint == CAR.HONDA_ACCORD_9G else None)
+                                  CP.carFingerprint == CAR.HONDA_ACCORD_9G and
+                                  not (CP.flags & HondaFlags.SERIAL_STEERING_V2) else None)
     # 9G SSV3 board: firmware-3 option bits in 0xE4, only once firmware 3 is seen (opendbc/car/honda/ssv3.py).
     # Never on the TI path (0xE4 carries zero torque there).
     self.ssv3 = Ssv3Controller() if ssv3_qualified(CP) and self.ti is None else None
     self.ssv3_last_nonzero = 0
+    # 7V2: SSV2 serial-steering board on the camera bus (opendbc/car/honda/serial_steering.py). Never with TI/SSV3:
+    # ti_supported / ssv3_qualified are False for this flag.
+    self.ssv2 = bool(CP.flags & HondaFlags.SERIAL_STEERING_V2)
+    self.ssv2_apply_torque_last = 0
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
     self.modified_civic_steering = (ModifiedCivicSteering() if CP.carFingerprint == CAR.HONDA_CIVIC_BOSCH and
                                     CP.flags & HondaFlags.EPS_MODIFIED and not CP.passive and not CP.dashcamOnly and not CP.notCar else None)
 
     # m/s^2 per friction brake unit: 3.6 on the Accord 9G (6.x F06 brake half), stock 4.8 on every other Nidec.
     # Friction brake only: the pedal interceptor and the PCM speed target keep the stock 4.8 brake term.
-    self.brake_accel_per_unit = (NIDEC_ACCEL_PER_UNIT if CP.flags & HondaFlags.BOSCH else
+    # 7V2: stock 4.8 on the SSV2 car (3.6 was measured on the TI car; 6.x SSV2 branch b3bd71b4d).
+    self.brake_accel_per_unit = (NIDEC_ACCEL_PER_UNIT if CP.flags & (HondaFlags.BOSCH | HondaFlags.SERIAL_STEERING_V2) else
                                  nidec_brake_accel_per_unit(CP.carFingerprint))
 
     self.braking = False
@@ -142,7 +149,8 @@ class CarController(CarControllerBase):
 
   def update(self, CC, CS, now_nanos):
     # The TI command is not the 0xE4 lookup codec the projection observer models.
-    _projection = self.learning_projection_observer if self.ti is None else None
+    # The SSV2 board limits are not that codec either (own driver-torque window and rate limits in board units).
+    _projection = self.learning_projection_observer if self.ti is None and not self.ssv2 else None
     if _projection is not None:
       _projection.begin(CC.actuators.torque, self.frame)
     actuators = CC.actuators
@@ -214,6 +222,11 @@ class CarController(CarControllerBase):
         self.ssv3_last_nonzero if CC.latActive else 0)
       # build-4 APPLIED_LOW compares the board's STEER_APPLIED against the commands we actually sent
       self.ssv3.guard.note_sent(apply_torque)
+    steer_request = CC.latActive
+    if self.ssv2:
+      # SSV2 limits torque in board units against the driver torque (replaces the normalized rate limit)
+      apply_torque, steer_request = self._ssv2_steer(torque_cmd, CS.out.steeringTorque, CC.latActive)
+      self.last_torque = -apply_torque / self.params.STEER_MAX
 
     # Send CAN commands
     can_sends = []
@@ -231,7 +244,7 @@ class CarController(CarControllerBase):
       can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, 0, CC.latActive, self.tja_control))
       can_sends.append(create_ti_steering_control(self.packer, ti_apply_steer, ti_option))
     else:
-      can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, CC.latActive, self.tja_control))
+      can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, steer_request, self.tja_control))
     if self.ssv3 is not None:
       self.ssv3.apply(can_sends, CS, self.CAN.lkas)
     if _projection is not None:
@@ -360,3 +373,16 @@ class CarController(CarControllerBase):
     if _projection is not None:
       _projection.finish(new_actuators.torque)
     return new_actuators, can_sends
+
+  def _ssv2_steer(self, torque_cmd: float, driver_torque: float, lat_active: bool) -> tuple[int, bool]:
+    """SSV2 board torque and request flag, in CAN reference (positive when steering right)."""
+    if not lat_active:
+      # the frame carries zero torque anyway; restart the rate limit from zero on re-engage
+      self.ssv2_apply_torque_last = 0
+      return 0, False
+
+    apply_torque = int(np.interp(torque_cmd * self.params.STEER_MAX, self.params.STEER_LOOKUP, self.params.STEER_LOOKUP_V))
+    apply_torque = apply_ssv2_steer_torque_limits(apply_torque, self.ssv2_apply_torque_last, driver_torque, SSV2_LIMITS)
+    self.ssv2_apply_torque_last = apply_torque
+    # as in the 2023 SSV2 code, the request bit is only set while the torque is non-zero
+    return -apply_torque, apply_torque != 0

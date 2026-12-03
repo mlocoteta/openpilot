@@ -78,6 +78,13 @@ class CarInterface(CarInterfaceBase):
     if 0x184 in fingerprint[CAN.pt]:
       ret.flags |= HondaFlags.HYBRID.value
 
+    # 7V2 branch: this branch drives the 9G Accord through the SSV2 serial-steering board. It can't be told apart
+    # from a fingerprint (a car with an SSV3 also shows a 0x190 on the car side, and both share one wire while the
+    # relay is open), and 7.0 selects the 9G in the vehicle picker anyway. Excludes the TI and SSV3 paths.
+    from opendbc.car.honda import values as honda_values
+    if candidate == CAR.HONDA_ACCORD_9G and honda_values.ACCORD_9G_SERIAL_STEERING_V2:
+      ret.flags |= HondaFlags.SERIAL_STEERING_V2.value
+
     if candidate in MANUAL_TRANS_CARS and all(msg not in fingerprint[CAN.pt] for msg in (0x191, 0x1A3)):
       ret.transmissionType = TransmissionType.manual
     elif 0x191 in fingerprint[CAN.pt] and "GEARBOX_CVT" in CANDBC(DBC[candidate][Bus.pt]).name_to_msg:
@@ -211,6 +218,20 @@ class CarInterface(CarInterfaceBase):
       if not ret.openpilotLongitudinalControl:
         # When using stock ACC, the radar intercepts and filters steering commands the EPS would otherwise accept
         ret.minSteerSpeed = 70. * CV.KPH_TO_MS
+
+    elif candidate == CAR.HONDA_ACCORD_9G and ret.flags & HondaFlags.SERIAL_STEERING_V2:
+      # SSV2 board, PID lateral. Tune and chassis numbers from mlocoteta/openpilot sunnypilot_SSV2 077d7091e16
+      # (ACCORD_NIDEC_4_CYL), as on starpilot-2017-accord-ssv2-dom; STD_CARGO_KG is added by get_params.
+      ret.mass = 3279. * CV.LB_TO_KG
+      ret.wheelbase = 2.75
+      ret.centerToFront = ret.wheelbase * 0.39
+      ret.steerRatio = 13.66  # 13.37 is spec
+      ret.tireStiffnessFactor = 0.8467
+      ret.steerActuatorDelay = 0.3
+      ret.lateralTuning.init("pid")
+      ret.lateralTuning.pid.kf = 0.00006
+      ret.lateralTuning.pid.kpBP, ret.lateralTuning.pid.kiBP = [[0., 20.], [0., 20.]]
+      ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.4, 0.3], [0., 0.]]
 
     else:
       ret.steerActuatorDelay = 0.15

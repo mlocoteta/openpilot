@@ -74,7 +74,12 @@ class CarControllerParams:
     self.STEER_LOOKUP_V = list(self.STEER_LOOKUP)
     from opendbc.car.honda.parameter_profiles import apply_steering_profile
     apply_steering_profile(self, CP)
-    if CP.carFingerprint == CAR.HONDA_ACCORD_9G:
+    if CP.carFingerprint == CAR.HONDA_ACCORD_9G and CP.flags & HondaFlags.SERIAL_STEERING_V2:
+      # 9G SSV2 board (7V2 branch): STEER_TORQUE in board units, +-239. Neither the TI nor the SSV3 path runs.
+      self.STEER_MAX = SSV2_LIMITS.STEER_MAX
+      self.STEER_LOOKUP = [-SSV2_LIMITS.STEER_MAX, 0, SSV2_LIMITS.STEER_MAX]
+      self.STEER_LOOKUP_V = list(self.STEER_LOOKUP)
+    elif CP.carFingerprint == CAR.HONDA_ACCORD_9G:
       # 9G SSV3 path (every board firmware): the SSV3 takes STEER_TORQUE as raw wire counts and clamps at 240
       # (LKAS_EPS_V3 STEER_MAX), so full command = 240 instead of saturating at ~9% of 2560. Decided once from
       # CarParams at startup. The TI path keeps 2560 (0xE4 carries zero torque there; torque goes on 0x249).
@@ -92,6 +97,25 @@ class CarControllerParams:
         self.STEER_MAX = 10000
         self.STEER_LOOKUP = [-10000, -2560, 0, 2560, 10000]
         self.STEER_LOOKUP_V = [-3840, -2560, 0, 2560, 3840]
+
+
+class SSV2_LIMITS:
+  # Serial Steering V2 board limits, in board units (STEER_TORQUE +-239, driver torque from
+  # STEER_STATUS.STEER_TORQUE_SENSOR). Values from mlocoteta/openpilot sunnypilot_SSV2 077d7091e16.
+  STEER_MAX = 239
+  STEER_DELTA_UP = 5
+  STEER_DELTA_DOWN = 9
+  STEER_DRIVER_ALLOWANCE = 25
+  STEER_DRIVER_MULTIPLIER = 18
+  STEER_DRIVER_FACTOR = 1
+
+
+SSV2_DBC = 'honda_accord_2017_can_ssv2_generated'
+
+# 7V2 branch: the HONDA_ACCORD_9G here is the SSV2 car, so every 9G CarParams gets SERIAL_STEERING_V2
+# (interface._get_params). The accord-7.0 series' TI / SSV3 / TI-car pedal code stays in the tree but is
+# unreachable for the 9G; only the base suites that test that dormant code switch this off (repo-root conftest.py).
+ACCORD_9G_SERIAL_STEERING_V2 = True
 
 
 class HondaSafetyFlags(IntFlag):
@@ -134,6 +158,9 @@ class HondaFlags(IntFlag):
   BOSCH_TJA_CONTROL = 4096
   EPS_MODIFIED = 8192
   GAS_INTERCEPTOR = 16384
+  # 9G Accord (2016-17) with the Serial Steering V2 board (7V2 branch): STEERING_CONTROL goes to the
+  # board on the camera bus and STEER_STATUS comes back from it in the 4-byte SSV2 layout.
+  SERIAL_STEERING_V2 = 32768
 
 
 # Car button codes
@@ -520,6 +547,13 @@ MODIFIED_EPS_FW = {
 MANUAL_TRANS_CARS = frozenset((CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022))
 
 DBC = CAR.create_dbc_map()
+
+
+def get_pt_dbc(CP) -> str:
+  """Powertrain/camera DBC: the SSV2 layout (4-byte STEER_STATUS) on the 7V2 branch's 9G, else the platform's."""
+  if CP.flags & HondaFlags.SERIAL_STEERING_V2:
+    return SSV2_DBC
+  return DBC[CP.carFingerprint][Bus.pt]
 
 
 STEER_THRESHOLD = {

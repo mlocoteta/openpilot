@@ -143,9 +143,12 @@ class CruiseBrakeDeadband:
 def eligible(cp) -> bool:
   """Accord 9G with openpilot long through the pedal interceptor (the only car with this actuator split)."""
   from opendbc.car.honda.nidec_interceptor import qualified as interceptor_qualified
-  from opendbc.car.honda.values import CAR
+  from opendbc.car.honda.values import CAR, HondaFlags
   try:
-    return cp.carFingerprint == CAR.HONDA_ACCORD_9G and bool(interceptor_qualified(cp))
+    # 7V2: not on the SSV2 car (cruise-hold deadband and brake-onset hold are TI-car tuning; stock there, as on the
+    # 6.x SSV2 branch, b3bd71b4d)
+    return (cp.carFingerprint == CAR.HONDA_ACCORD_9G and not (cp.flags & HondaFlags.SERIAL_STEERING_V2) and
+            bool(interceptor_qualified(cp)))
   except (AttributeError, TypeError, ValueError):
     return False
 

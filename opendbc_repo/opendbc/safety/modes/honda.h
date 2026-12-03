@@ -363,12 +363,17 @@ static safety_config honda_nidec_init(uint16_t raw_param) {
   // 0x1FA is dynamically forwarded based on stock AEB
   // 0xE4 is steering on all cars except CRV and RDX, 0x194 for CRV and RDX,
   // 0x1FA is brake control, 0x30C is acc hud, 0x33D is lkas hud
+  // {0xE4, 2}: STEERING_CONTROL to the 9G Accord serial steering (SSV2) board on the camera side (7V2 branch), as in
+  // mlocoteta/panda d1baf1f / 8d10843 and starpilot-2017-accord-ssv2-dom. No relay check on bus 2 (the board's own
+  // traffic there is not a relay fault). honda_tx_hook's 0xE4 steer check is address-only, so bus 2 gets the same
+  // rule as bus 0: zero torque unless lateral controls (or AOL) are allowed.
   static const CanMsg HONDA_N_TX_MSGS[] = {
     {0xE4, 0, 5, .check_relay = true},
     {0x194, 0, 4, .check_relay = true},
     {0x1FA, 0, 8, .check_relay = false},
     {0x30C, 0, 8, .check_relay = true},
     {0x33D, 0, 5, .check_relay = true},
+    {0xE4, 2, 5, .check_relay = false},
   };
 
   static const CanMsg HONDA_N_INTERCEPTOR_TX_MSGS[] = {
@@ -378,6 +383,7 @@ static safety_config honda_nidec_init(uint16_t raw_param) {
     {0x30C, 0, 8, .check_relay = true},
     {0x33D, 0, 5, .check_relay = true},
     {0x200, 0, 6, .check_relay = false},
+    {0xE4, 2, 5, .check_relay = false},
   };
   static const RxCheck interceptor_source = {
     .msg = {{0x201, 0, 6, 50U, .ignore_checksum = true,

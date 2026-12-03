@@ -21,7 +21,7 @@ import numpy as np
 
 from opendbc.car import structs
 from opendbc.car.carlog import carlog
-from opendbc.car.honda.values import CAR, HondaSafetyFlags
+from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
 
 TI_SAFETY_PARAM = int(HondaSafetyFlags.TORQUE_INTERCEPTOR)
 # Nidec safety words of the 9G with and without the gas pedal interceptor (NIDEC_ALT, + GAS_INTERCEPTOR).
@@ -120,8 +120,9 @@ TI_RESET_MAX_ATTEMPTS = 3            # without reaching RUN; then wait for RUN o
 def ti_supported(cp) -> bool:
   """The car could run TI: a controllable 9G on the Nidec safety model with a known 9G safety word."""
   configs = list(cp.safetyConfigs)
+  # 7V2 branch: the SSV2 board car has no TI; the TI bit is never set and TorqueInterceptorEnabled is ignored
   return bool(cp.brand == "honda" and cp.carFingerprint == CAR.HONDA_ACCORD_9G and
-              not cp.passive and not cp.dashcamOnly and not cp.notCar and len(configs) == 1 and
+              not (cp.flags & HondaFlags.SERIAL_STEERING_V2) and not cp.passive and not cp.dashcamOnly and not cp.notCar and len(configs) == 1 and
               configs[0].safetyModel == structs.CarParams.SafetyModel.hondaNidec and
               (int(configs[0].safetyParam) & ~TI_SAFETY_PARAM) in TI_BASE_SAFETY_PARAMS)
 

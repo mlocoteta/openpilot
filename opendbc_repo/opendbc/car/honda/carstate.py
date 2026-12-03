@@ -7,7 +7,7 @@ from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
-                                                 GearShifter, CarControllerParams
+                                                 GearShifter, CarControllerParams, get_pt_dbc
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.honda.torque_interceptor import TiCarState, ti_can_messages, ti_qualified
 from opendbc.car.honda.ssv3 import SSV3_PARSER_BUS, Ssv3CarState, ssv3_can_parser, ssv3_qualified
@@ -26,7 +26,9 @@ SETTINGS_BUTTONS_DICT = {CruiseSettings.DISTANCE: ButtonType.gapAdjustCruise, Cr
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
-    can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
+    can_define = CANDefine(get_pt_dbc(CP))
+    # 7V2: SSV2 board on the camera side (opendbc/car/honda/serial_steering.py); STEER_STATUS is read from bus 2
+    self.ssv2 = bool(CP.flags & HondaFlags.SERIAL_STEERING_V2)
 
     if CP.transmissionType != TransmissionType.manual:
       self.gearbox_msg = "GEARBOX_AUTO"
@@ -110,9 +112,15 @@ class CarState(CarStateBase):
 
     ret.seatbeltUnlatched = bool(cp.vl["SEATBELT_STATUS"]["SEATBELT_DRIVER_LAMP"] or not cp.vl["SEATBELT_STATUS"]["SEATBELT_DRIVER_LATCHED"])
 
-    steer_status = self.steer_status_values[cp.vl["STEER_STATUS"]["STEER_STATUS"]]
+    # The SSV2 board reports the EPS on the camera bus (it sits between the harness and the camera)
+    cp_steer = cp_cam if self.ssv2 else cp
+    steer_status = self.steer_status_values[cp_steer.vl["STEER_STATUS"]["STEER_STATUS"]]
     ret.steerFaultPermanent = steer_status not in ("NORMAL", "NO_TORQUE_ALERT_1", "NO_TORQUE_ALERT_2", "LOW_SPEED_LOCKOUT", "TMP_FAULT")
-    if self.CP.flags & HondaFlags.BOSCH_ALT_RADAR:
+    if self.ssv2:
+      # Only the board's LIN fatal error is permanent; any EPS status other than these is temporary
+      ret.steerFaultPermanent = bool(cp_cam.vl["STEER_STATUS"]["LIN_INTERFACE_FATAL_ERROR"])
+      ret.steerFaultTemporary = steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_2")
+    elif self.CP.flags & HondaFlags.BOSCH_ALT_RADAR:
       # TODO: See if this logic works for all other Honda
       min_steer_speed = max(CarControllerParams.STEER_GLOBAL_MIN_SPEED, self.CP.minSteerSpeed)
       expected_low_speed_lockout = steer_status == "LOW_SPEED_LOCKOUT" and ret.vEgo < min_steer_speed
@@ -177,7 +185,7 @@ class CarState(CarStateBase):
     else:
       ret.gasPressed = cp.vl["POWERTRAIN_DATA"]["PEDAL_GAS"] > 1e-5
 
-    ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
+    ret.steeringTorque = cp_steer.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
     ret.steeringPressed = abs(ret.steeringTorque) > STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
     if self.ti is not None:
       ret.steeringTorque, ret.steeringPressed = self.ti.update(cp, ret.steeringTorque, STEER_THRESHOLD.get(self.CP.carFingerprint, 1200))
@@ -266,7 +274,7 @@ class CarState(CarStateBase):
     return ret
 
   def get_can_parsers(self, CP):
-    dbc_name = DBC[CP.carFingerprint][Bus.pt]
+    dbc_name = get_pt_dbc(CP)
     has_tsr = "CAMERA_MESSAGES" in CANDBC(dbc_name).name_to_msg
     on_pt = CP.flags & HondaFlags.BOSCH and not CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD)
     pt_messages = [("CAMERA_MESSAGES", math.nan)] if has_tsr and on_pt else []
