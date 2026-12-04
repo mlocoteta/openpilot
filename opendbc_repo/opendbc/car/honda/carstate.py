@@ -18,6 +18,9 @@ from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
                                                  GearShifter, CarControllerParams
 from opendbc.car.interfaces import CarStateBase
+from opendbc.car.honda.torque_interceptor import TiCarState, ti_can_messages, ti_qualified
+from opendbc.car.honda.ssv3 import SSV3_PARSER_BUS, Ssv3CarState, ssv3_can_parser, ssv3_qualified
+from opendbc.car.honda.steering_board import TiPresence
 from opendbc.car.dashboard_speed_limit import Tracker as LimitTracker, honda_sign, parser_expiry
 from opendbc.can.dbc import DBC as CANDBC
 
@@ -51,6 +54,10 @@ class CarState(CarStateBase):
     self.brake_error_msg = "HYBRID_BRAKE_ERROR" if CP.flags & HondaFlags.HYBRID else "STANDSTILL"
 
     self.steer_status_values = defaultdict(lambda: "UNKNOWN", can_define.dv["STEER_STATUS"]["STEER_STATUS"])
+    self.ti = TiCarState() if ti_qualified(CP) else None
+    self.ssv3 = Ssv3CarState() if ssv3_qualified(CP) and self.ti is None else None
+    # TI drive: notices a removed TI (no TI_FEEDBACK while the SSV3 reports) -> steering_board.py
+    self.ti_presence = TiPresence() if self.ti is not None else None
 
     # on an angle-capable (modified) EPS the GPS-checked VSA yaw rate fills yawRate. Only there: reading KINEMATICS makes the parser require 0x94,
     # which is confirmed on the modified-EPS fleet but not on every stock car of the same models.
@@ -250,6 +257,17 @@ class CarState(CarStateBase):
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
       ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold
+    if self.ti is not None:
+      ret.steeringTorque, ret.steeringPressed = self.ti.update(cp, ret.steeringTorque, STEER_THRESHOLD.get(self.CP.carFingerprint, 1200))
+      # TI dropped out of RUN mid-drive: openpilot is not steering -> "Steering Temporarily Unavailable"
+      if self.ti.locked_out:
+        ret.steerFaultTemporary = True
+      # TI never answered but the SSV3 is on the bus: nothing steers this drive; the next start uses the SSV3
+      if self.ti_presence.update(self.ti.feedback_seen, bool(cp.vl_all["STEER_STATUS"]["STEER_STATUS"])):
+        ret.steerFaultTemporary = True
+    if self.ssv3 is not None:
+      # SSV3 firmware 3 extras, gated on SS_STATUS.VERSION_NUM >= 3 (opendbc/car/honda/ssv3.py)
+      self.ssv3.update(can_parsers[SSV3_PARSER_BUS], cp, ret)
     # VSA yaw sensor. The DBC signal is clockwise-positive; yawRate is left-positive like steeringAngleDeg.
     if self.yaw_rate is not None:
       ret.yawRate = -self.yaw_rate.update(cp.vl["KINEMATICS"]["YAW_RATE"], ret.standstill) * CV.DEG_TO_RAD
@@ -360,6 +378,8 @@ class CarState(CarStateBase):
     if EpsCalStatus(CP).enabled:
       pt_messages.append((EPS_CAL_STATUS_MSG, math.nan))   # optional: only switch-capable EPS builds send it
       pt_messages.append((EPS_LINEAR_ANGLE_MSG, math.nan))  # optional: only linear-angle builds (0x0C on) send it
+    if ti_qualified(CP):
+      pt_messages += ti_can_messages()
     parsers = {
       Bus.pt: CANParser(dbc_name, pt_messages, CanBus(CP).pt),
       Bus.cam: CANParser(dbc_name, [("CAMERA_MESSAGES", math.nan)] if has_tsr and not on_pt else [], CanBus(CP).camera),
@@ -372,5 +392,7 @@ class CarState(CarStateBase):
       # them from timing the parser out, so body validity depends only on the periodic BSM messages
       parsers[Bus.body] = CANParser(DBC[CP.carFingerprint][Bus.body],
                                     [("BCM_KWP_RESP", math.nan), ("TURN_LAMP_STATUS", math.nan)], CanBus(CP).radar)
+    if ssv3_qualified(CP) and not ti_qualified(CP):
+      parsers[SSV3_PARSER_BUS] = ssv3_can_parser(CP, dbc_name)
 
     return parsers

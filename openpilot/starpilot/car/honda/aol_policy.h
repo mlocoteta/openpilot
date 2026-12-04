@@ -22,8 +22,10 @@ inline bool honda_stock_aol_param(uint16_t param_raw) {
 // A Nidec angle-profile car also carries its profile in bits 15:13, which panda masks out of the Nidec word as it does on
 // Bosch (12-01: the Fit, profile 7, reports 4 | 4096 | 7 << 13 = 61444; masking only 4096 refused it, so pandad never
 // published aolSafetyWire and selfdrived raised commIssue from boot, Biscuit-Labs#149).
+// The 9G E4 angle bit (2048, opendbc honda_e4.h HONDA_PARAM_ACCORD_E4, a Bosch-only bit on Nidec) is masked the same way:
+// Mat's 9G reports 548 | 2048 = 2596.
 inline bool honda_nidec_aol_param(uint16_t param_raw) {
-  const uint16_t param = param_raw & static_cast<uint16_t>(~0xF000U);
+  const uint16_t param = param_raw & static_cast<uint16_t>(~0xF800U);
   return (param == 0U) || (param == 4U) || (param == 260U) || (param == 544U) || (param == 548U) || (param == 804U);
 }
 

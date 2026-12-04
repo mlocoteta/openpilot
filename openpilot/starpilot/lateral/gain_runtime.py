@@ -63,6 +63,8 @@ class GenericGainOwner:
 def create_gain_owner(params, cp, controller) -> GenericGainOwner | None:
   if not supported_cp(cp):
     return None
+  if cp.lateralTuning.which() != "pid" and getattr(controller, 'controller_mode', None) is None:
+    return None
   basis = gain_basis(cp, controller)
   value = _selected(params, cp, basis)
   return None if value is None else GenericGainOwner(params, cp, controller, basis, value)

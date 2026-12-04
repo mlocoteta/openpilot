@@ -12,20 +12,30 @@ from openpilot.starpilot.navigation.route_engine import MapboxRouteEngine
 
 from openpilot.starpilot.gps.head_unit import read_head_unit_gps
 from openpilot.starpilot.gps.phone import read_phone_gps
-from openpilot.starpilot.gps.source import GPS_MAX_AGE_NS, GPS_SERVICES, bearing, select_location
+from openpilot.starpilot.gps.source import GPS_MAX_AGE_NS, GPS_SERVICES, bearing, observation, select_source
 
+# Only the comma's own (or the car's) GPS may authorize route advice to modeld/plannerd. A phone or head-unit fix
+# (phoneGps, e.g. the Accord head unit filling the comma's u-blox outages) still guides, but only for display.
+CONTROL_SOURCES = ("comma", "car")
 ARRIVED_NS = 5_000_000_000      # stopped at the destination this long shows "You have arrived"
 END_ROUTE_NS = 15_000_000_000   # ...and this long ends navigation, like tapping End navigation
 REFRESH_NS = 300_000_000_000    # traffic on the guided route is refreshed this often (Directions Refresh)
 
 
-def location(sm, now_ns: int, phone_fix=None, head_unit_fix=None):
-  fix = select_location(sm, now_ns, phone_fix=phone_fix, head_unit_fix=head_unit_fix)
-  if fix is None:
-    return None
-  stamp, gps = fix
+def located(sm, now_ns: int, phone_fix=None, head_unit_fix=None):
+  """(source, position): source is comma|car|phone|headUnit, or (None, None) without a usable fix."""
+  selected = select_source(sm, now_ns, phone_fix=phone_fix, head_unit_fix=head_unit_fix)
+  if selected is None:
+    return None, None
+  source, (stamp, gps) = selected
+  if source == "car" and observation(sm, "starpilotCarState", now_ns) is None:
+    source = "headUnit"  # select_source names the head unit's fix "car" too; it never authorizes control
   speed = max(0., gps.speed) if math.isfinite(gps.speed) else None
-  return stamp, (gps.longitude, gps.latitude), speed, bearing(gps)
+  return source, (stamp, (gps.longitude, gps.latitude), speed, bearing(gps))
+
+
+def location(sm, now_ns: int, phone_fix=None, head_unit_fix=None):
+  return located(sm, now_ns, phone_fix, head_unit_fix)[1]
 
 
 class RouteRuntime:
@@ -57,9 +67,10 @@ class RouteRuntime:
     self.refresh_after = 0
     self.refresh_future = None
     self.refresh_job_route = None  # the route the in-flight refresh was started for
+    self.hud_route = None
     self.session = uuid.uuid4().hex
 
-  def update(self, now_ns: int, position, drive_id: int) -> dict:
+  def update(self, now_ns: int, position, drive_id: int, control_source: bool = True) -> dict:
     if position is not None:
       stamp, coordinates, _, bearing = position
       if 0 < stamp <= now_ns <= stamp + GPS_MAX_AGE_NS:
@@ -149,10 +160,17 @@ class RouteRuntime:
       self._end_route(settings['revision'])
     if not arrived:
       self._refresh_traffic(now_ns, settings['token'], progress.segment, bool(progress.off_route or self.off_route_since or self.future is not None))
+    if self.hud_route is not self.route:
+      # Galaxy HUD v3: once per guided route, before the first status that guides along it.
+      try:
+        self.owner.record_hud_route(self.route.hud_route())
+        self.hud_route = self.route
+      except (OSError, ValueError, AttributeError):
+        pass
     result.update(status='arrived' if arrived else 'guiding', instruction=progress.instruction,
                   nextManeuver=progress.next_maneuver, route=self.route.preview(),
                   routeCongestion=self.route.preview_congestion(),
-                  controlValid=bool(speed is not None and fresh and drive_id > 0 and not progress.off_route and not progress.arrived and stamp >= drive_id),
+                  controlValid=bool(control_source and speed is not None and fresh and drive_id > 0 and not progress.off_route and not progress.arrived and stamp >= drive_id),
                   speedLimit=progress.speed_limit_mps or 0.)
     return result
 
@@ -250,7 +268,8 @@ def main():
         if now >= next_update_ns or stamps != last_stamps:
           next_update_ns = now + 1_000_000_000
           last_stamps = stamps
-          value = runtime.update(now, location(sm, now, phone_fix, head_unit_fix=head_unit_fix), drive_id)
+          source, position = located(sm, now, phone_fix, head_unit_fix=head_unit_fix)
+          value = runtime.update(now, position, drive_id, source in CONTROL_SOURCES)
           publish_status(pm, value, phone_fix, head_unit_fix=head_unit_fix)
       except (ValidationError, OSError, ValueError):
         cloudlog.warning('navigation settings or route unavailable')

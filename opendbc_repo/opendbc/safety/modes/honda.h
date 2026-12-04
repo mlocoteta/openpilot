@@ -3,6 +3,7 @@
 #include "opendbc/safety/declarations.h"
 #include "opendbc/safety/modes/honda_interceptor.h"
 #include "opendbc/safety/modes/honda_stock_aol.h"
+#include "opendbc/safety/modes/honda_e4.h"
 
 // All common address checks except SCM_BUTTONS which isn't on one Nidec safety configuration
 #define HONDA_COMMON_NO_SCM_FEEDBACK_RX_CHECKS(pt_bus)                                                                                      \
@@ -270,7 +271,12 @@ static void honda_angle_rx(const CANPacket_t *msg, unsigned int pt_bus) {
     if ((msg->addr == 0x6A2U) && (honda_angle_profile != 0U)) {  // the RX check of a profile: checksum and counter already verified
       honda_angle_linear_sample(msg);
     }
-    if ((msg->addr == 0x14AU) && (honda_angle_profile == 0U) && !honda_angle_linear) {  // an RX check in angle mode: checksum, counter and rate already verified
+    if ((msg->addr == 0x156U) && honda_e4) {  // 9G E4: STEERING_SENSORS, an RX check (checksum, counter and rate verified)
+      update_sample(&angle_meas, to_signed((msg->data[0] << 8) | msg->data[1], 16));
+      honda_angle_meas_seen = true;
+      honda_angle_meas_ts = microsecond_timer_get();
+    }
+    if ((msg->addr == 0x14AU) && (honda_angle_profile == 0U) && !honda_e4 && !honda_angle_linear) {  // an RX check in angle mode: checksum, counter and rate already verified
       update_sample(&angle_meas, to_signed((msg->data[0] << 8) | msg->data[1], 16));
       honda_angle_meas_seen = true;
       honda_angle_meas_ts = microsecond_timer_get();
@@ -281,7 +287,7 @@ static void honda_angle_rx(const CANPacket_t *msg, unsigned int pt_bus) {
 // EPS_LINEAR_ANGLE (0x6A2) is not an RX check (a 0x0B EPS never sends it), so it arrives through the optional ingress
 // hook; it can only latch linear mode and feed the measured angle, never satisfy a required check.
 static void honda_angle_optional_rx(const CANPacket_t *msg) {
-  if (honda_angle_mode && (msg->bus == honda_get_pt_bus())) {
+  if (honda_angle_mode && !honda_e4 && (msg->bus == honda_get_pt_bus())) {  // the 9G E4 measures 0x156 only
     if ((msg->addr == 0x6A2U) && (GET_LEN(msg) == 8U) && (honda_compute_checksum(msg) == honda_get_checksum(msg))) {
       const int counter = (int)honda_get_counter(msg);
       const bool in_sequence = (honda_angle_linear_counter < 0) || (counter == ((honda_angle_linear_counter + 1) & 3));
@@ -325,7 +331,9 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
     const bool meas_fresh = honda_angle_meas_seen &&
       (safety_get_ts_elapsed(microsecond_timer_get(), honda_angle_meas_ts) <= HONDA_ANGLE_MEAS_TIMEOUT_US);
     float lim = honda_angle_accel_limit(speed);
-    if (honda_angle_profile != 0U) {
+    if (honda_e4) {
+      lim = SAFETY_MIN(honda_e4_angle_limit(speed), (float)HONDA_ANGLE_MAX);
+    } else if (honda_angle_profile != 0U) {
       lim = honda_angle_accel_limit_vm(speed);
     } else if (honda_angle_linear) {
       lim = honda_angle_accel_limit_linear(speed);
@@ -637,10 +645,13 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 }
 
 static safety_config honda_nidec_init(uint16_t param_raw) {
-  // the angle bits are independent of every other Nidec option, so the exact-value checks below see the param without them
-  honda_angle_reset(GET_FLAG(param_raw, HONDA_PARAM_ANGLE));
-  honda_angle_profile = honda_angle_mode ? ((param_raw & HONDA_PARAM_ANGLE_PROFILE_MASK) >> HONDA_PARAM_ANGLE_PROFILE_SHIFT) : 0U;
-  const uint16_t param = param_raw & (uint16_t)~(HONDA_PARAM_ANGLE | HONDA_PARAM_ANGLE_PROFILE_MASK);
+  // the 9G 0xE4 EPS bit (honda_e4.h) selects the angle rule with the 9G's measured angle and vehicle model; with the MEPS
+  // angle bit also set it is ignored. The angle bits are independent of every other Nidec option, so the exact-value
+  // checks below see the param without them. (The dormant 9G TI bit 32768 sits in the profile mask: never enabled here.)
+  honda_e4 = GET_FLAG(param_raw, HONDA_PARAM_ACCORD_E4) && !GET_FLAG(param_raw, HONDA_PARAM_ANGLE);
+  honda_angle_reset(GET_FLAG(param_raw, HONDA_PARAM_ANGLE) || honda_e4);
+  honda_angle_profile = (honda_angle_mode && !honda_e4) ? ((param_raw & HONDA_PARAM_ANGLE_PROFILE_MASK) >> HONDA_PARAM_ANGLE_PROFILE_SHIFT) : 0U;
+  const uint16_t param = param_raw & (uint16_t)~(HONDA_PARAM_ANGLE | HONDA_PARAM_ANGLE_PROFILE_MASK | HONDA_PARAM_ACCORD_E4);
   honda_mvl_stock = false;
   honda_mvl_buttons_fresh = 0U;
   // 0x1FA is dynamically forwarded based on stock AEB
@@ -710,8 +721,9 @@ static safety_config honda_nidec_init(uint16_t param_raw) {
     static const RxCheck angle_source[] = {
       {.msg = {{0x14A, 0, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
       {.msg = {{0x6A2, 0, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+      {.msg = {{0x156, 0, 6, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},  // 9G E4: STEERING_SENSORS
     };
-    honda_rx_workspace[ret.rx_checks_len] = angle_source[(honda_angle_profile != 0U) ? 1U : 0U];
+    honda_rx_workspace[ret.rx_checks_len] = angle_source[honda_e4 ? 2U : ((honda_angle_profile != 0U) ? 1U : 0U)];
     ret.rx_checks_len++;
   }
 
@@ -739,6 +751,7 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   honda_mvl_stock = ((param == 80U) || (param == 81U)) && ((alternative_experience == 0) || (alternative_experience == 32));
   honda_mvl_buttons_fresh = 0U;
   honda_interceptor_reset(false);
+  honda_e4 = false;
   // Bosch
   static const CanMsg HONDA_BOSCH_TX_MSGS[] = {
     {0xE4, 0, 5, .check_relay = true},

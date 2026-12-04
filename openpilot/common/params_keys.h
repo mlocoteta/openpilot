@@ -42,6 +42,41 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"VoltOnePedalMode", {PERSISTENT, BOOL, "0"}},
     {"RadarRecoveryAlert", {PERSISTENT, BOOL, "0"}},
     {"HondaBoschARadar", {PERSISTENT, BOOL, "1"}},
+    {"TorqueInterceptorEnabled", {PERSISTENT, BOOL, "0"}},
+    // 9G steering board: "ti" / "ssv3" force a board, anything else = auto (opendbc/car/honda/steering_board.py)
+    {"AccordSteeringBoard", {PERSISTENT, STRING, "auto"}},
+    {"TorqueInterceptorMissing", {PERSISTENT, BOOL, "0"}},
+    // 9G: last time each board was heard on bus 0 {"ti": epoch|null, "ssv3": epoch|null, "ssv3Firmware": n|null} (steering_board_watch)
+    {"AccordSteeringBoardSeen", {PERSISTENT, JSON}},
+    // board configured before the last head-unit switch: switching back to it is always allowed (galaxy/hud_writes)
+    {"AccordSteeringBoardPrevious", {PERSISTENT, STRING}},
+    // head-unit choices staged while no card could take them: board -> applied at card start / next disengaged stop /
+    // offroad (starpilot/car/honda/board_switch.py); openpilotEnabled -> next offroad (galaxy/hud_writes)
+    {"AccordSteeringBoardPending", {PERSISTENT, STRING}},
+    // live 9G board switch: galaxy -> running card {"board", "id"}; card's answer {"id", "board", "applied", "reason"}
+    {"AccordSteeringBoardSwitch", {CLEAR_ON_MANAGER_START, JSON}},
+    {"AccordSteeringBoardSwitchResult", {CLEAR_ON_MANAGER_START, JSON}},
+    {"OpenpilotEnabledPending", {PERSISTENT, STRING}},
+    // Honda 9G Accord TI lateral controller (F03). Names, formats and defaults as on 6.x.
+    {"TISigmoidEnabled", {PERSISTENT, BOOL, "1"}},
+    {"TISigmoidLive", {PERSISTENT, BOOL, "1"}},
+    {"TISigmoidA", {PERSISTENT, FLOAT, "15.0"}},
+    {"TISigmoidB", {PERSISTENT, FLOAT, "0.72"}},
+    {"TISigmoidC", {PERSISTENT, FLOAT, "0.16"}},
+    {"TISteerKp", {PERSISTENT, FLOAT, "0.3"}},
+    {"TILowSpeedDampingEnabled", {PERSISTENT, BOOL, "0"}},
+    {"TILowSpeedDampingMax", {PERSISTENT, FLOAT, "0.12"}},
+    {"TILowSpeedCenterDampingEnabled", {PERSISTENT, BOOL, "0"}},
+    {"TILowSpeedCenterDampingMaxReduction", {PERSISTENT, FLOAT, "0.62"}},
+    {"TIOffsetFF", {PERSISTENT, FLOAT, "0.0"}},
+    {"TIRollCompRatio", {PERSISTENT, FLOAT, "1.0"}},
+    {"TIFrictionHighway", {PERSISTENT, FLOAT, "0.0"}},
+    {"TIABEnabled", {PERSISTENT, BOOL, "0"}},
+    {"AccordCruiseBrakeDeadband", {PERSISTENT, BOOL, "1"}},
+    {"SSV3TorqueBlendDisable", {PERSISTENT, BOOL, "0"}},
+    {"SSV3LsbToggleDisable", {PERSISTENT, BOOL, "0"}},
+    {"SSV3ZeroTorqueKeepsLkasOn", {PERSISTENT, BOOL, "0"}},
+    {"AccordBigCoreMaxKHz", {PERSISTENT, INT, "2400000"}},
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"HondaWindFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"FordHandsFreeCluster", {PERSISTENT, BOOL, "0"}},

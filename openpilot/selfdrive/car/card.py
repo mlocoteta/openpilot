@@ -170,6 +170,7 @@ class Car:
   aol_process_fault_context = None
   curve_replay = False
   car_params_published = False
+  honda_cruise_brake_feed = None
 
   def __init__(self, CI=None, RI: RadarInterfaceBase | None = None, startup_owner=None) -> None:
     prewarm_cache_contracts(("CarParamsCache", "CarParamsPersistent", "CarParamsPrevRoute"))
@@ -242,6 +243,10 @@ class Car:
 
     is_release = self.params.get_bool("IsReleaseBranch")
     openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle")
+    if not REPLAY:
+      # 9G board staged / requested while no card ran: becomes this start's board before any CarParams exist
+      from openpilot.starpilot.car.honda.board_switch import consume_at_start as consume_honda_board_at_start
+      consume_honda_board_at_start(self.params)
     startup_preferences = VehicleStartupPreferences.read(self.params, enabled=openpilot_enabled_toggle)
 
     def initialize_aol_preference(cp):
@@ -378,6 +383,8 @@ class Car:
 
     from openpilot.starpilot.car.hyundai.button_migration import migrate_lkas_default
     migrate_lkas_default(self.CP, self.params)
+    from openpilot.starpilot.car.honda.ti_button_default import enroll_lkas_default
+    enroll_lkas_default(self.CP, self.params)
     self.is_metric = self.params.get_bool("IsMetric")
     aol_policy = aol_policy_for(self.CP)
     if aol_policy.full_axis_runtime_required and not self.aol_replay:
@@ -448,6 +455,17 @@ class Car:
       with car.CarParams.from_bytes(prev_cp) as previous:
         put_cache(self.params, "CarParamsPrevRoute", previous, block=True)
 
+    from openpilot.starpilot.car.honda.ssv3_feed import install as install_honda_ssv3
+    self.honda_ssv3_feed = install_honda_ssv3(self.CI, self.params) if self.CP.brand == 'honda' else None
+    from openpilot.starpilot.car.honda.steering_board_watch import install as install_honda_board_watch
+    self.honda_board_watch = install_honda_board_watch(self.CI, self.params) if self.CP.brand == 'honda' else None
+    from openpilot.starpilot.car.honda.steering_board_watch import install_seen as install_honda_board_seen
+    # every 9G drive (also openpilot disabled): persistent TI/SSV3 'last heard' record for the head-unit board switch
+    self.honda_board_seen = install_honda_board_seen(self.CP, self.CI, self.params) if self.CP.brand == 'honda' else None
+    from openpilot.starpilot.car.honda.board_switch import install as install_honda_board_switch
+    # 9G: head-unit TI <-> SSV3 switch while the car is on (disengaged + stopped -> onroad cycle re-init)
+    self.honda_board_switch = install_honda_board_switch(self.CP, self.params) if self.CP.brand == 'honda' else None
+
     # Write CarParams for controls and radard
     self.vehicle_startup.seal_publication()
     cp_bytes = self.CP.to_bytes()
@@ -458,6 +476,8 @@ class Car:
       self.RI, self.CP, cp_bytes, startup_preferences.tesla_preap_radar)
     from openpilot.starpilot.car.subaru.smoothing import install as install_subaru_smoothing
     install_subaru_smoothing(self.CP, cp_bytes, startup_preferences.subaru_smoothing, self.params)
+    from openpilot.starpilot.car.honda.cruise_brake_caller import install as install_honda_cruise_brake
+    self.honda_cruise_brake_feed = install_honda_cruise_brake(self)
     self.params.put("CarParams", cp_bytes, block=True)
     put_cache(self.params, "CarParamsCache", self.CP)
     put_cache(self.params, "CarParamsPersistent", self.CP)
@@ -533,10 +553,12 @@ class Car:
     seatbelt_check = getattr(self, 'seatbelt_check', None)
     if seatbelt_check is not None:
       seatbelt_check.apply(CS)
+    if getattr(self, 'honda_board_seen', None) is not None:
+      self.honda_board_seen.update(can_list)
     from openpilot.starpilot.car.gm.aol import f1_conventional_lateral_owner
     cancel_boot_ns = (time.clock_gettime_ns(time.CLOCK_BOOTTIME)
                       if (getattr(self.CI.CS, 'ev6_aol_source_healthy', False) or
-                          qualified_honda_stock_aol(self.CP, marked_only=True) or
+                          self.honda_stock_aol_qualified() or
                           qualified_gm(self.CP) and (is_bolt_present_no_acc_pedal_profile(self.CP) or
                                                      f1_conventional_lateral_owner(self.CP)) and
                           int(self.CP.alternativeExperience) in (32, 96)) else 0)
@@ -888,7 +910,7 @@ class Car:
   def aol_cancel_source(self, CS, now_ns: int) -> int:
     """Bind Cancel to this parsed CAN batch and its local monotonic receipt."""
     observation = getattr(self, '_aol_can_observation', None)
-    if getattr(getattr(self, 'CP', None), 'brand', '') == 'honda' and qualified_honda_stock_aol(self.CP, marked_only=True):
+    if getattr(getattr(self, 'CP', None), 'brand', '') == 'honda' and self.honda_stock_aol_qualified():
       from opendbc.car import Bus
       parser = self.CI.can_parsers[Bus.pt]
       stamp = int(parser.ts_nanos.get('SCM_BUTTONS', {}).get('CRUISE_BUTTONS', 0))
@@ -923,7 +945,7 @@ class Car:
 
   def aol_honda_brake_source(self, CS, now_ns: int) -> int:
     observation = getattr(self, '_aol_can_observation', None)
-    if (not CS.brakePressed or not qualified_honda_stock_aol(self.CP, marked_only=True) or
+    if (not CS.brakePressed or not self.honda_stock_aol_qualified() or
         observation is None or observation[0] is not CS):
       return 0
     from opendbc.car import Bus
@@ -998,11 +1020,18 @@ class Car:
       cached = self._aol_owner_cache = (self.CP, owners)
     return cached[1]
 
+  def honda_stock_aol_qualified(self) -> bool:
+    # CP is fixed once the drive starts; qualified() (a long CP walk) ran 3-4 times per 100 Hz frame here.
+    cached = getattr(self, '_honda_stock_aol_cache', None)
+    if cached is None or cached[0] is not self.CP:
+      cached = self._honda_stock_aol_cache = (self.CP, bool(qualified_honda_stock_aol(self.CP, marked_only=True)))
+    return cached[1]
+
   def aol_honda_native_observation(self, native, *, latched, panda_ready, restricted, now_ns, pending_since_ns):
     acknowledged = getattr(self, '_honda_aol_acknowledgment', None)
     key = None
     host_requested = False
-    if native is not None and qualified_honda_stock_aol(self.CP, marked_only=True):
+    if native is not None and self.honda_stock_aol_qualified():
       key = (cp_identity(self.CP), str(native.axisSessionId), str(native.pandaSerial),
              tuple((p.hardwareSerial, p.safetyModel, p.safetyParam) for p in native.pandaInventory))
       try:
@@ -1175,6 +1204,13 @@ class Car:
     elif self.CP.brand == 'hyundai':
       from openpilot.starpilot.car.hyundai.dashboard import compose as hyundai_compose
       companion = hyundai_compose(self.CP, self.CI.CS, CS, companion, car_state_stamp=int(cs_send.logMonoTime))
+    if getattr(self, 'honda_ssv3_feed', None) is not None:
+      # Accord 9G SSV3: option params -> 0xE4 (firmware 3 only), starpilotCarState.ssv3 once firmware 3 is seen
+      companion = self.honda_ssv3_feed.update(CS, companion, car_state_stamp=int(cs_send.logMonoTime))
+    if getattr(self, 'honda_board_watch', None) is not None:
+      # 9G TI drive: record a missing TI (next start falls back to the SSV3) or clear a stale record
+      # only frames with controlsd alive count (0x249 goes out only then; a crashed controlsd is not a missing TI)
+      self.honda_board_watch.update(self.sm.alive['carControl'])
     if companion is not None and getattr(self, 'radar_point_status', None) is not None:
       # radard reads the latest starpilotCarState: every one card sends carries the latest radar point statuses
       from openpilot.starpilot.car.honda import radar_point_status
@@ -1866,6 +1902,8 @@ class Car:
         update_subaru_sng(self, CS, CC, now_nanos)
         from openpilot.starpilot.car.subaru.stop_start_caller import update as update_subaru_startup
         update_subaru_startup(self, now_nanos)
+      if self.honda_cruise_brake_feed is not None:
+        self.honda_cruise_brake_feed.update(CS)
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       self.publish_sendcan(can_sends, valid=CS.canValid)
       if learning_snapshot is not None and self.learning_send_committed_mono_ns:
@@ -1885,6 +1923,11 @@ class Car:
 
   def step(self):
     CS, RD = self.state_update(defer_radar=True)
+    board_switch = getattr(self, 'honda_board_switch', None)
+    if board_switch is not None and board_switch.update(CS, self.sm['carControl'], self.sm.alive['carControl']):
+      # committed 9G board switch: nothing may engage before the onroad cycle stops this card
+      from openpilot.starpilot.car.honda.board_switch import block_engagement
+      block_engagement(CS)
 
     if self.vehicle_startup.owner is not None:
       self.vehicle_startup.maintain(configured=self.startup_panda_configured())

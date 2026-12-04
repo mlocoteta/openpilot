@@ -13,6 +13,9 @@ VisualAlert = structs.CarControl.HUDControl.VisualAlert
 GearShifter = structs.CarState.GearShifter
 
 
+SSV3_STEER_MAX = 240  # 9G Accord SSV3 board clamp, STEER_TORQUE counts (firmware 2 and 3)
+
+
 class CarControllerParams:
   # Allow small margin below -3.5 m/s^2 from ISO 15622:2018 since we
   # perform the closed loop control, and might need some
@@ -93,6 +96,16 @@ class CarControllerParams:
     self.STEER_LOOKUP_V = list(self.STEER_LOOKUP)
     from opendbc.car.honda.parameter_profiles import apply_steering_profile
     apply_steering_profile(self, CP)
+    if CP.carFingerprint == CAR.HONDA_ACCORD_9G and not CP.flags & HondaFlags.EPS_E4:
+      # (the 0xE4 EPS car, EPS_E4, steers by angle: accord_e4.py; no torque lookup)
+      # 9G SSV3 path (every board firmware): the SSV3 takes STEER_TORQUE as raw wire counts and clamps at 240
+      # (LKAS_EPS_V3 STEER_MAX), so full command = 240 instead of saturating at ~9% of 2560. Decided once from
+      # CarParams at startup. The TI path keeps 2560 (0xE4 carries zero torque there; torque goes on 0x249).
+      from opendbc.car.honda.torque_interceptor import ti_qualified
+      if not ti_qualified(CP):
+        self.STEER_MAX = SSV3_STEER_MAX
+        self.STEER_LOOKUP = [-SSV3_STEER_MAX, 0, SSV3_STEER_MAX]
+        self.STEER_LOOKUP_V = list(self.STEER_LOOKUP)
 
 
 class HondaSafetyFlags(IntFlag):
@@ -112,6 +125,11 @@ class HondaSafetyFlags(IntFlag):
   # Nidec Clarity angle-mode EPS (HondaFlags.MEPS_ANGLE_MODE): panda bounds the 0xE4 angle target (honda.h). Independent
   # of every other Nidec option, which panda and stock_aol compare with this bit masked out.
   MEPS_ANGLE = 4096
+  # 9G Accord on the 0xE4 EPS, angle mode (accord_e4.py, panda honda_e4.h): a Bosch-only bit (CLASSIC_LONG_AOL) reused on
+  # the Nidec word, outside the MEPS angle profile bits 15:13. Panda strips it before every other Nidec check.
+  ACCORD_E4 = 2048
+  # 9G Accord TI: dormant on this branch (no panda rule; bit 15 is inside the angle profile mask, which panda strips)
+  TORQUE_INTERCEPTOR = 32768
 
 
 class HondaFlags(IntFlag):
@@ -158,6 +176,15 @@ class HondaFlags(IntFlag):
   MEPS_ANGLE_MODE = 16777216
   # the Accord EPS reports the angle-loop firmware (is_accord_eps_angle_loop_fw); also selects its rack map (steer_ratio.py)
   EPS_ANGLE_LOOP_FW = 33554432  # 16777216 is MEPS_ANGLE_MODE
+  # 9G Accord (2016-17) on the modified EPS that takes STEERING_CONTROL 0xE4 over CAN (accord_e4.py). Set for
+  # every 9G while ACCORD_9G_E4_EPS is True; excludes the TI and SSV3 paths. (accord-e4 used 131072, taken here by a VGR flag.)
+  EPS_E4 = 67108864
+
+
+# accord-e4 branch: every HONDA_ACCORD_9G CarParams is the 0xE4 EPS car (interface._get_params). The accord-7.0
+# series' TI / SSV3 code stays in the tree but is unreachable for the 9G; only the base suites that test that dormant
+# code switch this off (repo-root conftest.py).
+ACCORD_9G_E4_EPS = True
 
 
 # Accord EPS angle-loop firmware families: 39990-TVA,A16 (the A160 compile: A16A, A16B, A16C ...) or 39990-TVA,A34
@@ -569,6 +596,8 @@ MODIFIED_EPS_FW = {
   CAR.HONDA_ODYSSEY: (b'39990+THR+A020\x00\x00',),
   CAR.HONDA_FIT: (b'39990+T5R+C030\x00\x00',),
 }
+# The 9G's 0xE4 EPS ids (39990-T2F-L310 / +T2F+L310) live in accord_e4.E4_EPS_FW: this table is the ','-style
+# torque-modified EPS list, whose entries set EPS_MODIFIED (Civic / CR-V torque tables).
 
 MANUAL_TRANS_CARS = frozenset((CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022))
 

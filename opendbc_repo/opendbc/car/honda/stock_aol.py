@@ -32,7 +32,9 @@ CANFD_STOCK = frozenset((CAR.HONDA_CRV_6G, CAR.HONDA_PILOT_4G,
 ALT_RADAR_STOCK = frozenset((CAR.ACURA_RDX_3G_MMR, CAR.HONDA_ODYSSEY_5G_MMR,
   CAR.ACURA_TLX_2G, CAR.ACURA_MDX_4G))
 BOSCH_WORDS = frozenset((0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1570, 1571, 2082, 2083, 2211))
-NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804))
+# accord-e4-angle: the 0xE4 EPS 9G carries ACCORD_E4 on its no-pedal (4) and pedal AOL (548) words (honda_e4.h)
+NIDEC_E4_WORDS = frozenset((4 | int(HondaSafetyFlags.ACCORD_E4), 548 | int(HondaSafetyFlags.ACCORD_E4)))
+NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804)) | NIDEC_E4_WORDS
 NIDEC_ANGLE_BIT = int(HondaSafetyFlags.MEPS_ANGLE)
 # Bosch angle mode is always a profile (angle_profiles.py): the angle bit plus the profile in bits 15:13. Panda (honda.h)
 # compares the Bosch word with them masked out, so AOL qualifies as it would in torque mode.
@@ -55,6 +57,8 @@ _DETECTED |= int(HondaFlags.VGR_CLARITY_TRW_A020 | HondaFlags.VGR_CIVIC_TBA_C020
 # (safety bit MEPS_ANGLE, which only tightens 0xE4) and keeps AOL like every other modified-EPS Clarity. The Nidec
 # word below is compared with that bit masked out, and the bit must be set exactly when the flag is.
 _DETECTED |= int(HondaFlags.MEPS_ANGLE_MODE)
+# EPS_E4 (9G angle mode on the 0xE4 EPS) adds panda's E4 angle rule (safety bit ACCORD_E4), like MEPS_ANGLE_MODE
+_DETECTED |= int(HondaFlags.EPS_E4)
 _ALLOWED_FLAGS = {str(car): int(car.config.flags) | _DETECTED
                   for car in CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_RADAR_STOCK | {CAR.HONDA_ACCORD_11G}}
 _BOSCH, _BOSCH_RADARLESS, _BOSCH_ALT_BRAKE = int(HondaFlags.BOSCH), int(HondaFlags.BOSCH_RADARLESS), int(HondaFlags.BOSCH_ALT_BRAKE)
@@ -134,6 +138,9 @@ def qualified(cp, *, marked_only=False):
       angle_bits = NIDEC_ANGLE_BIT | (safety_param_bits(profile) if profile is not None else 0)
     # angle mode + pedal: panda installs 7 RX checks + the AOL pair (honda_stock_aol.h, 9-entry workspace), so it
     # qualifies exactly as the pedal alone did (the owner's Clarity: 544 | 4096, alternativeExperience 32)
+    # accord-e4-angle: the 0xE4 EPS car carries ACCORD_E4; the panda strips it before the stock AOL word check
+    if fingerprint == CAR.HONDA_ACCORD_9G and flags & int(HondaFlags.EPS_E4):
+      expected |= int(HondaSafetyFlags.ACCORD_E4)
     return (bool(cp.pcmCruise) == (not pedal) and cp.openpilotLongitudinalControl and
             safety.safetyModel == _HONDA_NIDEC and (safety.safetyParam & ~BOSCH_ANGLE_MASK) == expected and
             (safety.safetyParam & BOSCH_ANGLE_MASK) == angle_bits)
@@ -155,15 +162,26 @@ def qualified(cp, *, marked_only=False):
 
 
 def temporary_restriction(cp, state):
+  return bool(state is not None and qualified(cp, marked_only=True) and _state_restricted(state))
+
+
+def qualified_temporary_restriction(_cp, state):
+  """temporary_restriction() for a CP the caller already proved qualified(cp, marked_only=True).
+  card resolves that once per drive; re-running qualified() here cost it every 100 Hz frame."""
+  return bool(state is not None and _state_restricted(state))
+
+
+_DRIVE_GEARS = (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.sport,
+                structs.CarState.GearShifter.low, structs.CarState.GearShifter.brake)
+
+
+def _state_restricted(state):
   # The driver steering counts too: a hard takeover raises the EPS's temporary fault (STEER_STATUS 2 at ~3000 torque),
   # which flickers clear while the driver still holds the wheel and openpilot is not yet re-requesting lateral. Without
   # this, native_observation read that gap as a lost grant and cleared the latch, so lateral waited for an LKAS press
   # after every hard takeover (Clarity 00000039--a3fe07ccbe 488.6 s, 0000003a--1bf485aec1 446.0 s); 6.x resumed alone.
-  gears = structs.CarState.GearShifter
-  return bool(state is not None and qualified(cp, marked_only=True) and state.canValid and not state.canTimeout
-              and not state.steerFaultPermanent and
-              (state.gearShifter not in (gears.drive, gears.sport, gears.low, gears.brake) or state.steerFaultTemporary or
-               state.steeringPressed))
+  return (state.canValid and not state.canTimeout and not state.steerFaultPermanent and
+          (state.gearShifter not in _DRIVE_GEARS or state.steerFaultTemporary or state.steeringPressed))
 
 
 def native_observation(native, *, latched, panda_ready, restricted, now_ns, pending_since_ns,

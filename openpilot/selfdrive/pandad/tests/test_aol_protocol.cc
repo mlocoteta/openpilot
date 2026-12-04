@@ -557,13 +557,15 @@ int main() {
   for (uint16_t word = 0U; word < 4096U; ++word) {
     auto stock_honda = status();
     stock_honda.safety_mode = 20U;
-    stock_honda.safety_param = word;
+    stock_honda.safety_param = static_cast<uint16_t>(word);
     const bool classic = word == 34U || word == 35U || word == 163U;
     const bool stock = word == 0U || word == 1U || word == 8U || word == 9U || word == 10U || word == 11U || word == 16U || word == 17U || word == 80U || word == 81U || word == 512U || word == 513U || word == 1058U || word == 1059U || word == 1570U || word == 1571U || word == 2082U || word == 2083U || word == 2211U;
     assert(aol_capable(stock_honda, 20U, VEHICLE_REGISTRY) == (classic || stock));
     assert(aol_runtime_enabled(false, stock_honda, VEHICLE_REGISTRY) == stock);
     stock_honda.safety_mode = 1U;
-    const bool nidec = word == 0U || word == 4U || word == 260U || word == 544U || word == 548U || word == 804U;
+    // the 9G E4 angle bit (2048) is masked out of the Nidec word like the angle bits (aol_policy.h)
+    const uint16_t nw = static_cast<uint16_t>(word & ~2048U);
+    const bool nidec = nw == 0U || nw == 4U || nw == 260U || nw == 544U || nw == 548U || nw == 804U;
     assert(aol_capable(stock_honda, 1U, VEHICLE_REGISTRY) == nidec);
     assert(aol_runtime_enabled(false, stock_honda, VEHICLE_REGISTRY) == nidec);
     stock_honda.capability_flags = 0U;
@@ -577,7 +579,9 @@ int main() {
     auto angle_honda = status();
     angle_honda.safety_mode = 1U;
     angle_honda.safety_param = static_cast<uint16_t>(word | 4096U);
-    const bool nidec = word == 0U || word == 4U || word == 260U || word == 544U || word == 548U || word == 804U;
+    // the 9G E4 angle bit (2048) is masked like the angle bits (aol_policy.h)
+    const uint16_t nw = static_cast<uint16_t>(word & ~2048U);
+    const bool nidec = nw == 0U || nw == 4U || nw == 260U || nw == 544U || nw == 548U || nw == 804U;
     assert(aol_capable(angle_honda, 1U, VEHICLE_REGISTRY) == nidec);
     assert(aol_runtime_enabled(false, angle_honda, VEHICLE_REGISTRY) == nidec);
     // a Nidec angle-profile car (the Fit, profile 7) adds its profile in bits 15:13; Nidec accepts it exactly as the word

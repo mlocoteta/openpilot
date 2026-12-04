@@ -1,3 +1,4 @@
+import json
 import os
 import operator
 import platform
@@ -120,6 +121,24 @@ def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("NavigationEnabled")
 
 
+def commalink_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # Accord head-unit link (COMMALINK.md); off unless /data/starpilot/commalink.json says {"enabled": true}
+  try:
+    with open("/data/starpilot/commalink.json") as f:
+      return json.load(f).get("enabled") is True
+  except (OSError, ValueError, AttributeError):
+    return False
+
+
+def usage_stats_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # Accord RAM: firestar usage reporting (~90 MB RSS) off unless /data/starpilot/usage_stats.json says {"enabled": true}
+  try:
+    with open("/data/starpilot/usage_stats.json") as f:
+      return json.load(f).get("enabled") is True
+  except (OSError, ValueError, AttributeError):
+    return False
+
+
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
@@ -176,7 +195,7 @@ procs = [
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_on_exit=True),
   PythonProcess("navigationd", "openpilot.starpilot.navigation.runtime", always_run),
   PythonProcess("navtilesd", "openpilot.starpilot.navigation.navtilesd", always_run, enabled=platform.system() == "Linux"),
-  PythonProcess("galaxy", "openpilot.starpilot.galaxy.managed", galaxy_local),
+  PythonProcess("galaxy", "openpilot.starpilot.galaxy.managed", galaxy_local, restart_on_exit=True),  # memory watchdog exits offroad
   PythonProcess(
     "galaxy_phone",
     "openpilot.starpilot.galaxy_bluetooth.bootstrap",
@@ -203,6 +222,7 @@ procs = [
   PythonProcess(
     "starportd", "openpilot.starpilot.system.starport.daemon", starport_enabled, enabled=COMMA_HARDWARE, restart_on_exit=True
   ),  # boot can race bluetoothd (NoSuchUnit)
+  PythonProcess("commalinkd", "openpilot.starpilot.commalink.daemon", commalink_enabled, enabled=COMMA_HARDWARE, restart_on_exit=True),
   PythonProcess("spotifyd", "openpilot.starpilot.soloist.supervisor", spotify_enabled, enabled=COMMA_HARDWARE, restart_on_exit=True),
   # Boot can race the audio device; selfdrived blocks engagement while soundd is down.
   PythonProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview, restart_on_exit=True),
@@ -231,7 +251,7 @@ procs = [
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
   PythonProcess("modem", "openpilot.common.hardware.comma.modem", always_run, enabled=COMMA_HARDWARE),
-  PythonProcess("usage_stats", "openpilot.starpilot.analytics.runtime", always_run, enabled=COMMA_HARDWARE),
+  PythonProcess("usage_stats", "openpilot.starpilot.analytics.runtime", usage_stats_enabled, enabled=COMMA_HARDWARE),
   PythonProcess("tombstoned", "openpilot.system.tombstoned", always_run, enabled=not PC),
   PythonProcess("updated", "openpilot.system.updated.updated", only_offroad, enabled=not PC),
   PythonProcess("uploader", "openpilot.system.loggerd.uploader", always_run),

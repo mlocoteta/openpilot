@@ -10,6 +10,7 @@ from opendbc.car.honda.values import CarControllerParams, HondaFlags, CAR, Honda
                                      is_accord_eps_angle_loop_fw
 from opendbc.car.honda.steer_ratio import get_honda_vgr_profile, HONDA_VGR_PROFILE_FLAGS, ACCORD_ANGLE_LOOP_STEER_RATIO
 from opendbc.car.honda.carcontroller import CarController
+from opendbc.car.honda.accord_e4 import is_e4_eps_fw
 from opendbc.car.honda.carstate import CarState
 from opendbc.car.honda.radar_interface import RadarInterface
 from opendbc.car.interfaces import CarInterfaceBase
@@ -17,6 +18,7 @@ from opendbc.car.lateral import MAX_LATERAL_ACCEL
 
 TransmissionType = structs.CarParams.TransmissionType
 RADARLESS_PORTS = frozenset((CAR.HONDA_FIT_4G, CAR.ACURA_INTEGRA, CAR.ACURA_ADX))
+ACCORD_9G_PEDAL_LONG_ACTUATOR_DELAY = 0.30  # s, 6.x LongitudinalActuatorDelay on the 9G pedal car
 
 
 class CarInterface(CarInterfaceBase):
@@ -85,6 +87,12 @@ class CarInterface(CarInterfaceBase):
     if (ret.flags & HondaFlags.NIDEC) and (ret.flags & HondaFlags.HYBRID) and 0x223 in fingerprint[CAN.pt]:
       ret.flags |= HondaFlags.HYBRID_ALT_BRAKEHOLD.value
 
+    # accord-e4 branch: the 9G here is the car on the 0xE4 EPS (accord_e4.py). Not fingerprinted (7.0 picks the 9G in
+    # the vehicle picker, and the EPS may not answer a version read); one constant controls it. Excludes TI and SSV3.
+    from opendbc.car.honda import values as honda_values
+    if candidate == CAR.HONDA_ACCORD_9G and honda_values.ACCORD_9G_E4_EPS:
+      ret.flags |= HondaFlags.EPS_E4.value
+
     if candidate in MANUAL_TRANS_CARS and all(msg not in fingerprint[CAN.pt] for msg in (0x191, 0x1A3)):
       ret.transmissionType = TransmissionType.manual
     elif 0x191 in fingerprint[CAN.pt] and "GEARBOX_CVT" in CANDBC(DBC[candidate][Bus.pt]).name_to_msg:
@@ -118,9 +126,11 @@ class CarInterface(CarInterfaceBase):
     # The Accord angle-loop firmware is a comma image too, but not a torque-mod one: it never takes EPS_MODIFIED.
     eps_angle_loop = candidate == CAR.HONDA_ACCORD and modified_eps and eps_addressed and all(
       is_accord_eps_angle_loop_fw(fw.fwVersion) for fw in eps_observations)
+    # the 9G's 0xE4 EPS may report "+T2F+L310": that is the E4 car (accord_e4.py), not an unknown modified image
+    eps_e4 = bool(ret.flags & HondaFlags.EPS_E4) and all(is_e4_eps_fw(fw.fwVersion) for fw in eps_observations)
     if eps_modified:
       ret.flags |= HondaFlags.EPS_MODIFIED.value
-    elif modified_eps and not eps_angle_loop:
+    elif modified_eps and not eps_angle_loop and not eps_e4:
       ret.dashcamOnly = True
     # No torque-PTM tune on this branch: an angle image runs the STOCK firmware in its torque mode, and with the angle setting
     # off the startup hook clears EPS_MODIFIED (honda_meps_angle_mode.apply_angle_mode), so torque mode is stock end to end
@@ -245,6 +255,16 @@ class CarInterface(CarInterfaceBase):
 
     from opendbc.car.honda.parameter_profiles import apply_factory_profile
     apply_factory_profile(ret, candidate)
+
+    if candidate == CAR.HONDA_ACCORD_9G and ret.flags & HondaFlags.EPS_E4:
+      from opendbc.car.honda.accord_e4 import apply_e4_car_params
+      apply_e4_car_params(ret)
+
+    if candidate == CAR.HONDA_ACCORD_9G and ret.flags & HondaFlags.GAS_INTERCEPTOR:
+      # 9G pedal long (6.x F12, c75153aab): the measured command -> accel lag is 0.40-0.50 s (2026-09-26..28 rlogs),
+      # so 6.x ran LongitudinalActuatorDelay 0.30 in the planner and modeld from 2026-09-28 to the 7.0 port. 7.0 has no
+      # such param and fell back to the 0.15 default; CarParams is the one place both read it from.
+      ret.longitudinalActuatorDelay = ACCORD_9G_PEDAL_LONG_ACTUATOR_DELAY
 
     if candidate == CAR.ACURA_RDX_3G_MMR:
       # TODO: release from dashcam when there's enough driving data for torqued/paramsd to converge
