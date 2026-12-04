@@ -4,7 +4,7 @@ import numpy as np
 
 from opendbc.car import structs
 from opendbc.car.can_definitions import CanData
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILE_SHIFT
+from opendbc.car.honda.angle_profiles import ANGLE_PROFILE_SHIFT, angle_profile, safety_param_bits
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
@@ -39,7 +39,12 @@ _ANGLE_MASK = _ANGLE_BIT | (7 << ANGLE_PROFILE_SHIFT)
 
 def qualified(cp):
   configs = [config for config in cp.safetyConfigs if config.safetyModel != structs.CarParams.SafetyModel.noOutput]
-  if len(configs) != 1 or bool(configs[0].safetyParam & _ANGLE_BIT) != bool(cp.flags & HondaFlags.MEPS_ANGLE_MODE):
+  # the angle bits must be exactly what angle mode sets: the angle bit and the car's own profile row, nothing else
+  angle_bits = 0
+  if cp.flags & HondaFlags.MEPS_ANGLE_MODE:
+    profile = angle_profile(cp)
+    angle_bits = _ANGLE_BIT | (safety_param_bits(profile) if profile is not None else 0)
+  if len(configs) != 1 or (configs[0].safetyParam & _ANGLE_MASK) != angle_bits:
     return False
   param = configs[0].safetyParam & ~_ANGLE_MASK
   return (cp.brand == "honda" and cp.carFingerprint in NIDEC_INTERCEPTOR_CARS and
