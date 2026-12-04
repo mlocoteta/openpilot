@@ -33,7 +33,9 @@ ALT_RADAR_STOCK = frozenset((CAR.ACURA_RDX_3G_MMR, CAR.HONDA_ODYSSEY_5G_MMR,
 BOSCH_WORDS = frozenset((0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1570, 1571, 2082, 2083, 2211))
 # 33316 = 548 | TORQUE_INTERCEPTOR: the 9G Torque Interceptor car on the pedal AOL word (F05, honda_ti.h)
 NIDEC_TI_AOL_WORD = 548 | int(HondaSafetyFlags.TORQUE_INTERCEPTOR)
-NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804, NIDEC_TI_AOL_WORD))
+# accord-e4: the 0xE4 EPS 9G carries ACCORD_E4 on its no-pedal (4) and pedal AOL (548) words (honda_e4.h)
+NIDEC_E4_WORDS = frozenset((4 | int(HondaSafetyFlags.ACCORD_E4), 548 | int(HondaSafetyFlags.ACCORD_E4)))
+NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804, NIDEC_TI_AOL_WORD)) | NIDEC_E4_WORDS
 MANUAL_SELECTION_PORTS = CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_RADAR_STOCK | {CAR.HONDA_ACCORD_11G}
 
 # qualified() runs several times per 100 Hz frame in card and selfdrived, so
@@ -43,7 +45,7 @@ MANUAL_SELECTION_PORTS = CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_R
 # an unread EPS is already a permanent steer fault in carstate, so neither may drop the car out of these owners.
 _DETECTED = int(HondaFlags.BOSCH_EXT_HUD | HondaFlags.BOSCH_ALT_BRAKE | HondaFlags.HAS_BSM |
                 HondaFlags.EPS_MODIFIED | HondaFlags.HYBRID | HondaFlags.GAS_INTERCEPTOR |
-                HondaFlags.EPS_ANGLE_LOOP_FW | HondaFlags.EPS_FW_UNREAD)
+                HondaFlags.EPS_ANGLE_LOOP_FW | HondaFlags.EPS_FW_UNREAD | HondaFlags.EPS_E4)
 _ALLOWED_FLAGS = {str(car): int(car.config.flags) | _DETECTED
                   for car in CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_RADAR_STOCK | {CAR.HONDA_ACCORD_11G}}
 _BOSCH, _BOSCH_RADARLESS, _BOSCH_ALT_BRAKE = int(HondaFlags.BOSCH), int(HondaFlags.BOSCH_RADARLESS), int(HondaFlags.BOSCH_ALT_BRAKE)
@@ -108,6 +110,9 @@ def qualified(cp, *, marked_only=False):
     if (fingerprint == CAR.HONDA_ACCORD_9G and pedal and flags & _NIDEC_ALT_SCM_MESSAGES and
         safety.safetyParam & int(HondaSafetyFlags.TORQUE_INTERCEPTOR)):
       expected |= int(HondaSafetyFlags.TORQUE_INTERCEPTOR)
+    # accord-e4: the 0xE4 EPS car carries ACCORD_E4; the panda strips it before the stock AOL word check
+    if fingerprint == CAR.HONDA_ACCORD_9G and flags & int(HondaFlags.EPS_E4):
+      expected |= int(HondaSafetyFlags.ACCORD_E4)
     return (bool(cp.pcmCruise) == (not pedal) and cp.openpilotLongitudinalControl and
             safety.safetyModel == _HONDA_NIDEC and safety.safetyParam == expected)
   if fingerprint in CLASSIC_BOSCH and flags & _BOSCH and not flags & _BOSCH_RADARLESS:

@@ -63,6 +63,9 @@ def running_board(CP):
   try:
     if str(CP.carFingerprint) != 'HONDA_ACCORD_9G' or CP.passive:
       return None
+    from opendbc.car.honda.values import HondaFlags
+    if int(CP.flags) & HondaFlags.EPS_E4:
+      return 'e4'
     from opendbc.car.honda.torque_interceptor import ti_qualified
     return 'ti' if ti_qualified(CP) else 'ssv3'
   except Exception:
@@ -278,4 +281,7 @@ def install(CP, params):
   import os
   if 'REPLAY' in os.environ or getattr(CP, 'carFingerprint', None) != 'HONDA_ACCORD_9G':
     return None
+  from opendbc.car.honda.values import HondaFlags
+  if int(getattr(CP, 'flags', 0)) & HondaFlags.EPS_E4:
+    return None  # accord-e4 branch: the EPS takes 0xE4 itself; there is no board to switch to
   return BoardSwitch(CP, params)

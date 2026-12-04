@@ -5,6 +5,7 @@
 #include "opendbc/safety/modes/honda_stock_aol.h"
 #include "opendbc/safety/modes/honda_ti.h"
 #include "opendbc/safety/modes/honda_ssv3.h"
+#include "opendbc/safety/modes/honda_e4.h"
 
 // All common address checks except SCM_BUTTONS which isn't on one Nidec safety configuration
 #define HONDA_COMMON_NO_SCM_FEEDBACK_RX_CHECKS(pt_bus)                                                                                      \
@@ -411,6 +412,9 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     tx = tx && honda_ti_tx(msg);
   }
 
+  // 9G 0xE4 EPS: STEER_TORQUE magnitude and rate (honda_e4.h)
+  tx = tx && honda_e4_tx(msg);
+
   if (tx && honda_mvl_stock && msg_matches(msg, 0x296U, 2U, 4U)) {
     honda_mvl_buttons_fresh = 10U;
   }
@@ -418,9 +422,12 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 }
 
 static safety_config honda_nidec_init(uint16_t raw_param) {
-  // the 9G Torque Interceptor bit is independent of every other Nidec profile word
-  const uint16_t param = honda_ti_reset(raw_param);
-  honda_ssv3_reset(param, honda_ti);
+  // the 9G Torque Interceptor and 0xE4 EPS bits are independent of every other Nidec profile word
+  const uint16_t raw_no_e4 = (uint16_t)(raw_param & (uint16_t)(~HONDA_PARAM_ACCORD_E4));
+  const uint16_t param = honda_ti_reset(raw_no_e4);
+  (void)honda_e4_reset(raw_param, honda_ti);
+  // no SSV3 option bits on the E4 car: byte 2 bits 0-3 of its 0xE4 stay 0
+  honda_ssv3_reset(param, honda_ti || honda_e4);
   honda_mvl_stock = false;
   honda_mvl_buttons_fresh = 0U;
   // 0x1FA is dynamically forwarded based on stock AEB
@@ -499,7 +506,7 @@ static safety_config honda_nidec_init(uint16_t raw_param) {
     SET_TX_MSGS(HONDA_N_TX_MSGS, ret);
   }
   // A TI word reaches stock AOL only as the exact 9G pedal AOL word (honda_ti_stock_aol_param)
-  ret = honda_stock_aol_configure(honda_ti_stock_aol_param(raw_param), true, enable_nidec_alt, 0U, ret);
+  ret = honda_stock_aol_configure(honda_ti_stock_aol_param(raw_no_e4), true, enable_nidec_alt, 0U, ret);
 
   return ret;
 }
@@ -516,6 +523,7 @@ static safety_config honda_bosch_init(uint16_t requested_param) {
   honda_mvl_buttons_fresh = 0U;
   honda_interceptor_reset(false);
   (void)honda_ti_reset(0U);
+  (void)honda_e4_reset(0U, false);
   honda_ssv3_reset(0U, false);
   // Bosch
   static const CanMsg HONDA_BOSCH_TX_MSGS[] = {

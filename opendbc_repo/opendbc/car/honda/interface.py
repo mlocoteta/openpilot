@@ -80,6 +80,12 @@ class CarInterface(CarInterfaceBase):
     if 0x184 in fingerprint[CAN.pt]:
       ret.flags |= HondaFlags.HYBRID.value
 
+    # accord-e4 branch: the 9G here is the car on the 0xE4 EPS (accord_e4.py). Not fingerprinted (7.0 picks the 9G in
+    # the vehicle picker, and the EPS may not answer a version read); one constant controls it. Excludes TI and SSV3.
+    from opendbc.car.honda import values as honda_values
+    if candidate == CAR.HONDA_ACCORD_9G and honda_values.ACCORD_9G_E4_EPS:
+      ret.flags |= HondaFlags.EPS_E4.value
+
     if candidate in MANUAL_TRANS_CARS and all(msg not in fingerprint[CAN.pt] for msg in (0x191, 0x1A3)):
       ret.transmissionType = TransmissionType.manual
     elif 0x191 in fingerprint[CAN.pt] and "GEARBOX_CVT" in CANDBC(DBC[candidate][Bus.pt]).name_to_msg:
@@ -240,6 +246,10 @@ class CarInterface(CarInterfaceBase):
 
     from opendbc.car.honda.parameter_profiles import apply_factory_profile
     apply_factory_profile(ret, candidate)
+
+    if candidate == CAR.HONDA_ACCORD_9G and ret.flags & HondaFlags.EPS_E4:
+      from opendbc.car.honda.accord_e4 import apply_e4_car_params
+      apply_e4_car_params(ret)
 
     if candidate == CAR.HONDA_ACCORD_9G and ret.flags & HondaFlags.GAS_INTERCEPTOR:
       # 9G pedal long (6.x F12, c75153aab): the measured command -> accel lag is 0.40-0.50 s (2026-09-26..28 rlogs),

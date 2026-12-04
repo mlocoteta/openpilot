@@ -34,6 +34,8 @@ NIDEC_INTERCEPTOR_CARS = frozenset((
 
 
 def qualified(cp):
+  # 9G steering-path bits (TI; ACCORD_E4 only on the 0xE4 EPS car) are independent of the pedal word
+  steer_bits = int(HondaSafetyFlags.TORQUE_INTERCEPTOR) | (int(HondaSafetyFlags.ACCORD_E4) if cp.flags & HondaFlags.EPS_E4 else 0)
   configs = [config for config in cp.safetyConfigs if config.safetyModel != structs.CarParams.SafetyModel.noOutput]
   return (cp.brand == "honda" and cp.carFingerprint in NIDEC_INTERCEPTOR_CARS and
           not cp.flags & HondaFlags.BOSCH and cp.flags & HondaFlags.GAS_INTERCEPTOR and
@@ -41,9 +43,9 @@ def qualified(cp):
           not cp.passive and not cp.dashcamOnly and not cp.notCar and len(configs) == 1 and
           configs[0].safetyModel == structs.CarParams.SafetyModel.hondaNidec and
           # the 9G Torque Interceptor bit is independent of the pedal (torque_interceptor.py)
-          ((configs[0].safetyParam & ~int(HondaSafetyFlags.TORQUE_INTERCEPTOR)) == (36 if cp.flags & HondaFlags.NIDEC_ALT_SCM_MESSAGES else 32) or
+          ((configs[0].safetyParam & ~steer_bits) == (36 if cp.flags & HondaFlags.NIDEC_ALT_SCM_MESSAGES else 32) or
            (len(cp.safetyConfigs) == 1 and cp.alternativeExperience == 32 and
-            (configs[0].safetyParam & ~int(HondaSafetyFlags.TORQUE_INTERCEPTOR)) ==
+            (configs[0].safetyParam & ~steer_bits) ==
             ((36 if cp.flags & HondaFlags.NIDEC_ALT_SCM_MESSAGES else 32) | 512 |
              (256 if cp.carFingerprint == CAR.HONDA_ODYSSEY_TWN else 0)))))
 

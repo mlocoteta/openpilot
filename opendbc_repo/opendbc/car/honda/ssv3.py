@@ -26,7 +26,7 @@ import math
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.honda.hondacan import CanBus, honda_checksum
-from opendbc.car.honda.values import CAR
+from opendbc.car.honda.values import CAR, HondaFlags
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
@@ -115,7 +115,8 @@ class Ssv3Option:
 def ssv3_qualified(CP) -> bool:
   """A controllable 9G Accord on the Nidec safety model, i.e. the upstream SSV3 steering path."""
   configs = list(CP.safetyConfigs)
-  return bool(CP.carFingerprint == CAR.HONDA_ACCORD_9G and not CP.passive and not CP.dashcamOnly and
+  # accord-e4 branch: never on the 0xE4 EPS car (no SSV3 path; 0xE4 goes to the EPS itself, option bits stay 0)
+  return bool(CP.carFingerprint == CAR.HONDA_ACCORD_9G and not (int(CP.flags) & HondaFlags.EPS_E4) and not CP.passive and not CP.dashcamOnly and
               not CP.notCar and len(configs) == 1 and
               configs[0].safetyModel == structs.CarParams.SafetyModel.hondaNidec)
 

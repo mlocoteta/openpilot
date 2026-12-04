@@ -123,6 +123,8 @@ class CarController(CarControllerBase):
     # Never on the TI path (0xE4 carries zero torque there).
     self.ssv3 = Ssv3Controller() if ssv3_qualified(CP) and self.ti is None else None
     self.ssv3_last_nonzero = 0
+    # 9G on the 0xE4 EPS (accord_e4.py): plain Honda 0xE4, native units, on CAN.lkas (bus 0)
+    self.e4 = bool(CP.carFingerprint == CAR.HONDA_ACCORD_9G and CP.flags & HondaFlags.EPS_E4)
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
     self.modified_civic_steering = (ModifiedCivicSteering() if CP.carFingerprint == CAR.HONDA_CIVIC_BOSCH and
                                     CP.flags & HondaFlags.EPS_MODIFIED and not CP.passive and not CP.dashcamOnly and not CP.notCar else None)
@@ -236,6 +238,10 @@ class CarController(CarControllerBase):
       ssv3_cut = self.ssv3.guard.update(getattr(CS, 'ssv3', None), bool(CC.latActive))
       if ssv3_cut:
         limited_torque = self.ssv3.guard.limit(limited_torque, self.last_torque)
+    if self.e4 and not CC.latActive:
+      # 0xE4 carries 0 while not steering (hondacan.create_steering_control): restart the rate limit from what was
+      # sent, so a quick re-engage ramps from 0 and stays inside the panda's 0xE4 rate rule (honda_e4.h)
+      limited_torque = 0.
     _projection_previous = self.last_torque if _projection is not None else 0.
     self.last_torque = limited_torque
 

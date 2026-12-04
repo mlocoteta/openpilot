@@ -98,7 +98,14 @@ class CarControllerParams:
     self.STEER_LOOKUP_V = list(self.STEER_LOOKUP)
     from opendbc.car.honda.parameter_profiles import apply_steering_profile
     apply_steering_profile(self, CP)
-    if CP.carFingerprint == CAR.HONDA_ACCORD_9G:
+    if CP.carFingerprint == CAR.HONDA_ACCORD_9G and CP.flags & HondaFlags.EPS_E4:
+      # 9G on the 0xE4 EPS (accord_e4.py): native STEER_TORQUE units, +-3840, no scaling (Build 1). The lookup's
+      # output sign carries E4_TORQUE_SIGN. Rate: the Honda STEER_DELTA_UP/DOWN (full scale in 0.33 s).
+      from opendbc.car.honda.accord_e4 import E4_STEER_MAX, E4_TORQUE_SIGN, E4_TORQUE_SCALE
+      self.STEER_MAX = E4_STEER_MAX
+      self.STEER_LOOKUP = [-E4_STEER_MAX, 0, E4_STEER_MAX]
+      self.STEER_LOOKUP_V = [-E4_STEER_MAX * E4_TORQUE_SIGN * E4_TORQUE_SCALE, 0, E4_STEER_MAX * E4_TORQUE_SIGN * E4_TORQUE_SCALE]
+    elif CP.carFingerprint == CAR.HONDA_ACCORD_9G:
       # 9G SSV3 path (every board firmware): the SSV3 takes STEER_TORQUE as raw wire counts and clamps at 240
       # (LKAS_EPS_V3 STEER_MAX), so full command = 240 instead of saturating at ~9% of 2560. Decided once from
       # CarParams at startup. The TI path keeps 2560 (0xE4 carries zero torque there; torque goes on 0x249).
@@ -133,6 +140,7 @@ class HondaSafetyFlags(IntFlag):
   ALT_RADAR_AOL = 1024  # Exact marked DEBUG alpha owner; physical EPS/gear token.
   NIDEC_PEDAL_AOL = 512  # Model1 only; distinct from model20 STOCK_TJA.
   STOCK_TJA = 512  # Marked MDX4G AOL; EPS status1 is healthy TJA lockout.
+  ACCORD_E4 = 16384  # 9G Accord on the 0xE4 EPS: panda 0xE4 torque/rate limits (honda_e4.h, accord_e4.py)
   TORQUE_INTERCEPTOR = 32768  # 9G Accord TI: allows 0x249 (honda_ti.h, torque_interceptor.py); no other flag may use this bit
 
 
@@ -161,6 +169,15 @@ class HondaFlags(IntFlag):
   GAS_INTERCEPTOR = 16384
   EPS_ANGLE_LOOP_FW = 32768  # the Accord EPS reports the angle-loop firmware (is_accord_eps_angle_loop_fw)
   EPS_FW_UNREAD = 65536  # Accord with no EPS fw response: the firmware family is unknown, so do not steer
+  # 9G Accord (2016-17) on the modified EPS that takes STEERING_CONTROL 0xE4 over CAN (accord_e4.py). Set for
+  # every 9G while ACCORD_9G_E4_EPS is True; excludes the TI and SSV3 paths.
+  EPS_E4 = 131072
+
+
+# accord-e4 branch: every HONDA_ACCORD_9G CarParams is the 0xE4 EPS car (interface._get_params). The accord-7.0
+# series' TI / SSV3 code stays in the tree but is unreachable for the 9G; only the base suites that test that dormant
+# code switch this off (repo-root conftest.py).
+ACCORD_9G_E4_EPS = True
 
 
 # Accord EPS angle-loop firmware family: 39990-TVA,A16 + exactly one capital letter (A16A, A16B, A16C ...).  Torque
@@ -590,6 +607,8 @@ MODIFIED_EPS_FW = {
   CAR.HONDA_CIVIC_BOSCH: (b'39990-TGG,A020\x00\x00', b'39990-TGG,A120\x00\x00'),
   CAR.HONDA_CRV_5G: (b'39990-TLA,A040\x00\x00',),
 }
+# The 9G's 0xE4 EPS ids (39990-T2F-L310 / +T2F+L310) live in accord_e4.E4_EPS_FW: this table is the ','-style
+# torque-modified EPS list, whose entries set EPS_MODIFIED (Civic / CR-V torque tables).
 
 MANUAL_TRANS_CARS = frozenset((CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022))
 
@@ -623,7 +642,7 @@ HONDA_ALT_VERSION_RESPONSE = bytes([uds.SERVICE_TYPE.READ_DATA_BY_IDENTIFIER + 0
 
 FW_QUERY_CONFIG = FwQueryConfig(
   validate_fw_match=validate_fw_match,
-  fw_version_regex=br"[A-Z0-9]{5}-[A-Z0-9]{3}(-|,)[A-Z0-9]{4}(\x00){2}$",
+  fw_version_regex=br"[A-Z0-9]{5}(-|\+)[A-Z0-9]{3}(-|,|\+)[A-Z0-9]{4}(\x00){2}$",  # '+': the 9G 0xE4 EPS
   requests=[
     # Currently used to fingerprint
     Request(
