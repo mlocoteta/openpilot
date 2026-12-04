@@ -12,13 +12,6 @@ MIN_STABLE_DELAY = 0.3
 # EU guidelines
 MAX_LATERAL_JERK = 5.0  # m/s^3
 MAX_LATERAL_ACCEL_NO_ROLL = 3.0  # m/s^2
-CRV_EPS_TRIAL_MAX_LATERAL_ACCEL = 4.25  # m/s^2
-
-
-def lateral_accel_limit(car_fingerprint: str, honda_eps: bool, crv_trial_enabled: bool) -> float:
-  if crv_trial_enabled and honda_eps and car_fingerprint == 'HONDA_CRV_5G':
-    return CRV_EPS_TRIAL_MAX_LATERAL_ACCEL
-  return MAX_LATERAL_ACCEL_NO_ROLL
 
 
 def should_stop(v_ego: float, a_target: float) -> bool:
@@ -32,7 +25,7 @@ def smooth_value(val, prev_val, tau, dt=DT_MDL):
   alpha = 1 - np.exp(-dt/tau) if tau > 0 else 1
   return alpha * val + (1 - alpha) * prev_val
 
-def clip_curvature(v_ego, prev_curvature, new_curvature, roll, *, max_lateral_accel=MAX_LATERAL_ACCEL_NO_ROLL) -> tuple[float, bool]:
+def clip_curvature(v_ego, prev_curvature, new_curvature, roll) -> tuple[float, bool]:
   # This function respects ISO lateral jerk and acceleration limits + a max curvature
   v_ego = max(v_ego, MIN_SPEED)
   max_curvature_rate = MAX_LATERAL_JERK / (v_ego ** 2)  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
@@ -41,8 +34,8 @@ def clip_curvature(v_ego, prev_curvature, new_curvature, roll, *, max_lateral_ac
                           prev_curvature + max_curvature_rate * DT_CTRL)
 
   roll_compensation = roll * ACCELERATION_DUE_TO_GRAVITY
-  max_lat_accel = max_lateral_accel + roll_compensation
-  min_lat_accel = -max_lateral_accel + roll_compensation
+  max_lat_accel = MAX_LATERAL_ACCEL_NO_ROLL + roll_compensation
+  min_lat_accel = -MAX_LATERAL_ACCEL_NO_ROLL + roll_compensation
   new_curvature, limited_accel = clamp(new_curvature, min_lat_accel / v_ego ** 2, max_lat_accel / v_ego ** 2)
 
   new_curvature, limited_max_curv = clamp(new_curvature, -MAX_CURVATURE, MAX_CURVATURE)

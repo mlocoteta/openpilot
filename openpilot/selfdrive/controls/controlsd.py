@@ -18,7 +18,7 @@ from openpilot.common.swaglog import cloudlog
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.honda.steer_ratio import vgr_physical_to_linear
 from opendbc.car.vehicle_model import VehicleModel
-from openpilot.selfdrive.controls.lib.drive_helpers import MAX_LATERAL_ACCEL_NO_ROLL, clip_curvature, lateral_accel_limit
+from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
@@ -66,7 +66,6 @@ ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
 class Controls:
   # defaults so a Controls built without __init__ (tests that set their own state) runs the stock path
   vgr_inverse = None
-  max_lateral_accel = MAX_LATERAL_ACCEL_NO_ROLL
 
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
     if type(predict_lane_clearance) is not bool:
@@ -191,8 +190,6 @@ class Controls:
       except Exception:
         self._discard_global_learning()
 
-    self.max_lateral_accel = lateral_accel_limit(self.CP.carFingerprint, False,
-                                                os.getenv("CRV_EPS_LATERAL_ACCEL_TRIAL") == "1")
     self.vgr_inverse = self.LaC.vgr_inverse if isinstance(self.LaC, LatControlAngle) else None
     # the Honda angle mode keeps vfn's 0.1 s model-curvature smoothing: its delay is added here
     self.lat_smooth_seconds = lateral_smooth_seconds(self.CP, LAT_SMOOTH_SECONDS)
@@ -576,11 +573,9 @@ class Controls:
       turn_assist=assist,
     )
     new_desired_curvature = limit_rate(CS.vEgo, previous_curvature, new_desired_curvature, factor)
-    self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, previous_curvature, new_desired_curvature, lp.roll,
-                                                              max_lateral_accel=self.max_lateral_accel)
+    self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, previous_curvature, new_desired_curvature, lp.roll)
     if self.last_lane_centering_result is not None and self.last_lane_centering_result.correction != 0.0:
-      baseline_curvature, _ = clip_curvature(CS.vEgo, previous_curvature, limit_rate(CS.vEgo, previous_curvature, lane_base_curvature, factor), lp.roll,
-                                             max_lateral_accel=self.max_lateral_accel)
+      baseline_curvature, _ = clip_curvature(CS.vEgo, previous_curvature, limit_rate(CS.vEgo, previous_curvature, lane_base_curvature, factor), lp.roll)
       guarded = self.lane_centering_controller.guard_applied(
         model_v2, baseline_curvature, self.desired_curvature, self.curvature, CS.vEgo,
         lane_delay)

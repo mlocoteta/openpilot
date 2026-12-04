@@ -82,12 +82,38 @@ class TestHondaEpsSettings(unittest.TestCase):
 
   def test_retired_settings_are_deleted(self):
     from openpilot.starpilot.honda_eps_settings import RETIRED_HONDA_EPS_KEYS
-    for key in ("HondaSteerDeltaLimiter", "LatPScaleHighway", "HondaTorqueOutputLowPassFilter", "HondaEpsFirmwareVgr"):
+    for key in ("HondaSteerDeltaLimiter", "LatPScaleHighway", "HondaTorqueOutputLowPassFilter", "HondaEpsFirmwareVgr",
+                "ModelLateralSource", "ReprojectRotation", "ReprojectSessionActive"):
       self.assertIn(key, RETIRED_HONDA_EPS_KEYS)
       self.write_raw(key, b"1")
     migrate_honda_eps_param_names(self.params)
     for key in RETIRED_HONDA_EPS_KEYS:
       self.assertFalse(Path(self.params.get_param_path(key)).exists(), key)
+
+  def test_retired_keys_are_not_registered(self):
+    # a retired name still in params_keys.h would have its saved value deleted at every start
+    from openpilot.starpilot.honda_eps_settings import RETIRED_HONDA_EPS_KEYS
+    known = {k.decode() for k in self.params.all_keys()}
+    self.assertFalse(set(RETIRED_HONDA_EPS_KEYS) & known)
+
+  def test_removed_key_with_an_outdated_car_cache_does_not_block_startup(self):
+    # 2026-12-03: the settings migration handles a leftover file of a removed key, and it handles an outdated car cache,
+    # but not both at once: it then refuses to start ("Settings require migration before startup"). An update that removes
+    # a key and changes CarParams leaves a device in exactly that state, so removed keys are deleted first, in the order
+    # manager_init runs these two steps.
+    prepare_manager_start(self.params, self.storage)   # an already-initialized device
+    self.params.put("HondaMinSteerSpeed", 4, block=True)
+    leftover = ("ModelLateralSource", "ReprojectRotation", "ReprojectSessionActive")
+    for key in leftover:
+      self.write_raw(key, b"1")
+    self.write_raw("CarParamsPersistent", b"historical incompatible")
+
+    migrate_honda_eps_param_names(self.params)
+    prepare_manager_start(self.params, self.storage, auto_migrate=True)
+
+    for key in (*leftover, "CarParamsPersistent"):
+      self.assertFalse(Path(self.params.get_param_path(key)).exists(), key)
+    self.assertEqual(self.params.get("HondaMinSteerSpeed"), 4)
 
   def test_honda_eps_tuning_survives_7_0s_first_start(self):
     self.write_raw("NrdrLatAngleRateLimit", b"219")
