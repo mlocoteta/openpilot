@@ -528,7 +528,7 @@ class Car:
     CS = self.CI.update(can_list)
     eps_fault_text = getattr(self, 'honda_eps_fault_text', None)
     if eps_fault_text is not None:
-      eps_fault_text.update(self.CI.CS.eps_cal_status)
+      eps_fault_text.update(self.CI.CS.eps_cal_status, getattr(self.CI.CS, 'linear_angle', None))
     self.RI.v_ego = CS.vEgo   # the Honda Bosch-A decoder bounds a reversing coast with it
     seatbelt_check = getattr(self, 'seatbelt_check', None)
     if seatbelt_check is not None:

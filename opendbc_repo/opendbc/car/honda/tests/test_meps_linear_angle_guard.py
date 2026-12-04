@@ -1,12 +1,13 @@
-"""openpilot's cross-check of the EPS linear angle (0x6A2 bytes 0-1) against the published angle of the same frame.
+"""openpilot's backstop cross-check of the EPS linear angle (0x6A2 bytes 0-1) against the published angle of the same frame.
 
-Biscuit-Labs#149: the Fit's 0x15 image published theta = -1.0 x 0x156. Its loop ran away until the firmware's own guard
-cut it; this check would have refused to steer from the driver's first turn, 18 s before the engagement.
+Biscuit-Labs#149: the Fit's 0x15 image published theta = -1.0 x 0x156; the gross check refuses to steer while the two
+disagree. Fit route 00000022 (12-04): the EPS latched its reference ~29 deg off at boot and re-aligned itself 22 s later; the
+check must follow that re-align, never outlast it (the removed mirror latch refused the rest of the drive).
 """
 import pytest
 
 from opendbc.car.honda import steer_ratio as sr
-from opendbc.car.honda.meps.linear_angle import (LinearAngle, MSG, MISMATCH_FRAMES, MIRROR_MIN_DEG, GROSS_DEG, GROSS_REL)
+from opendbc.car.honda.meps.linear_angle import LinearAngle, MSG, MISMATCH_FRAMES, GROSS_DEG, GROSS_REL
 
 
 class CP:
@@ -29,25 +30,37 @@ def feed(la, cp, frames):
   return reason
 
 
-def test_mirrored_linear_angle_never_steers_again():
+def test_sign_error_refuses_while_it_lasts():
   la, cp = LinearAngle(True, required=True), CP()
   assert feed(la, cp, [(1.0, 1.0)] * 5) == "" and la.steer_ok
   # the 12-01 Fit: published turns left while the EPS's linear angle turns right
-  assert feed(la, cp, [(-14.0, 16.7)] * MISMATCH_FRAMES) == "linear_angle_mirrored"
+  assert feed(la, cp, [(-14.0, 16.7)] * MISMATCH_FRAMES) == "linear_angle_mismatch"
   assert not la.steer_ok
-  # sticky: back at center with agreeing angles, still refused for the rest of the drive
-  assert feed(la, cp, [(0.5, 0.5)] * 200) == "linear_angle_mirrored" and not la.steer_ok
+  # a sign error keeps tripping across the range, both directions
+  for pub in (-200.0, -30.0, -8.0, 8.0, 30.0, 200.0):
+    assert feed(la, cp, [(-pub, pub)] * MISMATCH_FRAMES) == "linear_angle_mismatch" and not la.steer_ok, pub
 
 
-def test_short_mirror_blip_does_not_trip():
+def test_boot_offset_then_eps_realign_steers_again():
+  # Fit route 00000022: linear - published ~ +29 deg from boot, the wheel crosses center (opposite signs), then the EPS's
+  # own guard re-aligns its reference near center and the angles agree
   la, cp = LinearAngle(True, required=True), CP()
-  feed(la, cp, [(-8.0, 8.0)] * (MISMATCH_FRAMES - 1) + [(8.0, 8.0)])
-  assert not la.mirrored and la.steer_ok
+  drive = [(p + 29.0, p) for p in [x / 2 for x in range(-60, 61)]]     # -30 .. +30 deg published, through center
+  assert feed(la, cp, drive) == "linear_angle_mismatch" and not la.steer_ok
+  assert feed(la, cp, [(4.6, 4.3)]) == "" and la.steer_ok              # 22.31 s: the EPS re-aligned
+  assert feed(la, cp, [(p * 0.98, p) for p in range(-90, 91)]) == "" and la.steer_ok
 
 
-def test_small_angles_of_opposite_sign_are_not_a_mirror():
+def test_short_mismatch_blip_does_not_trip():
   la, cp = LinearAngle(True, required=True), CP()
-  assert feed(la, cp, [(-0.9 * MIRROR_MIN_DEG, 0.9 * MIRROR_MIN_DEG)] * 300) == "" and la.steer_ok
+  pub = 20.0
+  bad = pub + GROSS_DEG + pub * GROSS_REL + 1.0
+  assert feed(la, cp, [(bad, pub)] * (MISMATCH_FRAMES - 1) + [(pub, pub)]) == "" and la.steer_ok
+
+
+def test_small_angles_of_opposite_sign_are_not_a_fault():
+  la, cp = LinearAngle(True, required=True), CP()
+  assert feed(la, cp, [(-4.5, 4.5)] * 300) == "" and la.steer_ok
 
 
 def test_gross_mismatch_is_temporary():
@@ -62,7 +75,7 @@ def test_pre_latch_frames_are_not_checked():
   la, cp = LinearAngle(True, required=True), CP()
   for _ in range(50):
     la.update(cp.frame(-20.0, 20.0, ref_latched=0), 0x15)
-  assert not la.mirrored and la.gross_frames == 0
+  assert la.gross_frames == 0 and la.fault_reason == "linear_angle_not_aligned"
 
 
 @pytest.mark.parametrize("profile", [p for p in sr.HONDA_VGR_INVERSE_BY_PROFILE if p != sr.HONDA_VGR_ACCORD_ANGLE_LOOP])

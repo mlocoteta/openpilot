@@ -1,4 +1,5 @@
-"""Driver-facing text for a modified-EPS interlock fault (eps_cal_status.EpsCalStatus.fault).
+"""Driver-facing text for a modified-EPS interlock fault (eps_cal_status.EpsCalStatus.fault), or, when the interlock is
+clean, a linear-angle fault (meps/linear_angle.LinearAngle.fault_reason).
 
 Every interlock fault sets carState.steerFaultTemporary, which selfdrived shows as the generic "Steering Assist Temporarily
 Unavailable". That says nothing about a firmware the openpilot build does not support. card publishes the specific text here
@@ -6,7 +7,7 @@ and selfdrived's steerTempUnavailable alert reads it, so the screen names the fa
 small file in /dev/shm shared by the two processes on the device. A missing, empty or stale (> MAX_AGE_S) file means the
 generic text stays.
 
-  card:       FaultTextPublisher.update(eps_cal_status)   every card cycle
+  card:       FaultTextPublisher.update(eps_cal_status, linear_angle)   every card cycle
   selfdrived: read_fault_text()                           when it builds the alert
 """
 import os
@@ -42,6 +43,14 @@ def describe(fault: str, build_id: int) -> str:
     return f"EPS angle fault: {why.lower() or 'unknown'}"
   if name == "loop_not_running":
     return f"EPS angle loop did not start: {why.lower() or 'unknown'}"
+  if name == "linear_angle_mismatch":
+    return "EPS angle disagrees with the steering angle sensor: waiting for the EPS to re-align"
+  if name == "linear_angle_not_aligned":
+    return "EPS angle reference not set yet: center the wheel, hands off"
+  if name == "linear_angle_lost":
+    return "EPS linear angle lost (no 0x6A2)"
+  if name == "no_linear_angle":
+    return "EPS is not sending its linear angle (no 0x6A2)"
   return f"EPS interlock: {fault}"
 
 
@@ -64,9 +73,11 @@ class FaultTextPublisher:
     self.path, self.clock = path, clock
     self.text, self.written = "", None
 
-  def update(self, eps_cal_status) -> None:
-    text = describe(getattr(eps_cal_status, "fault", "") if getattr(eps_cal_status, "enabled", False) else "",
-                    int(getattr(eps_cal_status, "build_id", 0)))
+  def update(self, eps_cal_status, linear_angle=None) -> None:
+    fault = getattr(eps_cal_status, "fault", "") if getattr(eps_cal_status, "enabled", False) else ""
+    if not fault and linear_angle is not None and getattr(linear_angle, "enabled", False):
+      fault = getattr(linear_angle, "fault_reason", "")   # the interlock's fault names the root cause first
+    text = describe(fault, int(getattr(eps_cal_status, "build_id", 0)))
     now = self.clock()
     if text == self.text and (not text or (self.written is not None and now - self.written < REFRESH_S)):
       return
