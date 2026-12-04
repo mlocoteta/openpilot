@@ -161,7 +161,7 @@ def test_upstream_planner_applies_confirmed_slc_with_op_long(tmp_path, monkeypat
   else:
     assert state.hasCeiling and state.actionStatus == 'accept'
     assert cruise.call_args.args[1] == 15.
-    assert params.get('SLCQualifiedHistory')['speed_mps'] == 15.
+    assert params.get('SLCQualifiedHistory', block=True)['speed_mps'] == 15.
 
 
 if __name__ == '__main__':

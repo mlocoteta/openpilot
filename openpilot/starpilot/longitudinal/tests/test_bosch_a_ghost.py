@@ -122,3 +122,22 @@ def test_ghost_expires():
   for _ in range(int(G.GHOST_MAX_S / DT) + 2):
     out = gl.update(GONE, -1.0, 13.0, {}, CAM_SEES)
   assert out == (None, None) and not gl.no_gas
+
+
+def rising_lead_gl(v0=8.0, step=0.15, n=10, a_lead=-2.5, prev_target=-2.5):
+  gl = G.GhostLetoff(DT)
+  out = (None, None)
+  for i in range(n):  # lead still present, accel reads hard braking, speed rising (a lead cannot brake hard and speed up)
+    out = gl.update(lead(v_lead=v0 + step * i, a_lead=a_lead), prev_target, 13.0, {22: -0.8}, CAM_SEES)
+  return gl, out
+
+
+def test_cause_gone_fires_on_rising_speed_with_braking_accel():
+  gl, out = rising_lead_gl()
+  assert out == (G.FAST_JERK, 0.0) and gl.ghost is not None and gl.lift is not None
+
+
+def test_cause_gone_not_without_speed_rise_or_braking_target():
+  assert rising_lead_gl(step=0.0)[1] == (None, None)             # speed flat
+  assert rising_lead_gl(a_lead=-1.0)[1] == (None, None)           # accel not hard enough
+  assert rising_lead_gl(prev_target=0.2)[1] == (None, None)       # planner not braking
