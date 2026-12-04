@@ -21,7 +21,6 @@ from openpilot.common.realtime import config_realtime_process
 from openpilot.common.transformations.orientation import rot_from_euler, euler_from_rot
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.schema_cache import get_cache, prewarm_cache_contracts, put_cache
-from openpilot.selfdrive.modeld.reproject_config import reproject_expected
 
 MIN_SPEED_FILTER = 15 * CV.MPH_TO_MS
 MAX_VEL_ANGLE_STD = np.radians(0.25)
@@ -72,14 +71,7 @@ class Calibrator:
 
     # Read saved calibration
     self.params = Params()
-    self._reproject_session_observed = reproject_expected(self.params)
     calibration_params = get_cache(self.params, "CalibrationParams")
-    if self._reproject_session_observed:
-      # On the virtual comma 4 pair a saved calibration means something only after a completed camera-pair fit;
-      # a fresh fit removes the old value before it publishes.
-      from openpilot.selfdrive.modeld.reproject_c4.rotation import read_rotation
-      if not read_rotation():
-        calibration_params = None
     rpy_init = RPY_INIT
     wide_from_device_euler = WIDE_FROM_DEVICE_EULER_INIT
     height = HEIGHT_INIT
@@ -183,26 +175,6 @@ class Calibrator:
 
   def handle_v_ego(self, v_ego: float) -> None:
     self.v_ego = v_ego
-
-  def reproject_ready(self) -> bool:
-    """Hold road calibration until reprojectd is serving the fitted camera-pair geometry (from vfn).
-
-    reprojectd is parked (reproject_config.REPROJECT_ENABLED) and its fitted state left the schema with it, so a
-    reproject session holds calibration until that state is re-homed (on params) with reprojectd."""
-    required = reproject_expected(self.params)
-    if required and not self._reproject_session_observed:
-      # The virtual comma 4 path can be selected after calibrationd started. Samples gathered against the native
-      # 3X geometry are wrong for it, so discard them before waiting for the fitted state.
-      from openpilot.selfdrive.modeld.reproject_c4.rotation import read_rotation
-      samples_accumulated = self.idx > 0 or self.block_idx > 0
-      if samples_accumulated or not read_rotation():
-        self.reset()
-        self.cal_status = log.ExtrinsicsCalibration.Status.uncalibrated
-        self.update_status()
-    self._reproject_session_observed = required
-    if not required:
-      return True
-    return False
 
   def get_smooth_rpy(self) -> np.ndarray:
     if self.old_rpy_weight > 0:
@@ -317,7 +289,7 @@ def main() -> NoReturn:
     timeout = 0 if sm.frame == -1 else 100
     sm.update(timeout)
 
-    if sm.updated['cameraOdometry'] and calibrator.reproject_ready():
+    if sm.updated['cameraOdometry']:
       calibrator.handle_v_ego(sm['carState'].vEgo)
       new_rpy = calibrator.handle_cam_odom(sm['cameraOdometry'].trans,
                                            sm['cameraOdometry'].rot,

@@ -126,44 +126,6 @@ class TestCalibrationd(OpenpilotTestCase):
     np.testing.assert_allclose(c.rpy, [0.0, 0.0, MAX_ALLOWED_YAW_SPREAD*1.1], atol=1e-2)
 
 
-def test_late_reproject_session_discards_native_camera_samples_until_fit(monkeypatch):
-  # From vfn: a 3X that switches to the virtual comma 4 pair mid-session drops samples taken on the native 3X geometry
-  # and holds calibration until reprojectd serves the fitted camera pair.
-  from openpilot.selfdrive.locationd import calibrationd
-
-  class MemoryParams:
-    def __init__(self):
-      self.values = {"ReprojectSessionActive": False}
-
-    def get_bool(self, key):
-      return bool(self.values.get(key, False))
-
-    def get(self, _key):
-      return None
-
-  params = MemoryParams()
-  monkeypatch.setattr(calibrationd, "Params", lambda: params)
-  monkeypatch.setattr(calibrationd, "get_cache", lambda _params, _key: None)
-  monkeypatch.setattr(calibrationd, "reproject_expected", lambda p: p.get_bool("ReprojectSessionActive"))
-  monkeypatch.setattr("openpilot.selfdrive.modeld.reproject_c4.rotation.read_rotation", dict)
-
-  calibrator = Calibrator(param_put=False)
-  assert calibrator.reproject_ready()
-
-  process_messages(calibrator, [0.0, 0.0, 0.0], BLOCK_SIZE + 1)
-  assert calibrator.block_idx > 0 or calibrator.idx > 0
-
-  params.values["ReprojectSessionActive"] = True
-  assert not calibrator.reproject_ready()
-  assert calibrator.valid_blocks == 0
-  assert calibrator.block_idx == 0
-  assert calibrator.idx == 0
-  assert calibrator.cal_status == log.ExtrinsicsCalibration.Status.uncalibrated
-
-  # reprojectd is parked and its fitted state left the schema: a reproject session holds calibration
-  assert not calibrator.reproject_ready()
-
-
 class TestCalibrationIdentity(OpenpilotTestCase):
   def test_only_a_different_verified_real_car_resets_calibration(self):
     from unittest.mock import patch

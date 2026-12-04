@@ -31,6 +31,9 @@ RETIRED_HONDA_EPS_KEYS = (
   # override / fade / torque-scale / assist settings and the PID trims' one-time reset flag
   "HondaOverrideStartTorque", "HondaOverrideEndTorque", "HondaOverrideFadeDownSecs", "HondaOverrideFadeUpSecs",
   "HondaOverrideTorqueScale", "HondaDriverAssistDuringOverride", "HondaAngleDefaultsReset",
+  # 2026-12-03: reprojectd (the 3X -> virtual comma 4 camera path) and modeld's lateral-source param are gone. modeld wrote
+  # ModelLateralSource on every drive, so an updated device still has its file; without this it is an unknown saved key
+  "ReprojectRotation", "ReprojectSessionActive", "ModelLateralSource",
 )
 
 HONDA_EPS_PRESERVED_KEYS = frozenset({

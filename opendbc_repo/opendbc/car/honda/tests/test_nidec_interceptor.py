@@ -220,3 +220,15 @@ def test_interceptor_actual_card_params_ipc_controls_startup(identity, monkeypat
     return fp
   monkeypatch.setattr(startup, "gen_empty_fingerprint", observed_fingerprint)
   exercise_final_cp_publication_and_disabled_startup(identity, monkeypatch)
+
+
+def test_fit_angle_profile_bits_do_not_disqualify_the_pedal():
+  # route 84c44795c61c60a3/00000015: Fit angle mode on a pedal, safetyParam 61988 = profile 7 | angle | 512 | pedal | alt SCM.
+  # panda masks the angle bit and the profile bits 15:13; qualified() masked only the angle bit, so the pedal got no commands.
+  cp = factory(CAR.HONDA_FIT)
+  cp.flags |= HondaFlags.MEPS_ANGLE_MODE.value
+  cp.alternativeExperience = 32
+  cp.safetyConfigs[-1].safetyParam = 61988
+  assert qualified(cp)
+  cp.safetyConfigs[-1].safetyParam = 61988 | 1  # any other stray bit still fails
+  assert not qualified(cp)

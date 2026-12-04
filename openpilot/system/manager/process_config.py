@@ -76,14 +76,6 @@ def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
 def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started
 
-def reproject(started: bool, params: Params, CP: car.CarParams) -> bool:
-  # The session is chosen as soon as the onroad process graph is evaluated, then latched for the drive, so a
-  # Chestnut that drops for a moment does not flip modeld's camera source underneath it.
-  if not started:
-    return False
-  from openpilot.selfdrive.modeld.reproject_config import select_reproject_session
-  return select_reproject_session(params)
-
 
 def steering_learning(started: bool, params: Params, CP: car.CarParams) -> bool:
   if not started:
@@ -174,8 +166,6 @@ procs = [
   PythonProcess("micd", "openpilot.system.micd", iscar),
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
   ModeldProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
-  PythonProcess("reprojectd", "openpilot.selfdrive.modeld.reprojectd", reproject, enabled=COMMA_HARDWARE),
-  PythonProcess("reprojectcalibd", "openpilot.selfdrive.modeld.reprojectcalibd", reproject, enabled=COMMA_HARDWARE),
   PythonProcess("navd", "openpilot.selfdrive.navigation.navd", navigation),
   PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", navigation),
   PythonProcess("vision_slc", "openpilot.starpilot.speed_limits.vision.producer", vision_slc_development),
