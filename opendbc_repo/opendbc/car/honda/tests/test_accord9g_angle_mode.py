@@ -1,13 +1,13 @@
-"""9th-gen Accord (T2F-L310) angle mode on the linear-angle EPS build: panda row 8 = the Accord's own model (15.435 / 2.78 /
+"""9th-gen Accord (T2F-L310) angle mode on the linear-angle EPS build: panda row 9 = the Accord's own model (15.435 / 2.78 /
 -0.0006125, the same numbers as the image's own clamp), Nidec with alt SCM messages, and the angle image 39990+T2F+L310.
 
 The T2F EPS has no CAN diagnostics, so there is no firmware version to read: the owner declares the angle image
-(honda_meps_angle_mode.DECLARED_EPS_PARAM, default off) and the 0x6A4 build interlock decides whether anything steers. Row 8
-is the first row past the old 3-bit field: profile bit 3 travels in safety param bit 8 (256), an angle bit only with the
-angle bit set.
+(honda_meps_angle_mode.DECLARED_EPS_PARAM, default off) and the 0x6A4 build interlock decides whether anything steers. Row 9
+(row 8 is the 10th-gen Accord's) is past the old 3-bit field: profile bit 3 travels in safety param bit 8 (256), an angle bit
+only with the angle bit set, so row 9 = bit 8 + 1 << 13.
 
 Same harness as the RDX (test_rdx_angle_mode.Car): the real Accord CarInterface / CarController / packer on the Accord 2017
-DBC, and every 0xE4 through panda's own safety code (libsafety, hondaNidec, the angle bit and profile 8)."""
+DBC, and every 0xE4 through panda's own safety code (libsafety, hondaNidec, the angle bit and profile 9)."""
 import pytest
 
 from opendbc.car import structs
@@ -37,8 +37,8 @@ def test_declared_image_selects_angle_mode_with_profile_8():
   assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
   assert ci.CP.flags & HondaFlags.EPS_DECLARED
   param = ci.CP.safetyConfigs[-1].safetyParam
-  assert PROFILE.index == 8 and safety_param_bits(PROFILE) == ANGLE_PROFILE_HI_BIT == 256
-  assert param & HondaSafetyFlags.MEPS_ANGLE and param & ANGLE_PROFILE_HI_BIT and not param & 0xE000
+  assert PROFILE.index == 9 and safety_param_bits(PROFILE) == ANGLE_PROFILE_HI_BIT | (1 << 13) == 8448
+  assert param & HondaSafetyFlags.MEPS_ANGLE and param & ANGLE_PROFILE_HI_BIT and param & 0xE000 == 1 << 13
   assert param & HondaSafetyFlags.NIDEC_ALT                                                 # Nidec, alt SCM messages
   assert ci.CP.steerRatio == pytest.approx(OWN_GEOMETRY[CAR.HONDA_ACCORD_9G].steer_ratio)
   assert ci.CP.minSteerSpeed == -1.0 and ci.CP.steerAtStandstill
@@ -77,9 +77,9 @@ def test_nidec_stock_aol_sees_the_angle_bits_masked():
   assert not stock_aol.qualified(cp_on)
 
 
-# --- row 8 ---
+# --- row 9 ---
 
-def test_row_8_is_the_accords_own_model_and_the_eps_clamp_is_looser():
+def test_row_9_is_the_accords_own_model_and_the_eps_clamp_is_looser():
   g = OWN_GEOMETRY[CAR.HONDA_ACCORD_9G]
   assert (PROFILE.steer_ratio, PROFILE.wheelbase, PROFILE.slip_factor) == (g.steer_ratio, g.wheelbase, g.slip_factor)
   for v in (5., 10., 20., 30., 40.):
@@ -111,7 +111,7 @@ def test_declared_on_a_stock_eps_never_steers():
   assert cs.steerFaultTemporary
 
 
-# --- the sender on row 8, every frame through panda (hondaNidec, profile 8 via bit 8) ---
+# --- the sender on row 9, every frame through panda (hondaNidec, profile 9 via bit 8 + bits 15:13) ---
 
 @pytest.mark.parametrize("v", [3., 10., 20., 30., 40.])
 @pytest.mark.parametrize("sign", [1., -1.])
@@ -128,9 +128,9 @@ def test_sender_at_its_clamp_passes_panda(v, sign):
 
 
 @pytest.mark.parametrize("v", [5., 20., 35.])
-def test_panda_refuses_a_target_past_row_8(v):
-  # panda itself (profile 8 decoded from bit 8, not the sender) stops a target walked past row 8 in steps within the jerk
-  # limit: the first refused target sits at row 8's angle at v - 1 m/s, the speed panda evaluates it at
+def test_panda_refuses_a_target_past_row_9(v):
+  # panda itself (profile 9 decoded from bit 8 + bits 15:13, not the sender) stops a target walked past row 9 in steps within
+  # the jerk limit: the first refused target sits at row 9's angle at v - 1 m/s, the speed panda evaluates it at
   car = Car(accord(), v=v)
   for _ in range(30):
     _, dat, ok, target = car.step(True, 0.)

@@ -44,3 +44,10 @@ def test_nidec_angle_profile_words_are_native_profiles():
       assert native_profile_supported(NIDEC, base | 0x1000 | (profile << 13))
   for base in (2, 3, 0x40):
     assert not native_profile_supported(NIDEC, base | 0x1000 | (7 << 13))
+
+
+def test_accord_row_8_word_is_native_profile():
+  # 12-05: the 10th-gen Accord's panda row 8 = bit 8 alone (4353 = stock ACC 1 | angle | row 8); the 9th-gen Accord's
+  # row 9 = bit 8 + 1 << 13 on its Nidec word
+  assert native_profile_supported(BOSCH, 4353)
+  assert native_profile_supported(NIDEC, 0x1000 | 0x100 | (1 << 13))

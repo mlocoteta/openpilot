@@ -151,17 +151,22 @@ def test_honda_brake_cannot_borrow_or_renew_authority(mutation, cancel):
   assert (feedback.honda_cancel_ns if cancel else feedback.honda_brake_ns) == 0
 
 
-@pytest.mark.parametrize('case', ['held', 'expired', 'controls_allowed', 'long_allowed', 'later_read'])
+@pytest.mark.parametrize('case', ['held', 'health_first', 'expired', 'unrequested', 'long_allowed', 'later_read'])
 def test_native_first_brake_waits_only_for_the_parsed_edge(case):
-  """00000098 seg29 1742.8 s: the panda's brake reached pandad's native read before Card's CAN batch."""
+  """00000098 seg29 1742.8 s: the panda's brake reached pandad's native read before Card's CAN batch.
+
+  health_first, 0000007e--68d5940c55 seg1 67.88 s: the brake landed between pandad's health read and its
+  permission read, so health still says controls allowed. With openpilot longitudinal the requested LONG
+  denied beside a granted LAT is the proof; without a LONG request (unrequested) health must still agree."""
   cp, cs, sm, native, feedback = fixture(coherent=True, long_allowed=False, brake=False)
   now = native.observedMonoTime + 20_000_000
   if case == 'expired':
     now = native.observedMonoTime + 30_000_001
     feedback.healthy_feedback_ns = now - 10_000_000
-  if case in ('controls_allowed', 'long_allowed'):
+  if case in ('health_first', 'unrequested', 'long_allowed'):
     slot = replace(native.pandaInventory[0], controlsAllowed=True)
-    native = replace(native, pandaInventory=(slot,), longitudinalAllowed=case == 'long_allowed')
+    native = replace(native, pandaInventory=(slot,), longitudinalAllowed=case == 'long_allowed',
+                     requestedLongitudinal=case != 'unrequested')
     safety = messaging.new_message('aolSafetyWire', 0, valid=True, logMonoTime=native.observedMonoTime)
     safety.aolSafetyWire = encode_safety(native)
     sm = Peers([safety.as_reader(), *(sm.messages[n] for n in ('pandaStates', 'aolAxisState', 'onroadEvents'))])
@@ -169,7 +174,8 @@ def test_native_first_brake_waits_only_for_the_parsed_edge(case):
     feedback.honda_native_first_ns = native.observedMonoTime - 30_000_001
   held = feedback._honda_brake_lateral_current(sm, cp, cs, sm['aolAxisState'], now, latched=True, brake_source_ns=0)
   assert feedback.honda_brake_ns == 0
-  if case == 'held':
+  if case in ('held', 'health_first'):
+    assert cp.openpilotLongitudinalControl
     assert held == native
     assert feedback.honda_native_first_ns == native.observedMonoTime
     # The parsed brake edge then anchors the ordinary Honda brake retention.
@@ -181,7 +187,7 @@ def test_native_first_brake_waits_only_for_the_parsed_edge(case):
     assert held is None
   else:
     assert held is None
-    if case != 'long_allowed':
+    if case == 'expired':   # the other two are consistent native states: nothing to wait for, nothing failed
       assert feedback.observe(sm, cp, cs, now, latched=True)
 
 

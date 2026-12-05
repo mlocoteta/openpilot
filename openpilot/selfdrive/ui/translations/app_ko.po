@@ -585,6 +585,10 @@ msgstr "소프트웨어"
 msgid "Standard"
 msgstr "표준"
 
+#: openpilot/starpilot/ui/feature_settings_owner.py
+msgid "Steering arms each time openpilot engages and stays on after the brake"
+msgstr "openpilot이 작동할 때마다 조향 보조가 준비되며 브레이크 후에도 유지됩니다"
+
 #: openpilot/selfdrive/ui/onroad/alert_renderer.py
 msgid "System Unresponsive"
 msgstr "시스템 응답 없음"
@@ -604,6 +608,10 @@ msgstr "대상 브랜치"
 #: openpilot/system/ui/widgets/network.py
 msgid "Tethering Password"
 msgstr "테더링 비밀번호"
+
+#: openpilot/starpilot/ui/feature_settings_owner.py
+msgid "The brake ends steering unless you arm it with a mapped LKAS button"
+msgstr "지정한 LKAS 버튼으로 준비하지 않으면 브레이크를 밟을 때 조향 보조가 종료됩니다"
 
 #: openpilot/selfdrive/ui/layouts/settings/settings.py
 msgid "Toggles"

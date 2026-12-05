@@ -5,7 +5,8 @@ from openpilot.cereal import messaging
 
 
 def selfdrive_step(sd, published, native, previous_controls, cp, safety, now, *, calibration, driver_lockout=False,
-                   driver_monitoring_valid=True, queued=(), panda_health=None):
+                   driver_monitoring_valid=True, queued=(), panda_health=None,
+                   health_controls_allowed=None):
   samples = (*queued, published)
   cars = iter(sample['carState'] for sample in samples[1:])
   intents = iter(sample['aolIntentWire'] for sample in samples)
@@ -41,7 +42,8 @@ def selfdrive_step(sd, published, native, previous_controls, cp, safety, now, *,
       value[0].safetyModel = cp.safetyConfigs[0].safetyModel
       value[0].safetyParam = cp.safetyConfigs[0].safetyParam
       value[0].alternativeExperience = cp.alternativeExperience
-      value[0].controlsAllowed = bool(safety.get_controls_allowed())
+      value[0].controlsAllowed = (bool(safety.get_controls_allowed()) if health_controls_allowed is None else
+                                  health_controls_allowed)
       value[0].safetyRxChecksInvalid = not bool(safety.safety_config_valid())
     elif service == 'driverMonitoringState':
       value.lockout = driver_lockout

@@ -35,9 +35,10 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.can_callbacks import can_comm_callbacks, obd_callback
 from openpilot.selfdrive.car.cruise import (LOW_SPEED_CRUISE_ON_SET, SlcWheelContext, VCruiseHelper, engage_initial_speed,
                                             engage_keeps_speed, read_engage_66, slc_target_kph)
+from openpilot.selfdrive.car.cruise import read_set_speed_assist
 from openpilot.starpilot.longitudinal.planner_selection import read_selection as read_planner_selection
 from openpilot.starpilot.speed_limits import physical_actions as slc_physical, tesla_set_speed_card
-from openpilot.starpilot.aol.intent import AolProcessFaultContext, independent_axis_requested, read_settings
+from openpilot.starpilot.aol.intent import AolProcessFaultContext, independent_axis_requested, read_settings, vehicle_settings
 from openpilot.starpilot.aol.transport_pause import TransportPauseFeedback, cp_identity
 from opendbc.car.honda.stock_aol import qualified as qualified_honda_stock_aol, native_observation as honda_native_observation
 from opendbc.car.volkswagen.stock_aol import safety_config as volkswagen_aol_safety_config
@@ -199,7 +200,9 @@ class Car:
     def initialize_aol_preference(cp):
       from openpilot.starpilot.aol.defaults import enroll_missing_preference
       enroll_missing_preference(self.params, cp)
-      if not self.aol_replay and feature_requested(self.params, 'aol'):
+      # A vehicle that arms from LKAS with the master setting off needs the same runtime.
+      if not self.aol_replay and (feature_requested(self.params, 'aol') or
+                                  vehicle_settings(read_settings(self.params), aol_policy_for(cp)).lkas_arm_only):
         self.aol_replay = True
         subscribed_services.extend(('aolSafetyWire', 'managerState', 'aolAxisState', 'selfdriveState'))
         self.sm = messaging.SubMaster(subscribed_services)
@@ -361,7 +364,8 @@ class Car:
       self.sm = messaging.SubMaster(subscribed_services)
       self.pm.sock['aolIntentWire'] = messaging.pub_sock('aolIntentWire')
     initialize_aol_preference(self.CP)
-    self.aol_settings = read_settings(self.params) if self.aol_replay else None
+    self.aol_vehicle_policy = aol_policy
+    self.aol_settings = vehicle_settings(read_settings(self.params), aol_policy) if self.aol_replay else None
     self.aol_qualified = bool(self.aol_settings is not None and
                               (aol_policy.full_axis_runtime_required or aol_policy.physical_stalk_owner or independent_axis_requested(self.aol_settings,
                                 include_auxiliary=aol_policy.intent_supported and not aol_policy.explicit_latch)) and
@@ -465,6 +469,7 @@ class Car:
     self.experimental_mode = self.params.get_bool("ExperimentalMode")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
     self.engage_66 = read_engage_66(self.params)
+    self.set_speed_assist = read_set_speed_assist(self.params)
     # Latched for the drive, the same way plannerd reads it.
     self.stock_planner = not read_planner_selection(self.params).starpilot
     self.v_cruise_helper.low_speed_on_set = self.params.get_bool(LOW_SPEED_CRUISE_ON_SET)
@@ -905,8 +910,9 @@ class Car:
       adopted = self.v_cruise_helper.initialize_v_cruise(
         self.CS_prev, self.experimental_mode, resume=self.vehicle_startup.consume_cruise_resume(),
         initial_speed=engage_initial_speed(self.initial_cruise_speed, self.experimental_mode, getattr(self, 'stock_planner', False),
-                                           getattr(self, 'engage_66', True)),
-        keep_speed=engage_keeps_speed(self.experimental_mode, getattr(self, 'stock_planner', False)),
+                                           getattr(self, 'engage_66', True), getattr(self, 'set_speed_assist', False)),
+        keep_speed=engage_keeps_speed(self.experimental_mode, getattr(self, 'stock_planner', False),
+                                      getattr(self, 'set_speed_assist', False)),
         slc_target_mps=target, is_metric=self.is_metric)
       if adopted and initial is not None:
         self.slc_receipts.append(('engagementAdopt', initial, 0.0, float(self.v_cruise_helper.v_cruise_kph / 3.6), now_ns))
@@ -2071,8 +2077,9 @@ class Car:
       self.experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl
       self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
       self.engage_66 = read_engage_66(self.params)
+      self.set_speed_assist = read_set_speed_assist(self.params)
       if self.aol_card_intent is not None:
-        self.aol_card_intent.settings = read_settings(self.params)
+        self.aol_card_intent.settings = vehicle_settings(read_settings(self.params), getattr(self, 'aol_vehicle_policy', None))
       subaru_aol.sync_legacy_card_aol(self)
       now = time.monotonic()
       if now >= next_cruise_read:

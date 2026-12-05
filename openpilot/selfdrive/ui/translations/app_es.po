@@ -585,6 +585,10 @@ msgstr "Sistema"
 msgid "Standard"
 msgstr "Estándar"
 
+#: openpilot/starpilot/ui/feature_settings_owner.py
+msgid "Steering arms each time openpilot engages and stays on after the brake"
+msgstr "La dirección se arma cada vez que openpilot se activa y sigue activa tras frenar"
+
 #: openpilot/selfdrive/ui/onroad/alert_renderer.py
 msgid "System Unresponsive"
 msgstr "Sistema sin respuesta"
@@ -604,6 +608,10 @@ msgstr "Rama objetivo"
 #: openpilot/system/ui/widgets/network.py
 msgid "Tethering Password"
 msgstr "Contraseña de anclaje"
+
+#: openpilot/starpilot/ui/feature_settings_owner.py
+msgid "The brake ends steering unless you arm it with a mapped LKAS button"
+msgstr "El freno termina la dirección salvo que la armes con un botón LKAS asignado"
 
 #: openpilot/selfdrive/ui/layouts/settings/settings.py
 msgid "Toggles"

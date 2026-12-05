@@ -585,6 +585,10 @@ msgstr "Softwarebereich"
 msgid "Standard"
 msgstr "Standardmodus"
 
+#: openpilot/starpilot/ui/feature_settings_owner.py
+msgid "Steering arms each time openpilot engages and stays on after the brake"
+msgstr "Die Lenkung wird bei jeder openpilot-Aktivierung scharf geschaltet und bleibt nach dem Bremsen aktiv"
+
 #: openpilot/selfdrive/ui/onroad/alert_renderer.py
 msgid "System Unresponsive"
 msgstr "System reagiert nicht"
@@ -604,6 +608,10 @@ msgstr "Zielzweig"
 #: openpilot/system/ui/widgets/network.py
 msgid "Tethering Password"
 msgstr "Tethering‑Passwort"
+
+#: openpilot/starpilot/ui/feature_settings_owner.py
+msgid "The brake ends steering unless you arm it with a mapped LKAS button"
+msgstr "Bremsen beendet die Lenkung, außer Sie schalten sie mit einer zugewiesenen LKAS-Taste scharf"
 
 #: openpilot/selfdrive/ui/layouts/settings/settings.py
 msgid "Toggles"

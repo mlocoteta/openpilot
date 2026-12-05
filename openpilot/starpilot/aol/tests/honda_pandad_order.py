@@ -31,10 +31,14 @@ class PandadOrder:
     assert result, self.process.poll()
     return result
 
-  def step(self, driven, published, now, *, after_health_read=None):
+  def step(self, driven, published, now, *, after_health_read=None, health_controls_allowed=None):
     health_controls = bool(self.safety.get_controls_allowed()) if after_health_read is not None else None
     if after_health_read is not None:
       after_health_read()
+    # health_controls_allowed: pandad reads health before the native permission; a stand-in for a health read
+    # taken before a pedal frame that the permission read then already reflects.
+    if health_controls_allowed is not None:
+      health_controls = health_controls_allowed
     before = self.status()
     axis_event = driven['aolAxisState']
     axis = axis_event.aolAxisState

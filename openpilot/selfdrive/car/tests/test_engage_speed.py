@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 from openpilot.common.constants import CV
 from openpilot.common.params import Params, UnknownKeyName
-from openpilot.selfdrive.car.cruise import (E2E_ENGAGE_SPEED_KPH, ENGAGE_66_KEY, VCruiseHelper, engage_initial_speed,
-                                            engage_keeps_speed, read_engage_66)
+from openpilot.selfdrive.car.cruise import (E2E_ENGAGE_SPEED_KPH, ENGAGE_66_KEY, SET_SPEED_ASSIST_KEY, VCruiseHelper,
+                                            engage_initial_speed, engage_keeps_speed, read_engage_66, read_set_speed_assist)
 from opendbc.car.structs import car
 
 
@@ -61,3 +61,42 @@ def test_read_engage_66_stays_on_with_a_params_library_that_lacks_the_key():
     def get(self, key, return_default=False):
       raise UnknownKeyName(key)
   assert read_engage_66(OldParams())
+
+
+def test_set_speed_assist_replaces_the_66_mph_rule_with_set_and_resume():
+  # Experimental on the stock planner: no 66 mph jump, the current speed is kept, even below the saved 25 mph.
+  assert engage_initial_speed(40, True, True, engage_66=True, set_speed_assist=True) == 40
+  assert engage_keeps_speed(True, True, set_speed_assist=True)
+  for speed in (13, 30, 75):
+    assert round(_engage(speed, engage_initial_speed(40, True, True, True, True),
+                         keep_speed=engage_keeps_speed(True, True, True))) == speed
+  # Chill and the StarPilot planner do not change with the setting.
+  assert engage_keeps_speed(False, True, set_speed_assist=True)
+  assert not engage_keeps_speed(True, False, set_speed_assist=True)
+  assert not engage_keeps_speed(False, False, set_speed_assist=True)
+  assert engage_initial_speed(40, True, False, True, True) == 40
+
+
+def test_set_speed_assist_resume_returns_to_the_last_set_speed():
+  helper = VCruiseHelper(car.CarParams(pcmCruise=False, openpilotLongitudinalControl=True))
+  cs = SimpleNamespace(vEgo=45 * CV.MPH_TO_MS, buttonEvents=[])
+  helper.initialize_v_cruise(cs, True, resume=False, initial_speed=40, keep_speed=True)
+  assert round(helper.v_cruise_kph * CV.KPH_TO_MPH) == 45
+  helper.v_cruise_kph_last = helper.v_cruise_kph
+  cs.vEgo = 20 * CV.MPH_TO_MS
+  helper.initialize_v_cruise(cs, True, resume=True, initial_speed=40, keep_speed=True)
+  assert round(helper.v_cruise_kph * CV.KPH_TO_MPH) == 45
+
+
+def test_read_set_speed_assist_default_off_and_saved_on(tmp_path):
+  from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM
+  assert SET_SPEED_ASSIST_KEY == PARAM
+  params = Params(str(tmp_path))
+  assert not read_set_speed_assist(params)
+  params.put_bool(SET_SPEED_ASSIST_KEY, True, block=True)
+  assert read_set_speed_assist(params)
+
+  class OldParams:
+    def get(self, key, return_default=False):
+      raise UnknownKeyName(key)
+  assert not read_set_speed_assist(OldParams())
