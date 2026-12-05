@@ -606,12 +606,12 @@ class LongitudinalMpc:
     lead_xv_1 = self.process_lead(radarstate.leadTwo, model_leads[1] if len(model_leads) > 1 else None, model_v_ego=model_v_ego)
 
     a_prev0 = self.a_prev.copy()
-    self._solve(lead_xv_0, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m)
+    self._solve(lead_xv_0, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m, faster_takeoffs)
     if floored and self._crash_hit(lead_xv_crash, radarstate):
       # the floored plan sits closer to the lead, so this trip may be the floor's doing: ask the unfloored plan (solved, checked, then dropped)
       keep = (self.params.copy(), self.x_sol.copy(), self.u_sol.copy(), self.a_prev.copy(), self.solution_status, self.solve_time, self.source)
       self.a_prev = a_prev0
-      self._solve(lead_xv_crash, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m)
+      self._solve(lead_xv_crash, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m, faster_takeoffs)
       hit = self._crash_hit(lead_xv_crash, radarstate)
       self.params, self.x_sol, self.u_sol, self.a_prev, self.solution_status, self.solve_time, self.source = keep
       self.v_solution, self.a_solution, self.j_solution = self.x_sol[:,1], self.x_sol[:,2], self.u_sol[:,0]
@@ -626,7 +626,7 @@ class LongitudinalMpc:
   def _crash_hit(self, lead_xv, radarstate):
     return bool(np.any(lead_xv[FCW_IDXS,0] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and radarstate.leadOne.modelProb > 0.9)
 
-  def _solve(self, lead_xv_0, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m):
+  def _solve(self, lead_xv_0, lead_xv_1, radarstate, t_follow, acceleration_max, stop_line_m, extra_stopped_gap_m, faster_takeoffs=False):
     # To estimate a safe distance from a moving lead, we calculate how much stopping
     # distance that lead needs as a minimum. We can add that to the current distance
     # and then treat that as a stopped car/obstacle at this new distance.
