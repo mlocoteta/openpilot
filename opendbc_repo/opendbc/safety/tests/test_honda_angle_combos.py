@@ -209,10 +209,8 @@ class TestEveryProfileCarDecodes(unittest.TestCase):
       with self.subTest(car=car):
           _, model, base = base_config(car)
           self.assertEqual(base & 0xE000, 0)   # bits 15:13 are free in every base word
-          if model == int(SafetyModel.hondaBosch):
-            self.assertEqual(base & 256, 0)   # and bit 8 in every Bosch word (profile bit 3)
-          else:
-            self.assertLessEqual(CAR_ROWS[car], 7)   # rows 8..15 are Bosch-only
+          if CAR_ROWS[car] >= 8:
+            self.assertEqual(base & 256, 0)   # bit 8 is profile bit 3 with the angle bit: a row 8..15 car's word leaves it free
           word = base | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
           self.assertEqual(libsafety_py.libsafety.set_safety_hooks(model, word), 0)
           self.assertEqual(((word >> 13) & 7) | (8 if word & 256 else 0), CAR_ROWS[car])   # bits 15:13 + bit 8

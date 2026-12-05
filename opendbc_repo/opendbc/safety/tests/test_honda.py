@@ -1190,8 +1190,8 @@ class TestHondaBoschRdxLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEnabl
       self.assertFalse(self._tx(self._angle_msg(0)))
 
   def test_profile_without_a_row_never_steers(self):
-    # Bosch angle mode is always a profile: profile 0 has no row there, nor do the unallocated 9..15 (rows 1..8 exist)
-    for profile in (0, 9, 15):
+    # Bosch angle mode is always a profile: profile 0 has no row there, nor do the unallocated 10..15 (rows 1..9 exist)
+    for profile in (0, 10, 15):
       param = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | ((profile & 7) << ANGLE_PROFILE_SHIFT) | (256 if profile & 8 else 0)
       self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
       self._start(0, 10.)
@@ -1275,8 +1275,8 @@ class _HondaBoschSh2aLinearAngleBase(_HondaAngleStandardTests, HondaPcmEnableBas
     self.assertEqual(self._lim(2.), 5785)
 
   def test_profile_without_a_row_never_steers(self):
-    # Bosch angle mode is always a profile: profile 0 has no row there, nor do the unallocated 9..15 (rows 1..8 exist)
-    for profile in (0, 9, 15):
+    # Bosch angle mode is always a profile: profile 0 has no row there, nor do the unallocated 10..15 (rows 1..9 exist)
+    for profile in (0, 10, 15):
       self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.MEPS_ANGLE | ((profile & 7) << ANGLE_PROFILE_SHIFT) | (256 if profile & 8 else 0))
       self._start(0, 10.)
       self.assertFalse(self._tx(self._angle_msg(0)), profile)
