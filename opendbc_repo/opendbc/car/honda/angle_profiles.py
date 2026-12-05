@@ -3,7 +3,8 @@
 Panda (safety/modes/honda.h HONDA_ANGLE_VM_PARAMS) selects one with a 4-bit index next to the angle bit
 (HondaSafetyFlags.MEPS_ANGLE, 4096): bits 2:0 in safety param bits 15:13, bit 3 in param bit 8 (256), which is a profile
 bit only with the angle bit set (otherwise it is the Nidec Odyssey TWN word; Bosch never uses it). Profile 0 is the
-Clarity rule (its own EPS clamp table, honda_meps_angle_mode.py). Profile 1..15 is one platform: the EPS takes and publishes (0x6A2) the rack-linear angle in steering-wheel degrees at the
+Clarity rule (its own EPS clamp table, honda_meps_angle_mode.py). Profile 1..15 is one platform: the EPS takes and
+publishes (0x6A2) the rack-linear angle in steering-wheel degrees at the
 on-center ratio, so the 3.6 m/s^2 angle is the standard vehicle model at that ratio. These rows and the panda rows must
 match: test_honda.py checks both against this file.
 
