@@ -210,7 +210,7 @@ class TestEveryProfileCarDecodes(unittest.TestCase):
           _, model, base = base_config(car)
           word = base | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
           self.assertEqual(libsafety_py.libsafety.set_safety_hooks(model, word), 0)
-          self.assertEqual((word >> 13) & 7, CAR_ROWS[car])
+          self.assertEqual(((word >> 13) & 7) | (8 if word & 256 else 0), CAR_ROWS[car])   # bits 15:13 + bit 8
   
 
 

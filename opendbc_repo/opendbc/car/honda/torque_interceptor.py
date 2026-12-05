@@ -122,7 +122,7 @@ def ti_supported(cp) -> bool:
   configs = list(cp.safetyConfigs)
   # accord-e4 branch: the 0xE4 EPS car has no TI; the TI bit is never set and TorqueInterceptorEnabled is ignored
   return bool(cp.brand == "honda" and cp.carFingerprint == CAR.HONDA_ACCORD_9G and
-              not (int(cp.flags) & HondaFlags.EPS_E4) and not cp.passive and not cp.dashcamOnly and not cp.notCar and len(configs) == 1 and
+              not (int(cp.flags) & HondaFlags.MEPS_ANGLE_MODE) and not cp.passive and not cp.dashcamOnly and not cp.notCar and len(configs) == 1 and
               configs[0].safetyModel == structs.CarParams.SafetyModel.hondaNidec and
               (int(configs[0].safetyParam) & ~TI_SAFETY_PARAM) in TI_BASE_SAFETY_PARAMS)
 

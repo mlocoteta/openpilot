@@ -18,7 +18,6 @@ from opendbc.car.honda.cruise_brake_deadband import CruiseBrakeDeadband
 from opendbc.car.honda.nidec_brake_scale import NIDEC_ACCEL_PER_UNIT, nidec_brake_accel_per_unit
 from opendbc.car.honda.torque_interceptor import TI_LIMITS, TorqueInterceptor, create_ti_steering_control, ti_qualified
 from opendbc.car.honda.ssv3 import Ssv3Controller, ssv3_qualified, ssv3_steer_command
-from opendbc.car.honda.accord_e4 import E4_RELEASE_ON_DRIVER_PRESS, E4AngleSender, e4_car
 from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, CarControllerParams
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.lateral import apply_steer_angle_limits_vm
@@ -154,8 +153,6 @@ class CarController(CarControllerBase):
     # Never on the TI path (0xE4 carries zero torque there).
     self.ssv3 = Ssv3Controller() if ssv3_qualified(CP) and self.ti is None else None
     self.ssv3_last_nonzero = 0
-    # 9G on the 0xE4 EPS (accord_e4.py): ANGLE mode, a protocol-v3 angle frame on CAN.lkas (bus 0), request bit 0
-    self.e4_angle = E4AngleSender(CP) if e4_car(CP) else None
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
     # angle mode (protocol v3, build 0x15, meps/protocol.py): a profile car (angle_profiles.py) is linear from the
     # start, with the sender's limits from panda's row for it
@@ -266,10 +263,6 @@ class CarController(CarControllerBase):
       mset = current_settings(self.modified_eps_settings)
       self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
       lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
-    elif self.e4_angle is not None:
-      # 9G E4 angle mode: the angle target is built at send time below (accord_e4.E4AngleSender); no torque
-      limited_torque = 0.0
-      lkas_active = bool(CC.latActive and not (E4_RELEASE_ON_DRIVER_PRESS and CS.out.steeringPressed))
     else:
       limited_torque = rate_limit(torque_cmd, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
                                   self.params.STEER_DELTA_UP * DT_CTRL)
@@ -338,16 +331,8 @@ class CarController(CarControllerBase):
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent
       CS.eps_cal_status.note_angle_request(sent)
-    elif self.e4_angle is not None:
-      # 9G E4 angle mode (accord_e4.py): DRIVE (0x4C) with the target while steering, STANDBY (0x0D, target 0) otherwise.
-      # Request bit 0 on every frame, so the SSV3 still in the serial link (it forwards only request && torque) and a
-      # torque-map EPS firmware both ignore it. No 0x6A4 handshake: nothing reports that the EPS runs an angle loop.
-      apply_angle, apply_torque, sent = self.e4_angle.update(lkas_active, actuators.steeringAngleDeg,
-                                                             CS.out.steeringAngleDeg, CS.out.vEgoRaw)
-      v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
-      lkas_active = sent
     if self.ti is not None:
-      # dormant TI path (never on the E4 car): 0xE4 carries zero torque and the torque goes to the TI board on 0x249
+      # dormant TI path (never in angle mode): 0xE4 carries zero torque and the torque goes to the TI board on 0x249
       ti_apply_steer, ti_option = self.ti.update(CC, CS, torque_cmd)
       can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, 0, CC.latActive, self.tja_control))
       can_sends.append(create_ti_steering_control(self.packer, ti_apply_steer, ti_option))
@@ -508,10 +493,6 @@ class CarController(CarControllerBase):
       new_actuators.torqueOutputCan = 0.
       new_actuators.steeringAngleDeg = self.angle_sender.out_angle
     elif self.angle_mode:
-      new_actuators.steeringAngleDeg = apply_angle
-    elif self.e4_angle is not None:
-      new_actuators.torque = 0.
-      new_actuators.torqueOutputCan = apply_torque  # the 0xE4 bytes 0-1 as sent (-10 x deg; 0 in STANDBY)
       new_actuators.steeringAngleDeg = apply_angle
     elif self.ti is not None:
       # Report the real limited TI command so steer_limited_by_safety sees what the car got.

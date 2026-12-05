@@ -112,5 +112,5 @@ CM_ SG_ 526 EPS_GAP_ACTIVE "1 = riding through an EPS serial gap now";
 CM_ SG_ 526 EPS_GAP_FAULTS "EPS gaps over 100 ms (serial fault, LKAS-off), saturating at 15";
 VAL_ 400 STEER_STATUS 7 "permanent_fault" 6 "tmp_fault" 5 "fault_1" 4 "no_torque_alert_2" 3 "low_speed_lockout" 2 "no_torque_alert_1" 1 "driver_steering" 0 "normal" ;
 VAL_ 524 MODE 0 "PASSTHROUGH" 1 "IDLE" 2 "STEER" ;
-CM_ SG_ 228 SET_ME_X00 "accord-e4-angle: the 9G E4 angle car sends 0x4C DRIVE / 0x0D STANDBY here (modified-EPS protocol v3, opendbc car/honda/meps/protocol.py), request bit 7 = 0";
+CM_ SG_ 228 SET_ME_X00 "9G angle mode (T2F angle EPS, build 0x15): 0x4C DRIVE / 0x0D STANDBY here (modified-EPS protocol v3, opendbc car/honda/meps/protocol.py), request bit 7 = 0; the SSV3 path (torque mode) puts its option bits 3:0 here instead";
 VAL_ 228 SET_ME_X00 76 "v3_drive" 13 "v3_standby" 12 "v3_yield_unused_on_0x15";

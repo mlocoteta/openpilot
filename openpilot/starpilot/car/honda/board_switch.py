@@ -64,8 +64,8 @@ def running_board(CP):
     if str(CP.carFingerprint) != 'HONDA_ACCORD_9G' or CP.passive:
       return None
     from opendbc.car.honda.values import HondaFlags
-    if int(CP.flags) & HondaFlags.EPS_E4:
-      return 'e4'
+    if int(CP.flags) & HondaFlags.MEPS_ANGLE_MODE:
+      return 'angle'
     from opendbc.car.honda.torque_interceptor import ti_qualified
     return 'ti' if ti_qualified(CP) else 'ssv3'
   except Exception:
@@ -282,6 +282,6 @@ def install(CP, params):
   if 'REPLAY' in os.environ or getattr(CP, 'carFingerprint', None) != 'HONDA_ACCORD_9G':
     return None
   from opendbc.car.honda.values import HondaFlags
-  if int(getattr(CP, 'flags', 0)) & HondaFlags.EPS_E4:
-    return None  # accord-e4 branch: the EPS takes 0xE4 itself; there is no board to switch to
+  if int(getattr(CP, 'flags', 0)) & HondaFlags.MEPS_ANGLE_MODE:
+    return None  # angle mode: the T2F angle EPS takes 0xE4 itself; no board to switch to this drive
   return BoardSwitch(CP, params)

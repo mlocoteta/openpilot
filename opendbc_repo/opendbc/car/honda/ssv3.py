@@ -115,8 +115,8 @@ class Ssv3Option:
 def ssv3_qualified(CP) -> bool:
   """A controllable 9G Accord on the Nidec safety model, i.e. the upstream SSV3 steering path."""
   configs = list(CP.safetyConfigs)
-  # accord-e4 branch: never on the 0xE4 EPS car (no SSV3 path; 0xE4 goes to the EPS itself, option bits stay 0)
-  return bool(CP.carFingerprint == CAR.HONDA_ACCORD_9G and not (int(CP.flags) & HondaFlags.EPS_E4) and not CP.passive and not CP.dashcamOnly and
+  # never in angle mode (T2F angle EPS, HondaFlags.MEPS_ANGLE_MODE): the 0xE4 angle frames go to the EPS itself, no option bits
+  return bool(CP.carFingerprint == CAR.HONDA_ACCORD_9G and not (int(CP.flags) & HondaFlags.MEPS_ANGLE_MODE) and not CP.passive and not CP.dashcamOnly and
               not CP.notCar and len(configs) == 1 and
               configs[0].safetyModel == structs.CarParams.SafetyModel.hondaNidec)
 

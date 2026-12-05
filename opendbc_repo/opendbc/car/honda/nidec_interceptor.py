@@ -4,7 +4,7 @@ import numpy as np
 
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, DT_CTRL, structs
 from opendbc.car.can_definitions import CanData
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILE_SHIFT, angle_profile, safety_param_bits
+from opendbc.car.honda.angle_profiles import angle_param_mask, angle_profile, safety_param_bits
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.pedal_learner import WIND_FACTOR_HOLD, PedalGasFactorGuard, applied_gas_factor
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
@@ -37,22 +37,20 @@ NIDEC_INTERCEPTOR_CARS = frozenset((
 # Clarity angle mode's panda bit (honda.h HONDA_PARAM_ANGLE) only tightens 0xE4; it is masked out of the exact param
 # match and must be set exactly when angle mode is (without this the pedal got no commands on the 11-21 parity build)
 _ANGLE_BIT = int(HondaSafetyFlags.MEPS_ANGLE)
-# an angle-profile car (the Fit's profile 7) also carries its panda vehicle-model row in bits 15:13; panda masks them too
-_ANGLE_MASK = _ANGLE_BIT | (7 << ANGLE_PROFILE_SHIFT)
+# an angle-profile car (the Fit's profile 7) also carries its panda vehicle-model row (bits 15:13 + bit 8 with the angle
+# bit, angle_profiles.angle_param_mask); panda masks them too
 
 
 def qualified(cp):
-  steer_bits = int(HondaSafetyFlags.ACCORD_E4) if cp.flags & HondaFlags.EPS_E4 else 0
   configs = [config for config in cp.safetyConfigs if config.safetyModel != structs.CarParams.SafetyModel.noOutput]
   # the angle bits must be exactly what angle mode sets: the angle bit and the car's own profile row, nothing else
   angle_bits = 0
   if cp.flags & HondaFlags.MEPS_ANGLE_MODE:
     profile = angle_profile(cp)
     angle_bits = _ANGLE_BIT | (safety_param_bits(profile) if profile is not None else 0)
-  if len(configs) != 1 or (configs[0].safetyParam & _ANGLE_MASK) != angle_bits:
+  if len(configs) != 1 or (configs[0].safetyParam & angle_param_mask(configs[0].safetyParam)) != angle_bits:
     return False
-  # the 9G E4 bit (ACCORD_E4, only on the 0xE4 EPS car) is independent of the pedal word, like the angle bits
-  param = configs[0].safetyParam & ~_ANGLE_MASK & ~steer_bits
+  param = configs[0].safetyParam & ~angle_param_mask(configs[0].safetyParam)
   return (cp.brand == "honda" and cp.carFingerprint in NIDEC_INTERCEPTOR_CARS and
           not cp.flags & HondaFlags.BOSCH and cp.flags & HondaFlags.GAS_INTERCEPTOR and
           cp.openpilotLongitudinalControl and not cp.pcmCruise and
