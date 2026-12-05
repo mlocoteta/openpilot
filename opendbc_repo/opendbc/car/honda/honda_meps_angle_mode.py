@@ -91,7 +91,23 @@ def angle_build(CP) -> bool:
 
 
 def angle_image(CP) -> bool:
-  return any(fw.ecu == "eps" and is_angle_image(fw.fwVersion) for fw in CP.carFw)
+  return bool(CP.flags & HondaFlags.EPS_DECLARED) or any(fw.ecu == "eps" and is_angle_image(fw.fwVersion) for fw in CP.carFw)
+
+
+# EPS that cannot be queried over CAN: the angle image is declared by the owner (DECLARED_EPS_PARAM, default off) instead of
+# read from the firmware version. The 9th-gen Accord's T2F EPS talks to the car only through the LKAS serial line (rwd-xray
+# lab/t2f-angle, image 39990+T2F+L310, build 0x15). Declaring it on a stock EPS steers nothing: the stock EPS never sends
+# 0x6A4, so eps_cal_status never reports the angle build ready and openpilot sends no angle target (and, with angle mode
+# chosen, no torque either; turning the declaration off restores the stock torque path).
+DECLARED_EPS_PARAM = "HondaAccordT2FAngleEps"
+DECLARED_EPS_CARS = frozenset((CAR.HONDA_ACCORD_9G,))
+
+
+def declare_angle_eps(CP, declared: bool):
+  """Startup, before apply_angle_mode: a declared angle EPS on a car whose EPS cannot be queried counts as an angle image."""
+  if declared and CP.carFingerprint in DECLARED_EPS_CARS:
+    CP.flags |= HondaFlags.EPS_MODIFIED.value | HondaFlags.EPS_DECLARED.value
+  return CP
 
 
 def apply_angle_mode(CP, requested: bool):
@@ -100,7 +116,7 @@ def apply_angle_mode(CP, requested: bool):
   if angle_image(CP) and not (requested and angle_build(CP)):
     # an angle image with angle mode off runs its STOCK torque mode (v2 MODE 0): stock tune (interface.py), and no
     # modified-EPS behaviour anywhere (steer maps, PTM calibration, thresholds, controller)
-    CP.flags &= ~HondaFlags.EPS_MODIFIED.value
+    CP.flags &= ~(HondaFlags.EPS_MODIFIED.value | HondaFlags.EPS_DECLARED.value)
   if requested and angle_build(CP):
     CP.flags |= HondaFlags.MEPS_ANGLE_MODE.value
     CP.steerControlType = structs.CarParams.SteerControlType.angle

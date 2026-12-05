@@ -158,6 +158,10 @@ class HondaFlags(IntFlag):
   MEPS_ANGLE_MODE = 16777216
   # the Accord EPS reports the angle-loop firmware (is_accord_eps_angle_loop_fw); also selects its rack map (steer_ratio.py)
   EPS_ANGLE_LOOP_FW = 33554432  # 16777216 is MEPS_ANGLE_MODE
+  # an angle EPS image the owner declares (honda_meps_angle_mode.declare_angle_eps) because the EPS cannot be queried: the
+  # 9th-gen Accord's T2F EPS has no CAN diagnostics. Stands in for the '+' firmware version; the 0x6A4 build interlock
+  # still decides whether anything steers.
+  EPS_DECLARED = 67108864
 
 
 # Accord EPS angle-loop firmware families: 39990-TVA,A16 (the A160 compile: A16A, A16B, A16C ...) or 39990-TVA,A34
