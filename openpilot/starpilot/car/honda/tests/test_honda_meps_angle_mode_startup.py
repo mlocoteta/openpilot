@@ -56,3 +56,40 @@ def test_clarity_torque_ptm_image_keeps_torque_mode_whatever_the_setting_says():
   for value in (True, None):
     cp = startup.prepare(clarity(MODIFIED), Params(value))
     assert not angle(cp) and cp.flags & HondaFlags.EPS_MODIFIED
+
+
+# --- 9th-gen Accord (T2F EPS): no CAN diagnostics, the angle image is declared (HondaAccordT2FAngleEps, default off) ---
+
+class AccordParams:
+  def __init__(self, angle=True, declared=None, error=None):
+    self.values = {"HondaMepsAngleMode": angle, "HondaAccordT2FAngleEps": declared}
+    self.error = error
+
+  def get(self, key, return_default=False):
+    assert return_default and key in self.values
+    if self.error and key == "HondaAccordT2FAngleEps":
+      raise self.error
+    return self.values[key]
+
+
+def accord():
+  cp = params(CAR.HONDA_ACCORD_9G, [])
+  cp.carFw = []           # the T2F EPS answers no query
+  return cp
+
+
+def test_accord_declared_runs_angle_mode():
+  cp = startup.prepare(accord(), AccordParams(declared=True))
+  assert angle(cp) and cp.flags & HondaFlags.EPS_DECLARED and cp.flags & HondaFlags.EPS_MODIFIED
+
+
+def test_accord_undeclared_stays_torque_whatever_angle_mode_says():
+  # Angle Mode defaults on: a stock 9th-gen Accord (nothing declared, the default) must keep torque steering
+  for params_ in (AccordParams(declared=None), AccordParams(declared=False), AccordParams(error=KeyError("unknown"))):
+    cp = startup.prepare(accord(), params_)
+    assert not angle(cp) and not cp.flags & (HondaFlags.EPS_DECLARED | HondaFlags.EPS_MODIFIED)
+
+
+def test_accord_declared_with_angle_mode_off_is_stock():
+  cp = startup.prepare(accord(), AccordParams(angle=False, declared=True))
+  assert not angle(cp) and not cp.flags & (HondaFlags.EPS_DECLARED | HondaFlags.EPS_MODIFIED)

@@ -1,5 +1,5 @@
 from opendbc.car import structs
-from opendbc.car.honda.angle_profiles import BOSCH_PROFILE_MASK, NIDEC_PROFILE_MASK, angle_profile, safety_param_bits
+from opendbc.car.honda.angle_profiles import angle_param_mask, angle_profile, safety_param_bits
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
 
 CLASSIC_BOSCH = frozenset((CAR.HONDA_NBOX_2G, CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_BOSCH,
@@ -34,10 +34,9 @@ ALT_RADAR_STOCK = frozenset((CAR.ACURA_RDX_3G_MMR, CAR.HONDA_ODYSSEY_5G_MMR,
 BOSCH_WORDS = frozenset((0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1570, 1571, 2082, 2083, 2211))
 NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804))
 NIDEC_ANGLE_BIT = int(HondaSafetyFlags.MEPS_ANGLE)
-# Bosch angle mode is always a profile (angle_profiles.py): the angle bit plus the profile in bits 15:13 and 8. Panda (honda.h)
-# compares the Bosch word with them masked out, so AOL qualifies as it would in torque mode.
-BOSCH_ANGLE_MASK = NIDEC_ANGLE_BIT | BOSCH_PROFILE_MASK
-NIDEC_ANGLE_MASK = NIDEC_ANGLE_BIT | NIDEC_PROFILE_MASK   # Nidec words use bit 8 (260, 548, 804): no profile bit 3 there
+# Bosch angle mode is always a profile (angle_profiles.py): the angle bit plus the profile (bits 15:13, and bit 8 with the
+# angle bit: angle_param_mask). Panda (honda.h) compares the Bosch word with them masked out, so AOL qualifies as it would
+# in torque mode.
 MANUAL_SELECTION_PORTS = CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_RADAR_STOCK | {CAR.HONDA_ACCORD_11G}
 
 # qualified() runs several times per 100 Hz frame in card and selfdrived, so
@@ -51,7 +50,7 @@ _DETECTED = int(HondaFlags.BOSCH_EXT_HUD | HondaFlags.BOSCH_ALT_BRAKE | HondaFla
 _DETECTED |= int(HondaFlags.VGR_CLARITY_TRW_A020 | HondaFlags.VGR_CIVIC_TBA_C020 | HondaFlags.VGR_INSIGHT_TXM_A040 |
                  HondaFlags.VGR_CRV_TLA_A040 | HondaFlags.VGR_CIVIC_TBA_C120 | HondaFlags.VGR_RDX_TJB_A220 |
                  HondaFlags.VGR_RIDGELINE_T6Z_A110 | HondaFlags.VGR_ODYSSEY_THR_A020 |
-                 HondaFlags.HYBRID_ALT_BRAKEHOLD | HondaFlags.EPS_ANGLE_LOOP_FW)
+                 HondaFlags.HYBRID_ALT_BRAKEHOLD | HondaFlags.EPS_ANGLE_LOOP_FW | HondaFlags.EPS_DECLARED)
 # MEPS_ANGLE_MODE only says what bytes 0-1 of 0xE4 mean to the angle-mode EPS build; it adds panda's angle rule
 # (safety bit MEPS_ANGLE, which only tightens 0xE4) and keeps AOL like every other modified-EPS Clarity. The Nidec
 # word below is compared with that bit masked out, and the bit must be set exactly when the flag is.
@@ -75,7 +74,7 @@ def _bosch_param(cp, flags, param, expected) -> bool:
     if profile is None:
       return False
     angle_bits = NIDEC_ANGLE_BIT | safety_param_bits(profile)
-  return (param & ~BOSCH_ANGLE_MASK) == expected and (param & BOSCH_ANGLE_MASK) == angle_bits
+  return (param & ~angle_param_mask(param)) == expected and (param & angle_param_mask(param)) == angle_bits
 
 
 def qualified(cp, *, marked_only=False):
@@ -136,8 +135,8 @@ def qualified(cp, *, marked_only=False):
     # angle mode + pedal: panda installs 7 RX checks + the AOL pair (honda_stock_aol.h, 9-entry workspace), so it
     # qualifies exactly as the pedal alone did (the owner's Clarity: 544 | 4096, alternativeExperience 32)
     return (bool(cp.pcmCruise) == (not pedal) and cp.openpilotLongitudinalControl and
-            safety.safetyModel == _HONDA_NIDEC and (safety.safetyParam & ~NIDEC_ANGLE_MASK) == expected and
-            (safety.safetyParam & NIDEC_ANGLE_MASK) == angle_bits)
+            safety.safetyModel == _HONDA_NIDEC and (safety.safetyParam & ~angle_param_mask(safety.safetyParam)) == expected and
+            (safety.safetyParam & angle_param_mask(safety.safetyParam)) == angle_bits)
   if fingerprint in CLASSIC_BOSCH and flags & _BOSCH and not flags & _BOSCH_RADARLESS:
     expected = int(bool(flags & _BOSCH_ALT_BRAKE))
     if cp.openpilotLongitudinalControl:

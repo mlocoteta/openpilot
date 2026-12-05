@@ -1,8 +1,7 @@
 from opendbc.car.structs import car
-from opendbc.car.honda.stock_aol import qualified as qualified_stock, BOSCH_WORDS, NIDEC_WORDS, BOSCH_ANGLE_MASK, NIDEC_ANGLE_MASK, \
-  NIDEC_ANGLE_BIT, temporary_restriction, \
+from opendbc.car.honda.angle_profiles import angle_param_mask
+from opendbc.car.honda.stock_aol import qualified as qualified_stock, BOSCH_WORDS, NIDEC_WORDS, temporary_restriction, \
   ALT_RADAR_STOCK, CLASSIC_BOSCH
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILE_HI, ANGLE_PROFILE_SHIFT, PANDA_ROWS
 from openpilot.starpilot.car.honda.stock_intent import HondaStockCardIntent
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
 from openpilot.starpilot.aol.policy import AolVehiclePolicy
@@ -66,23 +65,14 @@ def policy_for(CP) -> AolVehiclePolicy:
 
 
 def native_profile_supported(model: int, param: int) -> bool:
-  # a Bosch angle car adds the angle bit and its profile (bits 15:13) to the word, as Nidec adds the angle bit; panda
+  # a Bosch angle car adds the angle bit and its profile (bits 15:13, and bit 8 with the angle bit: angle_param_mask) to
+  # the word, as Nidec adds the angle bit; panda
   # (honda.h) masks both, and opendbc's stock_aol qualifies the masked word, so the native receipt must too (11-24: every
   # Bosch angle car was refused here, pandad never published aolSafetyWire, and Set raised commIssue). A Nidec angle-profile
   # car carries its profile in bits 15:13 too (12-01: the Fit, 4 | 4096 | 7 << 13 = 61444): masking only the angle bit
   # refused pandad's receipt, AOL went critical and selfdrived raised controlsMismatch (Biscuit-Labs#149).
-  # Bosch only: bit 8 is profile bit 3 (rows 8..15, the Accord's row 8), so it is masked only with the angle bit set and
-  # only when that profile has a panda row; a bare 256, or an angle word naming an empty row, stays refused. Nidec words
-  # use bit 8 themselves (260, 548, 804) and never carry profile bit 3.
-  return ((model == int(car.CarParams.SafetyModel.hondaBosch) and _bosch_base(param) in BOSCH_WORDS | {34, 35, 163}) or
-          (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~NIDEC_ANGLE_MASK) in NIDEC_WORDS))
-
-
-def _bosch_base(param: int) -> int:
-  if param & NIDEC_ANGLE_BIT and param & ANGLE_PROFILE_HI:
-    profile = 8 | ((param >> ANGLE_PROFILE_SHIFT) & 7)
-    return param & ~BOSCH_ANGLE_MASK if profile in PANDA_ROWS else param
-  return param & ~NIDEC_ANGLE_MASK
+  return ((model == int(car.CarParams.SafetyModel.hondaBosch) and (param & ~angle_param_mask(param)) in BOSCH_WORDS | {34, 35, 163}) or
+          (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~angle_param_mask(param)) in NIDEC_WORDS))
 
 
 def native_accepts_cp(CP, model: int, param: int) -> bool:

@@ -1,9 +1,9 @@
 """Angle profiles of the fleet's linear-angle EPS builds (0x0C on).
 
-Panda (safety/modes/honda.h HONDA_ANGLE_VM_PARAMS) selects one with safety param bits 15:13 (profile bits 2:0) next to the
-angle bit (HondaSafetyFlags.MEPS_ANGLE, 4096); on Bosch, bit 8 is profile bit 3 (rows 8..15 are Bosch-only: Nidec safety
-words already use bit 8). Profile 0 is the Clarity rule (its own EPS clamp table, honda_meps_angle_mode.py).
-Profile 1..15 is one platform: the EPS takes and publishes (0x6A2) the rack-linear angle in steering-wheel degrees at the
+Panda (safety/modes/honda.h HONDA_ANGLE_VM_PARAMS) selects one with a 4-bit index next to the angle bit
+(HondaSafetyFlags.MEPS_ANGLE, 4096): bits 2:0 in safety param bits 15:13, bit 3 in param bit 8 (256), which is a profile
+bit only with the angle bit set (otherwise it is the Nidec Odyssey TWN word; Bosch never uses it). Profile 0 is the
+Clarity rule (its own EPS clamp table, honda_meps_angle_mode.py). Profile 1..15 is one platform: the EPS takes and publishes (0x6A2) the rack-linear angle in steering-wheel degrees at the
 on-center ratio, so the 3.6 m/s^2 angle is the standard vehicle model at that ratio. These rows and the panda rows must
 match: test_honda.py checks both against this file.
 
@@ -12,13 +12,12 @@ on-center ratio (what paramsd learns on that car's routes; not the CarSpecs rati
 """
 from dataclasses import dataclass
 
-from opendbc.car.honda.values import CAR
+from opendbc.car.honda.values import CAR, HondaSafetyFlags
 
 ANGLE_PROFILE_SHIFT = 13
-ANGLE_PROFILE_HI = 256  # Bosch only: profile bit 3 (rows 8..15)
-NIDEC_PROFILE_MASK = 7 << ANGLE_PROFILE_SHIFT                 # 0xE000
-BOSCH_PROFILE_MASK = NIDEC_PROFILE_MASK | ANGLE_PROFILE_HI   # 0xE100
-NIDEC_MAX_ROW = 7
+ANGLE_PROFILE_HI_BIT = 256   # profile bit 3, only with the angle bit (honda.h HONDA_PARAM_ANGLE_PROFILE_HI)
+MAX_ANGLE_PROFILE = 15
+_ANGLE_BIT = int(HondaSafetyFlags.MEPS_ANGLE)
 ISO_LATERAL_ACCEL = 3.0
 MAX_LATERAL_ACCEL = ISO_LATERAL_ACCEL + 9.81 * 0.06  # panda's ~3.6 m/s^2 (road roll)
 MAX_ANGLE_LINEAR = 578.4  # deg, panda's cap (HONDA_ANGLE_MAX_LINEAR)
@@ -53,6 +52,7 @@ PANDA_ROWS: dict[int, AngleProfile] = {
   6: AngleProfile(6, -0.001329, 17.47, 2.82),     # HONDA_PILOT's own (one public route, EPS image unrecorded)
   7: AngleProfile(7, -0.000973, 17.0, 2.53),      # HONDA_FIT's own (one public route, no highway)
   8: AngleProfile(8, -0.0008, 16.40, 2.83),       # HONDA_ACCORD's own (TVA angle build 0x15's clamp model)
+  9: AngleProfile(9, -0.0006125, 15.435, 2.78),   # HONDA_ACCORD_9G's own (T2F EPS; slip = calc_slip_factor, K_us pending)
 }
 
 # MEASURED (owner 11-23): on-center SR and understeer K_us from each platform's routes, in the EPS's linear unit
@@ -74,6 +74,10 @@ OWN_GEOMETRY: dict[str, OwnGeometry] = {
   CAR.HONDA_PILOT: OwnGeometry(17.47, 2.82, -0.001329),       # public 2017 Touring route (0x91 yaw, GPS-scaled; SR fixed, floor)
   CAR.HONDA_ODYSSEY: OwnGeometry(17.81, 3.00, -0.00035),      # public route, THR-A030 hardware (joint fit, floor)
   CAR.HONDA_FIT: OwnGeometry(17.0, 2.53, -0.000973),          # public route T5R-C030, 6-18 m/s only (SR fixed, floor)
+  # T2F-L310, owner's route 12-01 (paramsd median, constant-ratio rack). Slip = calc_slip_factor(VehicleModel(CP)): the
+  # route's 9 local segments give only 8 steady cornering windows (K_us 0.00064 +- 0.00018, too thin to adopt). The EPS
+  # clamp (rwd-xray lab/t2f-angle build_t2f.py) is built on these same numbers.
+  CAR.HONDA_ACCORD_9G: OwnGeometry(15.435, 2.78, -0.0006125),
 }
 
 CAR_ROWS: dict[str, int] = {
@@ -88,6 +92,7 @@ CAR_ROWS: dict[str, int] = {
   CAR.HONDA_PILOT: 6,
   CAR.HONDA_FIT: 7,
   CAR.HONDA_ACCORD: 8,
+  CAR.HONDA_ACCORD_9G: 9,
 }
 
 ANGLE_PROFILES: dict[str, AngleProfile] = {car: PANDA_ROWS[row] for car, row in CAR_ROWS.items()}
@@ -109,8 +114,14 @@ def angle_profile(CP) -> AngleProfile | None:
 
 
 def safety_param_bits(profile: AngleProfile) -> int:
-  assert 1 <= profile.index <= 15
-  return ((profile.index & 7) << ANGLE_PROFILE_SHIFT) | (ANGLE_PROFILE_HI if profile.index & 8 else 0)
+  assert 1 <= profile.index <= MAX_ANGLE_PROFILE
+  return ((profile.index & 7) << ANGLE_PROFILE_SHIFT) | (ANGLE_PROFILE_HI_BIT if profile.index & 8 else 0)
+
+
+def angle_param_mask(param: int) -> int:
+  """The angle bits of a Honda safety param (honda.h honda_param_without_angle): the angle bit and bits 15:13, and bit 8
+  only when the angle bit is set."""
+  return _ANGLE_BIT | (7 << ANGLE_PROFILE_SHIFT) | (ANGLE_PROFILE_HI_BIT if param & _ANGLE_BIT else 0)
 
 
 def vm_angle_limit(v_ego: float, profile: AngleProfile, accel: float = MAX_LATERAL_ACCEL) -> float:

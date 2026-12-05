@@ -215,8 +215,7 @@ class TestEveryProfileCarDecodes(unittest.TestCase):
             self.assertLessEqual(CAR_ROWS[car], 7)   # rows 8..15 are Bosch-only
           word = base | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
           self.assertEqual(libsafety_py.libsafety.set_safety_hooks(model, word), 0)
-          bit3 = 8 if (model == int(SafetyModel.hondaBosch) and word & 256) else 0
-          self.assertEqual(((word >> 13) & 7) | bit3, CAR_ROWS[car])
+          self.assertEqual(((word >> 13) & 7) | (8 if word & 256 else 0), CAR_ROWS[car])   # bits 15:13 + bit 8
   
 
 
