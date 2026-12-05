@@ -104,7 +104,9 @@ class TestHondaCurrentCaller(unittest.TestCase):
   def run_current_caller(self, *, candidate, word, fault=None, alternate_brake=False, alpha=False, speed_mps=12.5,
                          pedal=False, host_scenario=None, serialized=False, override=False, refault=False, brake_override=None,
                          brake_race=False, cancel=False, eps_pedal=None, hybrid=False, stale_grace_tick=None,
-                         held_pedal=None, sd_stall_tick=None, stale_len=4):
+                         held_pedal=None, sd_stall_tick=None, stale_len=4, arm_only=None):
+    # brake_race='health_first': pandad's health read precedes the brake and its native read follows it.
+    # arm_only: the master setting is off and LKAS arms the latch; 'unarmed' never presses it, 'armed' does at tick 30.
     safety = libsafety_py.libsafety
     with (
       OpenpilotPrefix(),
@@ -116,7 +118,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
       for name, value in [
         ('OpenpilotEnabledToggle', True),
         ('AlphaLongitudinalEnabled', alpha),
-        ('AlwaysOnLateral', True),
+        ('AlwaysOnLateral', arm_only is None),
         ('SafeMode', False),
         ('IsOffroad', False),
         ('ControlsReady', False),
@@ -196,6 +198,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
       previous, driven, receipt = structs.CarControl(), {}, None
       controls_published, controls_latest, driven_new = {}, {}, {}
       buffered_can = []
+      stale_health = None
       base = time.monotonic_ns() + 100_000_000
       def braking(tick):   # brake_override: the brake is held through the override, moving or stopped
         if cancel:   # CANCEL ends long at tick 50 instead of the brake; lateral must stay with the AOL latch
@@ -233,7 +236,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             gas=20 if eps_pedal == 'gas' and 80 <= tick < 95 or held_pedal == 'gas' and 56 <= tick < 78 else 0,
             steering_torque=3000 if override and 78 <= tick < 97 else 1301 if eps_pedal and 80 <= tick < 95 else 0,
             gear=2 if 110 <= tick < 125 else None,
-            lkas=0, speed_kph=speed(tick) * 3.6,
+            lkas=1 if arm_only == 'armed' and 30 <= tick < 33 else 0, speed_kph=speed(tick) * 3.6,
           )
           safety.set_timer((now // 1000) & 0xFFFF_FFFF)
           if tick == 110 and fault == 'relay':
@@ -283,7 +286,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
           panda.pandaStates[0].ignitionLine = True
           if tick >= 110 and fault in ('relay', 'diagnostic'):
             panda.pandaStates[0].faults = ['relayMalfunction' if fault == 'relay' else 'interruptRateCan2']
-          panda.pandaStates[0].controlsAllowed = bool(safety.get_controls_allowed())
+          panda.pandaStates[0].controlsAllowed = bool(safety.get_controls_allowed()) if stale_health is None else stale_health
           panda.pandaStates[0].safetyRxChecksInvalid = not bool(safety.safety_config_valid())
           previous_event = controls_latest.get('carControl')
           if previous_event is not None:
@@ -387,7 +390,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
             driven_new = selfdrive_step(
               sd, published, current_receipt, controls_published, cp, safety, now, calibration='calibrated',
               driver_lockout=host_scenario == 'driver_lockout' and tick >= 135,
-              driver_monitoring_valid=not (host_scenario == 'driver_lockout' and tick >= 140))
+              driver_monitoring_valid=not (host_scenario == 'driver_lockout' and tick >= 140),
+              health_controls_allowed=stale_health)
           retained = dict(driven)
           driven.update(driven_new)
           if sd_stall_tick is not None and sd_stall_tick + 4 <= tick <= sd_stall_tick + 6:
@@ -411,13 +415,19 @@ class TestHondaCurrentCaller(unittest.TestCase):
             # 00000098 seg29 1742.8 s: the panda's brake frame reaches pandad's health/native read (here the
             # tick-50 read) before Card's CAN batch, so Card's next step sees LONG withdrawn with brakePressed False.
             pt_dbc = ci.can_parsers[Bus.pt].dbc
-            race = stream.packers[Bus.pt].make_can_msg('POWERTRAIN_DATA', ci.can_parsers[Bus.pt].bus,
-              {'ACC_STATUS': 1, 'BRAKE_PRESSED': 1, 'BRAKE_SWITCH': 1, 'PEDAL_GAS': 0})
-            assert race[0] == pt_dbc.name_to_msg['POWERTRAIN_DATA'].address
+            if brake_race == 'health_first':   # 0000007e--68d5940c55 seg1 67.88 s: health still says controls allowed
+              stale_health = bool(safety.get_controls_allowed())
+              self.assertTrue(stale_health)
+            race_name = 'BRAKE_MODULE' if stream.alt_brake else 'POWERTRAIN_DATA'
+            race = stream.packers[Bus.pt].make_can_msg(race_name, ci.can_parsers[Bus.pt].bus,
+              {'BRAKE_PRESSED': 1} if stream.alt_brake else {'ACC_STATUS': 1, 'BRAKE_PRESSED': 1, 'BRAKE_SWITCH': 1, 'PEDAL_GAS': 0})
+            assert race[0] == pt_dbc.name_to_msg[race_name].address
             self.assertTrue(safety.safety_rx_hook(libsafety_py.make_CANPacket(race[0], race[2], race[1])), (tick, race))
             self.assertFalse(safety.get_controls_allowed())
           if tick % 10 == 0:
-            receipt, order = pandad.step(driven, published, now)
+            if tick != 50:
+              stale_health = None
+            receipt, order = pandad.step(driven, published, now, health_controls_allowed=stale_health)
           feed(controls, now, tick, enabled=sd.enabled, active=sd.active)
           plan = messaging.new_message('longitudinalPlan', valid=True, logMonoTime=now)
           plan.longitudinalPlan.aTarget = 0.5
@@ -497,7 +507,9 @@ class TestHondaCurrentCaller(unittest.TestCase):
             if address == steer_msg.address and bus == ci.CC.CAN.lkas:
               tx.update(torque=int(tx_parser.vl['STEERING_CONTROL']['STEER_TORQUE']), request=bool(tx_parser.vl['STEERING_CONTROL']['STEER_TORQUE_REQUEST']))
               if not accepted:
-                self.assertTrue(tick in (80, 110) or refault and 80 <= tick < 95 or fault == "relay" and tick >= 110, row)
+                # unarmed: the steer frame already in flight when the brake ends ordinary control, as in stock openpilot
+                self.assertTrue(tick in (80, 110) or refault and 80 <= tick < 95 or fault == "relay" and tick >= 110 or
+                                arm_only == 'unarmed' and 50 <= tick <= 53, row)
                 self.assertFalse(command.latActive, row)
                 if tick in (80, 110):
                   self.assertTrue(previous.latActive, row)
@@ -524,6 +536,21 @@ class TestHondaCurrentCaller(unittest.TestCase):
             row['TX'].append(tx)
           row['events'] = [str(e.name) for e in driven['onroadEvents'].onroadEvents]
           row['fault_reason'] = str(driven['aolAxisState'].aolAxisState.faultReason)
+          if (brake_race or arm_only) and 45 <= tick <= 75:
+            # An ordinary brake disengage, whichever side of pandad's reads the pedal frame lands on.
+            self.assertNotIn('controlsMismatch', row['events'], row)
+            self.assertNotEqual(row['fault_reason'], 'critical', row)
+          if arm_only == 'unarmed':
+            # No LKAS press: ordinary engagement, the brake ends both axes and nothing latches.
+            self.assertFalse(intent.allowedLatch or card.aol_card_intent.allowed_latch, row)
+            if 35 <= tick < 50:
+              self.assertTrue(command.latActive and command.longActive and sd.enabled, row)
+            if tick >= 55:
+              self.assertFalse(command.latActive or command.longActive or sd.enabled, row)
+            previous = command
+            if tick == 75:
+              break
+            continue
           if tick in (45, 79, 105) or tick == 135 and fault != "relay" and host_scenario not in ("driver_lockout", "settings_off"):
             if not (brake_override == 'stop' and speed(tick) == 0):   # the Civic does not steer at a standstill
               self.assertTrue(command.latActive, row)

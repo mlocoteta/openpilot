@@ -50,7 +50,10 @@ def policy_for(CP) -> AolVehiclePolicy:
     return AolVehiclePolicy(intent_supported=True, settings_supported=True, runtime_supported=True,
                             normal_runtime_supported=True, ordinary_axis_ack_required=qualified_stock(CP, marked_only=True), explicit_latch=True,
                             alternative_experience_addition=32,
-                            safety_param_addition=safety_addition)
+                            safety_param_addition=safety_addition,
+                            # Classic Bosch with openpilot longitudinal: LKAS mapped to the toggle arms the
+                            # latch even with the master setting off (10th-gen Accord, route 0000007c).
+                            lkas_arm_when_off=bool(CP.carFingerprint in CLASSIC_BOSCH and CP.openpilotLongitudinalControl))
   qualified = qualified_honda(CP)
   return AolVehiclePolicy(
     intent_supported=qualified, settings_supported=qualified,

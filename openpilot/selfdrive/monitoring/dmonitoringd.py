@@ -6,6 +6,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process
 from openpilot.selfdrive.monitoring.policy import DriverMonitoring
 from openpilot.starpilot.aol.runtime import monitoring_lateral_engaged
+from openpilot.starpilot.aol.intent import read_settings as read_aol_settings
 from openpilot.starpilot.feature_runtime import requested as feature_requested
 
 
@@ -14,7 +15,10 @@ def dmonitoringd_thread():
 
   params = Params()
   pm = messaging.PubMaster(['driverMonitoringState'])
-  aol_replay = os.getenv('AOL_REPLAY_RUNTIME') == '1' or feature_requested(params, 'aol')
+  # No CarParams here: also listen when LKAS may arm the latch with the master setting off, so steering
+  # without cruise is monitored. On a vehicle without that support these services never publish.
+  aol_replay = (os.getenv('AOL_REPLAY_RUNTIME') == '1' or feature_requested(params, 'aol') or
+                read_aol_settings(params).lkas_arm_requested)
   required = ['driverStateV2', 'extrinsicsCalibration', 'carState', 'selfdriveState', 'modelV2']
   sm = messaging.SubMaster(required + (['aolAxisState', 'aolSafetyWire'] if aol_replay else []), poll='driverStateV2')
 

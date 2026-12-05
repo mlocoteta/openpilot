@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from opendbc.car.structs import car
@@ -31,6 +31,12 @@ class AolSettings:
   custom_actions: tuple[int, int, int] = (0, 0, 0)
   default_physical_buttons: bool = True
   main_wheel_action: bool = False
+  # The master setting is saved off and LKAS is mapped to the AOL toggle. On its own this changes
+  # nothing: only vehicle_settings() on a policy with lkas_arm_when_off turns it into lkas_arm_only.
+  lkas_arm_requested: bool = False
+  # LKAS alone arms and disarms the latch. Full engagement never arms it, and disarming never
+  # pauses cruise steering, so without a press the brake ends lateral and longitudinal together.
+  lkas_arm_only: bool = False
 
 
 def _button_value(params, key: str) -> int | None:
@@ -63,8 +69,16 @@ def read_settings(params) -> AolSettings:
   valid_pause = 0.0 <= pause_mps <= 100.0
   lkas = _button_value(params, 'LKASButtonControl')
   main = _button_value(params, 'MainCruiseButtonControl')
+  # Raw bytes again: only a readable, explicit "off" (or no saved value) can request the LKAS-armed latch.
+  try:
+    master_off = Path(params.get_param_path('AlwaysOnLateral')).read_bytes() == b'0'
+  except FileNotFoundError:
+    master_off = True
+  except (OSError, TypeError, ValueError):
+    master_off = False
   return AolSettings(
     enabled=params.get_bool('AlwaysOnLateral') and valid_pause, pause_brake_mps=pause_mps if valid_pause else 0.0,
+    lkas_arm_requested=master_off and lkas == AOL_TOGGLE and valid_pause,
     lkas_action=_axis_action(lkas), main_action=_axis_action(main),
     default_physical_buttons=lkas == 0 and main == 0,
     main_wheel_action=main == ADOPT_SPEED_LIMIT,
@@ -79,6 +93,17 @@ def read_settings(params) -> AolSettings:
                     _button_action(params, 'LongCancelButtonControl'),
                     _button_action(params, 'VeryLongCancelButtonControl')),
   )
+
+
+def vehicle_settings(settings: AolSettings, policy) -> AolSettings:
+  """Admit the LKAS-armed latch where the vehicle policy supports it and the master setting is off.
+
+  With the master setting on, or on any other vehicle, the saved settings are returned unchanged.
+  """
+  if (settings.enabled or not settings.lkas_arm_requested or
+      not getattr(policy, 'lkas_arm_when_off', False) or not getattr(policy, 'lkas_button_supported', False)):
+    return settings
+  return replace(settings, enabled=True, lkas_arm_only=True)
 
 
 def independent_axis_requested(settings: AolSettings, *, include_auxiliary: bool = False) -> bool:
@@ -260,6 +285,8 @@ class AolCardIntent:
     self._arm_from_full_engagement(CS, source_ns=source_ns)
 
   def _arm_from_full_engagement(self, CS, *, source_ns: int) -> None:
+    if self.settings.lkas_arm_only:
+      return  # Only the LKAS press arms; SET keeps ordinary engagement, which the brake ends.
     self.allowed_latch = True
     self.pause_lateral = False
     self._last_latch_edge_ns = source_ns
@@ -363,11 +390,15 @@ class AolCardIntent:
       elif not previously_held and gesture_held and self.settings.enabled and not CS.accFaulted and not self._fault_inhibit:
         # The physical gesture owns lateral intent even while ordinary cruise
         # is engaged. Dropping only the AOL latch leaves standard steering on.
-        lateral_engaged = not self.pause_lateral and (self.allowed_latch or standard_enabled)
+        # LKAS-armed latch: the press owns only the latch. Cruise steering is neither a reason to
+        # disarm nor paused by disarming, so after a second press the brake ends everything again.
+        arm_only = self.settings.lkas_arm_only
+        lateral_engaged = self.allowed_latch if arm_only else not self.pause_lateral and (self.allowed_latch or standard_enabled)
         if lateral_engaged:
           self._record_latch_clear('physical_toggle')
         self.allowed_latch = not lateral_engaged
-        self.pause_lateral = lateral_engaged
+        if not arm_only or not lateral_engaged:
+          self.pause_lateral = lateral_engaged
         if not lateral_engaged:
           self.physical_arm_ns = now_ns
 

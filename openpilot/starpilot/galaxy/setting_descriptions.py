@@ -22,7 +22,8 @@ DESCRIPTIONS = {
   'lane_change:speed': 'Sets the lowest speed at which lane-change assistance can begin.',
   'lane_change:one': 'Allows one assisted lane change until you release the turn signal.',
   'lane_change:abort_blindspot': ('Cancels a lane change during its first three seconds if the target-side blind spot lights and ' +
-    'tells the driver to take control, since the car may keep moving; the driver must signal again to retry.'),
+    'alerts the driver to take control. The car may still finish the lane change, so be ready to steer back; ' +
+    'signal again to retry.'),
   'lane_change:require_cruise': ('Limits nudgeless lane changes to when factory cruise or openpilot speed control is engaged. ' +
     'With cruise off, use a wheel nudge. If cruise engages after signaling, release and reapply the signal. ' +
     'Off also allows automatic changes during lateral-only driving; lane and blindspot checks still apply.'),
@@ -62,7 +63,8 @@ DESCRIPTIONS = {
   'ForceStopDistanceOffset': 'Moves the planned stopping point. Positive values stop farther forward; negative values stop earlier.',
   'LeadApproachBuffer': 'Gradually adds following distance when approaching a slower or braking lead vehicle.',
   'ExperimentalEngage66Mph': ('With the upstream planner in Experimental mode, engaging sets 66 mph or the current speed if faster. ' +
-                              'Off uses the saved initial cruise speed.'),
+                              'Off uses the saved initial cruise speed. ' +
+                              'With Set Speed Assist on, engaging sets the current speed instead.'),
   'ExperimentalSpeedNudge': ('Gently recovers toward set speed when Experimental mode hesitates on a clear road. ' +
                             'Leads, stops, curve limits and driver overrides retain priority.'),
   'SetSpeedAssist': ('In Experimental mode, pulls toward your set speed and following distance when the driving model holds back. ' +

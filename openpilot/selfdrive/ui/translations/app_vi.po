@@ -585,6 +585,10 @@ msgstr "Phần mềm"
 msgid "Standard"
 msgstr "Tiêu chuẩn"
 
+#: openpilot/starpilot/ui/feature_settings_owner.py
+msgid "Steering arms each time openpilot engages and stays on after the brake"
+msgstr "Hỗ trợ lái được kích hoạt mỗi khi openpilot hoạt động và vẫn bật sau khi phanh"
+
 #: openpilot/selfdrive/ui/onroad/alert_renderer.py
 msgid "System Unresponsive"
 msgstr "Hệ thống không phản hồi"
@@ -604,6 +608,10 @@ msgstr "Nhánh mục tiêu"
 #: openpilot/system/ui/widgets/network.py
 msgid "Tethering Password"
 msgstr "Mật khẩu chia sẻ kết nối"
+
+#: openpilot/starpilot/ui/feature_settings_owner.py
+msgid "The brake ends steering unless you arm it with a mapped LKAS button"
+msgstr "Phanh sẽ ngắt hỗ trợ lái trừ khi bạn kích hoạt bằng nút LKAS đã gán"
 
 #: openpilot/selfdrive/ui/layouts/settings/settings.py
 msgid "Toggles"
