@@ -4,6 +4,8 @@ from dataclasses import replace
 import os
 import time
 
+from opendbc.car.interfaces import ACCEL_MAX
+
 from openpilot.starpilot.longitudinal.extension import LongitudinalContext
 from opendbc.car.hyundai.blended_stopping import eligible as blended_longitudinal_eligible
 
@@ -168,6 +170,8 @@ class LongitudinalInputs:
     self.faster_takeoffs = bool(self.takeoff_preferences is not None and
                                self.takeoff_preferences.sample(time.monotonic_ns()))
     if not self.faster_takeoffs:
+      if context.profile_max_accel is not None and context.profile_max_accel > ACCEL_MAX:
+        context = replace(context, profile_max_accel=ACCEL_MAX)
       return context
     evidence = self._start_evidence('takeoff_boot_offset_ns', 'takeoff_source_floor_ns') if active else None
     return replace(context, faster_takeoffs=True, start_evidence=evidence)
@@ -176,7 +180,10 @@ class LongitudinalInputs:
     if self.ev9_long_enabled:
       return self._ev9_context(active)
     if self.toyota_sienna_replay or self.toyota_sienna_production or self.toyota_corolla_stop:
-      return LongitudinalContext(leads=self._toyota_leads() if active else None)
+      leads = self._toyota_leads() if active else None
+      resume_fresh = (leads is not None and self.toyota_corolla_stop and self.sm.all_checks(['longitudinalPlan']) and
+                      self.sm['carState'].cruiseState.standstill and self.resume_sources_current())
+      return LongitudinalContext(leads=leads, toyota_resume_fresh=resume_fresh)
     cc_evidence = (self.gm_cc_evidence if self.gm_cc_enabled else self._gm_cc_evidence()
                    if self.gm_cc_stop_enabled and active else None)
     volt_observation = self._gm_volt_observation() if self.gm_volt_enabled and active else None

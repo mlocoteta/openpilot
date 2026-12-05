@@ -30,8 +30,9 @@ class MemoryParams:
   def __init__(self):
     self.values = {"UpdaterTargetBranch": BRANCH}
 
-  def get(self, key):
-    return self.values.get(key)
+  def get(self, key, return_default=False):
+    default = 0 if return_default and key in ("UptimeOnroad", "RouteCount", "LastUpdateUptimeOnroad", "LastUpdateRouteCount") else None
+    return self.values.get(key, default)
 
   def get_bool(self, key):
     return bool(self.values.get(key))
@@ -40,6 +41,9 @@ class MemoryParams:
     self.values[key] = value
 
   put_bool = put
+
+  def remove(self, key):
+    self.values.pop(key, None)
 
 
 def load_updater():
@@ -159,6 +163,35 @@ class TestVendoredUpdate(unittest.TestCase):
     self.updated.handle_agnos_update.assert_not_called()
     self.assertFalse(self.updater.params.values["UpdateAvailable"])
 
+  def test_update_descriptions_use_each_checkouts_starpilot_version(self):
+    installed = self.root / "installed"
+    self.git(self.root, "clone", "--no-local", str(self.merged), str(installed))
+    self.git(self.root, "clone", "--no-local", str(self.merged), str(self.finalized))
+    self.updated.BASEDIR = str(installed)
+
+    for root, version in ((installed, "7.0.2"), (self.finalized, "7.0.1")):
+      upstream = root / "openpilot/common/version.h"
+      upstream.parent.mkdir(parents=True, exist_ok=True)
+      upstream.write_text('#define COMMA_VERSION "0.11.3"\n')
+      label = root / "openpilot/starpilot/ui/brand.py"
+      label.parent.mkdir(parents=True, exist_ok=True)
+      label.write_text(f'DISPLAY_VERSION = "{version}"\n')
+
+    self.updater.set_params(False, 0, None)
+    self.assertEqual(self.updater.params.values["UpdaterCurrentDescription"].split(" / ")[0], "7.0.2")
+    self.assertEqual(self.updater.params.values["UpdaterNewDescription"].split(" / ")[0], "7.0.1")
+
+    (self.finalized / "openpilot/starpilot/ui/brand.py").unlink()
+    legacy = self.finalized / "selfdrive/ui/lib/starpilot_version.py"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text('STARPILOT_DISPLAY_VERSION = "6.7.9"\n')
+    self.updater.set_params(False, 0, None)
+    self.assertEqual(self.updater.params.values["UpdaterNewDescription"].split(" / ")[0], "6.7.9")
+
+    legacy.unlink()
+    self.updater.set_params(False, 0, None)
+    self.assertEqual(self.updater.params.values["UpdaterNewDescription"].split(" / ")[0], "")
+
   def test_automatic_update_uses_fast_path_and_only_falls_back_on_incompatibility(self):
     fast_update = importlib.import_module("openpilot.starpilot.software.fast_update")
     for error in (None, self.updated.FastUpdateIncompatible("AGNOS changed"), self.updated.FastUpdateError("Tracked edits")):
@@ -174,7 +207,7 @@ class TestVendoredUpdate(unittest.TestCase):
          patch.object(self.updater, "normal_update") as normal:
       with self.assertRaises(self.updated.FastUpdateIncompatible):
         self.updater.fast_update(BRANCH, self.initial_commit)
-      normal.assert_not_called()  # Explicit fast/rollback/version operations keep their contract.
+      normal.assert_not_called()  # Explicit fast operations keep their contract.
 
   @patch('openpilot.starpilot.drive_state.evidence.PhysicalSource', return_value=Mock(update_ready=Mock(return_value=True)))
   def test_download_selected_version_stages_exact_commit_without_installing(self, _physical):
@@ -301,7 +334,10 @@ class TestVendoredUpdate(unittest.TestCase):
     with self.assertRaises(ValueError):
       self.updated.validate_update_revision(str(self.source), target, 'StarPilot')
     audited = load_updater().TRUSTED_LEGACY_RELEASES
-    self.assertEqual(audited, {'StarPilot': frozenset({'4a553da9ac22a14e34513c011aed04c1e93b4619'})})
+    self.assertEqual(audited, {
+      'StarPilot': frozenset({'c2e5e469ee8fefc3cffb514dc2e1a1fb82a421d6', '0b2061df8d2a931feaf34943e3460510d160f99e'}),
+      'stable': frozenset({'0b2061df8d2a931feaf34943e3460510d160f99e'}),
+    })
 
   def test_reserved_readiness_marker_rejected_in_modern_and_legacy_trees(self):
     for kind in ('modern-file', 'modern-symlink', 'legacy-file', 'legacy-symlink'):
@@ -402,6 +438,28 @@ class TestVendoredUpdate(unittest.TestCase):
     self.assertTrue(self.updater.params.values["DoReboot"])
     self.assertTrue(self.updater.params.values["UpdateAvailable"])
     progress.assert_called_with("rebooting", "Update installed. Restarting device.")
+
+  @patch('openpilot.starpilot.drive_state.evidence.PhysicalSource', return_value=Mock(update_ready=Mock(return_value=True)))
+  def test_selected_version_falls_back_to_full_update_without_installing_branch_head(self, _physical):
+    installed = self.root / "installed"
+    self.git(self.root, "clone", "--no-local", str(self.merged), str(installed))
+    self.updated.BASEDIR = str(installed)
+    self.git(installed, 'remote', 'set-url', 'origin', str(self.source))
+    (self.source / "panda/README.md").write_text("Selected OS update")
+    selected = self.commit_source("Selected version")
+    (self.source / "panda/README.md").write_text("Newer branch head")
+    self.commit_source("Newer version")
+    self.updated.AGNOS = True
+    from openpilot.starpilot.software.fast_update import FastUpdateIncompatible
+    with patch('openpilot.starpilot.software.fast_update.fast_update', side_effect=FastUpdateIncompatible('OS update required')):
+      self.assertEqual(self.updater.fast_update(BRANCH, self.initial_commit, selected), 'reboot-requested')
+    self.assertEqual(self.git(self.finalized, 'rev-parse', 'HEAD'), selected)
+    self.assertEqual(self.git(installed, 'rev-parse', 'HEAD'), self.initial_commit)
+    self.assertTrue(self.updater.params.values['DoReboot'])
+    callback = self.updated.handle_agnos_update.call_args.kwargs['progress']
+    callback('Downloading and writing AGNOS system', 37)
+    self.assertEqual(self.updater.params.values['UpdaterFastState']['stage'], 'agnos')
+    self.assertEqual(self.updater.params.values['UpdaterFastState']['percent'], 37)
 
   def test_normal_fallback_never_reboots_after_parked_authority_is_lost(self):
     installed = self.root / "installed"

@@ -26,8 +26,9 @@ from opendbc.car.hyundai.canfd_owner import config_index
 from opendbc.car.hyundai.canfd_stock_aol import (
   qualified as qualified_canfd_stock, qualified_long as qualified_canfd_long,
   LONG_AOL_WORDS as CANFD_LONG_AOL_WORDS, STOCK_AOL_MARKER, STOCK_AOL_WORDS,
+  KONA_IDLE_AOL_WORD, kona_idle_handoff_profile,
 )
-from opendbc.car.hyundai.non_scc_aol import qualified as qualified_non_scc, aol_word, AOL_MARKER, AOL_EXPERIENCE, AOL_WORDS
+from opendbc.car.hyundai.non_scc_aol import qualified as qualified_non_scc, aol_word, AOL_MARKER, AOL_EXPERIENCE, AOL_WORDS, SOFTWARE_CRUISE
 from opendbc.car.hyundai.kona_aol import allow_lateral_onset as kona_lateral_onset
 from opendbc.car.hyundai.left_paddle import IONIQ_5_CARS, has_left_paddle
 from opendbc.car.structs import car
@@ -153,7 +154,8 @@ def _policy_for(CP) -> AolVehiclePolicy:
     )
   if qualified_canfd_long(CP):
     return AolVehiclePolicy(intent_supported=True, settings_supported=True, runtime_supported=True,
-                            normal_runtime_supported=True, explicit_latch=True, safety_param_addition=0x0800,
+                            normal_runtime_supported=True, explicit_latch=True,
+                            safety_param_addition=0x0800,
                             alternative_experience_addition=32)
   if qualified_canfd_stock(CP):
     return AolVehiclePolicy(
@@ -201,6 +203,16 @@ def aol_safety_config(CP):
   return CP.safetyConfigs[owner] if owner is not None else None
 
 
+
+def configure_kona_factory_handoff(cp, pandas):
+  if (not kona_idle_handoff_profile(cp) or cp.alternativeExperience != 32 or
+      cp.safetyConfigs[0].safetyParam != 0x0C0C or len(pandas) != 1):
+    return
+  panda = pandas[0]
+  if (str(panda.pandaType) == 'cuatro' and not panda.faults and
+      (panda.ignitionCan or panda.ignitionLine) and not panda.controlsAllowed):
+    cp.safetyConfigs[0].safetyParam = KONA_IDLE_AOL_WORD
+
 def policy_for(CP) -> AolVehiclePolicy:
   policy = _policy_for(CP)
   if (CP.carFingerprint in IONIQ_5_CARS and has_left_paddle(CP) and
@@ -233,7 +245,7 @@ def native_profile_supported(model: int, param: int) -> bool:
       and param in (IONIQ6_AOL_SAFETY_PARAMS | CANFD_LONG_AOL_WORDS | ANGLE_AOL_WORDS | EV9_LONG_AOL_WORDS |
                     PE_LONG_AOL_WORDS | STOCK_AOL_WORDS | set(STOCK_SAFETY_PARAMS.values()))
     )
-    or (model == int(car.CarParams.SafetyModel.hyundai) and param in AOL_WORDS)
+    or (model == int(car.CarParams.SafetyModel.hyundai) and (param & ~SOFTWARE_CRUISE) in AOL_WORDS)
   )
 
 
@@ -328,6 +340,7 @@ def early_native_long_withdrawal_supported(CP) -> bool:
   """Exact LONG profiles whose native policy grants lateral independently."""
   return bool(CP.openpilotLongitudinalControl and
               (qualified_ioniq6(CP) or qualified_canfd_long(CP, marked_only=True) or
+               qualified_ccnc_long_aol(CP, marked_only=True) or
                qualified_classic_long(CP, marked_only=True) and
                CP.safetyConfigs[0].safetyModel == car.CarParams.SafetyModel.hyundai or
                CP.carFingerprint == HyundaiCAR.HYUNDAI_PALISADE_2023 and qualified_blended_alpha(CP, marked_only=True)))

@@ -47,6 +47,20 @@ def test_generated_inventory_matches_actual_canonical_field_and_button_sources()
     assert all(name + suffix in keys for name in ('Aggressive', 'Standard', 'Relaxed'))
 
 
+def test_actuator_delay_and_reset_have_purposes_without_offset_jargon():
+  from openpilot.starpilot.longitudinal.developer_tuning import FIELDS, PREFIX
+  assert {'steering_delay', 'steering_delay_reset', *(PREFIX + key for key in FIELDS)} <= inventory()
+  for reason in ('Manual actuator delay. Reset restores automatic delay.',
+                 'Automatic delay. Shown value is the vehicle default.',
+                 'Vehicle/controller changed; saved delay is paused. Reset uses automatic delay.',
+                 'Saved delay is unreadable; no override applied.'):
+    row = FeatureRow('steering_delay', 'Actuator delay', '0.40', reason=reason)
+    assert description(row).startswith(purpose(row))
+    assert row.reason in description(row)
+    assert '0.2' not in description(row)
+  assert 'without changing other steering settings' in purpose(FeatureRow('steering_delay_reset', 'Reset', 'Automatic'))
+
+
 def test_real_warning_kept_after_purpose_and_false_blanket_next_drive_removed():
   row = FeatureRow('LongPitch', 'Grade Compensation', 'Invalid', available=False,
                    reason='Invalid saved value; repair required')
@@ -88,7 +102,7 @@ def test_actual_owner_projections_have_no_uncovered_setting(tmp_path):
   from openpilot.starpilot.ui.pip_owner import PiPOwner
   from openpilot.starpilot.ui.vasm_owner import VASMOwner
   from openpilot.starpilot.ui.sentry_owner import SentryOwner
-  from openpilot.starpilot.galaxy.developer_settings import DeveloperSettingsOwner
+  from openpilot.starpilot.galaxy.device_settings import DeviceSettingsOwner
   from openpilot.starpilot.ui.presentation import Profile
   params = Params(str(tmp_path))
 
@@ -98,7 +112,8 @@ def test_actual_owner_projections_have_no_uncovered_setting(tmp_path):
         assert purpose(row), (page, row.key)
         assert _projection(row)['reason'].startswith(purpose(row))
 
-  check(DeveloperSettingsOwner(params, lambda: True).snapshot().rows, 'developer')
+  for page in ('starport_options', 'developer'):
+    check(DeviceSettingsOwner(params, lambda: True).snapshot(page).rows, page)
 
   for candidate in (GM.CHEVROLET_BOLT_EUV, GM.CHEVROLET_VOLT, HYUNDAI.HYUNDAI_IONIQ_6,
                     TOYOTA.TOYOTA_RAV4_TSS2_2023, FORD.FORD_ESCAPE_MK4):
@@ -118,10 +133,11 @@ def test_actual_owner_projections_have_no_uncovered_setting(tmp_path):
 
 def test_manual_coordinate_purposes_preserve_startup_and_context_warnings():
   from openpilot.starpilot.flm.canonical_surface_adapter import NAMES
-  startup = "Parked only. Saved for the next drive; zero restores this stage's original baseline. Manual overrides pause Auto Learn."
+  from openpilot.starpilot.flm.offroad_surface import ROUTE_NAMES
+  startup = "Parked only. Saved for the next drive; zero restores this stage's original baseline. Only changed settings are locked."
   changed = "Vehicle tune, controller or effect definition changed. Reset this manual tune before editing."
-  assert set(FLM_DESCRIPTIONS) == set(NAMES)
-  assert len(set(FLM_DESCRIPTIONS.values())) == len(NAMES)
+  assert set(FLM_DESCRIPTIONS) == set(ROUTE_NAMES)
+  assert len(set(FLM_DESCRIPTIONS.values())) == len(ROUTE_NAMES)
   for name in NAMES:
     row = FeatureRow('torque:surface:' + name, 'Manual correction', '0', reason=startup)
     assert 'higher' in purpose(row).lower() and 'lower' in purpose(row).lower()

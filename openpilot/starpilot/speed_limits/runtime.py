@@ -4,6 +4,7 @@ import math
 import uuid
 from dataclasses import dataclass, replace
 
+from opendbc.car.tesla.speed_sync import selected as tesla_set_speed_selected
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.selfdrive.car.cruise import V_CRUISE_MIN, V_CRUISE_MAX
@@ -12,6 +13,7 @@ from openpilot.starpilot.controllers.wheel_actions import LIFETIME_NS as WHEEL_A
 from openpilot.starpilot.speed_limits import acceptance as acc
 from openpilot.starpilot.speed_limits import action_arbitration as arb
 from openpilot.starpilot.speed_limits import composition as comp
+from openpilot.starpilot.speed_limits import overrides as ov
 from openpilot.starpilot.speed_limits import selection as sel
 from openpilot.starpilot.speed_limits import speed_domain as sd
 from openpilot.starpilot.speed_limits.runtime_settings import ADVANCE_SECONDS, Settings
@@ -19,10 +21,6 @@ from openpilot.starpilot.speed_limits.map_observation import MapSource, copy_fra
 from openpilot.starpilot.speed_limits.advance import Advance
 from openpilot.starpilot.speed_limits.navigation_observation import navigation_observation
 from openpilot.starpilot.speed_limits.vision.observation import clock_pair_ns, vision_observation
-
-
-def _number(value, *, positive=False) -> bool:
-  return type(value) in (int, float) and math.isfinite(value) and (value > 0 if positive else value >= 0)
 
 
 def _fresh(sm, service: str, now_ns: int) -> bool:
@@ -55,7 +53,7 @@ def dashboard_observation(evidence, *, car_fingerprint: str, session_id: str, no
     return acc.Observation(acc.ObservationKind.STALE)
   if status == "absent":
     return acc.Observation(acc.ObservationKind.ABSENT)
-  if status != "valid" or not _number(evidence.speedMps, positive=True) or int(evidence.episode) <= 0:
+  if status != "valid" or not acc.number(evidence.speedMps, positive=True) or int(evidence.episode) <= 0:
     return acc.Observation(acc.ObservationKind.UNKNOWN)
   producer_session = str(evidence.producerSessionId)
   if not producer_session:
@@ -113,6 +111,7 @@ class Output:
   result: comp.Result
   message: object
   action_result: arb.Result | None = None
+  command: object | None = None  # Tesla set-speed rule: an slcCruiseCommand for card
 
 
 class Runtime:
@@ -125,57 +124,68 @@ class Runtime:
       raise ValueError('SLC display units must be Boolean')
     self.settings = settings
     self.is_metric = is_metric
-    self.map_source = MapSource()
-    self.advance = Advance()
     self.vision_enabled = vision_enabled
     # Exact saved Vision opt-in may grant control; source identity and current
     # driver confirmation remain independent requirements for each episode.
     self.vision_control_qualified = vision_enabled and vision_control_qualified
     self.vision_display_qualified = bool(vision_enabled and vision_display_qualified and settings.display and not settings.enabled)
+    # Tesla set-speed rule (see step): SLC writes SET through card. A reset keeps this deadline, because the
+    # previous session's command may still be in flight.
+    self.set_speed_rule = False
+    self.set_speed_after_ns = 0
+    self._start_session(session_id or uuid.uuid4().hex, previous_limit)
+
+  def reset(self) -> None:
+    self._start_session(uuid.uuid4().hex, self.history_limit)
+
+  def _start_session(self, session_id: str, previous_limit: acc.AcceptedLimit | None) -> None:
+    """Every per-drive field. Settings and Vision qualification deliberately survive a reset."""
+    self.session_id = session_id
+    try:
+      self.state = comp.new_session(session_id, previous_limit)
+    except ValueError:
+      self.state = comp.new_session(session_id)
+    self.history_limit = self.state.acceptance.accepted
+    self.ledger = arb.new_ledger(session_id)
+    self.map_source = MapSource()
+    self.advance = Advance()
+    self._seen: dict[sel.Source, float] = {}
+    self._offered: sel.Source | None = None
     self.vision_diagnostic = acc.Observation(acc.ObservationKind.UNKNOWN)
     self._last_vision_producer = ''
     self._last_vision_frame = 0
     self._last_vision_eof_boot = 0
     self._last_vision_episode = 0
-    self.session_id = session_id or uuid.uuid4().hex
-    self.state = comp.new_session(self.session_id, previous_limit)
-    self.history_limit = self.state.acceptance.accepted
-    self.ledger = arb.new_ledger(self.session_id)
     self.last_ui_sequence = -1
     self.last_cruise_event = -1
     self.last_cruise_producer: str | None = None
-    self._ui_receipt = None
     self.last_received: acc.Candidate | None = None
     self.current_presentation: acc.Presentation | None = None
-
-  def reset(self) -> None:
-    previous_limit = self.history_limit
-    self.map_source.reset()
-    self.advance = Advance()
-    self.vision_diagnostic = acc.Observation(acc.ObservationKind.UNKNOWN)
-    self._last_vision_producer = ''
-    self._last_vision_frame = 0
-    self._last_vision_eof_boot = 0
-    self._last_vision_episode = 0
-    self.session_id = uuid.uuid4().hex
-    try:
-      self.state = comp.new_session(self.session_id, previous_limit)
-    except ValueError:
-      self.state = comp.new_session(self.session_id)
-    self.history_limit = self.state.acceptance.accepted
-    self.ledger = arb.new_ledger(self.session_id)
-    self.last_ui_sequence = -1
-    self.last_cruise_event = -1
-    self.last_cruise_producer = None
     self._ui_receipt = None
-    self.last_received = None
-    self.current_presentation = None
+    self._ego_delta_key: tuple[str, str] | None = None
+    self._ego_delta_mps = 0.0
+    self._ego_sample_ns = 0
+    # Tesla set-speed rule: the one command card is asked to apply, and what became of it.
+    self.last_command_id = 0
+    self.command_status = ''
+    self.command_interrupted = False
+    self.command_issued_ns = 0
+    self.command_expiry_ns = 0
+    self.command_expected_mps = 0.0
+    self.command_target_mps = 0.0
+    self.command_card_producer = ''
+    self.commanded_acceptance: acc.AcceptedLimit | None = None
 
   def update_offsets(self, offsets: sd.OffsetSchedule, *, is_metric: bool | None = None) -> None:
     if is_metric is not None:
       if type(is_metric) is not bool:
         raise ValueError('SLC display units must be Boolean')
       self.is_metric = is_metric
+    if offsets != self.settings.offsets:
+      # A new offset is a new SET target for the same accepted limit; display units alone are not.
+      self.command_status = ''
+      self.command_interrupted = False
+      self.commanded_acceptance = None
     self.settings = replace(self.settings, offsets=offsets)
     # Renew actions for new offsets/units without forgetting driver choices.
     acceptance = replace(self.state.acceptance, observation=acc.Observation(acc.ObservationKind.UNKNOWN),
@@ -210,13 +220,20 @@ class Runtime:
 
   def _cruise(self, event: CruiseEvent | None, sm, now_ns: int) -> arb.Result | None:
     if (event is None or event.kind != 'driverChange' or not self._event_current(event, sm, now_ns) or
-        event.button not in ('accel', 'decel') or not _number(event.previous_mps, positive=True) or
-        not _number(event.selected_mps, positive=True) or event.previous_mps == event.selected_mps or
+        event.button not in ('accel', 'decel') or not acc.number(event.previous_mps, positive=True) or
+        not acc.number(event.selected_mps, positive=True) or event.previous_mps == event.selected_mps or
         abs(float(sm['carState'].vCruise) / 3.6 - event.selected_mps) > 0.1):
       return None
     self._mark_event(event)
     action_id = self.ledger.last_action_id + 1
-    begun = arb.step(self.ledger, arb.BeginAction(self.session_id, action_id, arb.Origin.DRIVER_CRUISE, 'driver-set'), now_ns=now_ns)
+    context_id = 'driver-set'
+    if self.set_speed_rule and self.state.override is not None:
+      # A SET change older than the current override context answers an earlier limit.
+      context = self.state.override.context
+      if context is not None and context.issued_at_ns > event.observed_ns:
+        return None
+      context_id = context.context_id if context is not None else 'no-slc-context'
+    begun = arb.step(self.ledger, arb.BeginAction(self.session_id, action_id, arb.Origin.DRIVER_CRUISE, context_id), now_ns=now_ns)
     self.ledger = begun.state
     if begun.errors or begun.status != 'begun':
       return None
@@ -250,8 +267,8 @@ class Runtime:
         event.button != ('accel' if event.kind == 'confirmationAccept' else 'decel')):
       return None, None, None
     if engagement:
-      if (event.command_id != 0 or not _number(event.selected_mps, positive=True) or
-          not _number(float(sm['carState'].vCruise), positive=True) or
+      if (event.command_id != 0 or not acc.number(event.selected_mps, positive=True) or
+          not acc.number(float(sm['carState'].vCruise), positive=True) or
           abs(float(sm['carState'].vCruise) / 3.6 - event.selected_mps) > 0.1):
         return None, None, None
     elif pending is None or event.decision_id != pending.decision_id or pending.candidate != shown.candidate:
@@ -267,6 +284,32 @@ class Runtime:
     assert pending is not None
     kind = acc.ActionKind.ACCEPT if event.kind == 'confirmationAccept' else acc.ActionKind.REJECT
     return acc.DriverAction(self.session_id, action_id, pending.decision_id, kind, event.observed_ns), None, action_id
+
+  def _command_receipt(self, event: CruiseEvent, sm, now_ns: int) -> None:
+    """Card's answer to the command this session issued; anything else is ignored."""
+    if event.kind not in ('commandApplied', 'commandRejected') or not self._event_current(event, sm, now_ns):
+      return
+    self._mark_event(event)
+    if (event.session_id != self.session_id or event.command_id != self.last_command_id or
+        event.producer_session != self.command_card_producer or self.command_status not in ('issued', 'expired') or
+        not self.command_issued_ns <= event.observed_ns <= self.command_expiry_ns):
+      return
+    if event.kind == 'commandRejected':
+      self.command_status = 'rejected'
+      self.set_speed_after_ns = event.observed_ns
+      return
+    # Card rounds the target to whole display units, at most half a mph away.
+    if (not acc.number(event.previous_mps, positive=True) or abs(event.previous_mps - self.command_expected_mps) > 0.1 or
+        not acc.number(event.selected_mps, positive=True) or abs(event.selected_mps - self.command_target_mps) > 0.5):
+      return
+    self.command_status = 'applied'
+    self.set_speed_after_ns = event.observed_ns
+    if self.commanded_acceptance == self.state.acceptance.accepted and self.state.override is not None:
+      self.state = replace(self.state, override=replace(self.state.override, applied_selected_mps=event.selected_mps))
+
+  def _set_speed_ready(self, sm) -> bool:
+    # Trust SET only once carState is newer than card's answer to the last command (or that command's expiry).
+    return int(sm.logMonoTime.get('carState', 0)) > self.set_speed_after_ns
 
   @property
   def _maps_selected(self) -> bool:
@@ -335,6 +378,44 @@ class Runtime:
     # Vision still requires its independent source-specific qualification.
     return values
 
+  def _offer_policy(self, observations: dict[sel.Source, acc.Observation]) -> sel.SelectionPolicy:
+    """The source with the newest number holds the offer; a source going quiet hands nothing over."""
+    policy = self.settings.selection
+    considered = sel.select_limit(observations, policy).considered
+    if self._offered not in considered:
+      self._seen.clear()  # nothing offered yet, or its source was switched off: every current number is new
+    fresh = dict.fromkeys(sel.Source, acc.Observation(acc.ObservationKind.ABSENT))
+    for source in considered:
+      observation = observations[source]
+      if observation.kind is acc.ObservationKind.ABSENT:
+        self._seen.pop(source, None)  # only the dashboard reports "no sign"; its next number is new
+      elif observation.kind is acc.ObservationKind.VALID and observation.candidate.speed_mps != self._seen.get(source):
+        self._seen[source] = observation.candidate.speed_mps
+        fresh[source] = observation
+    # Saved source order only breaks ties between numbers that arrive together.
+    newest = sel.select_limit(fresh, policy).selected_source
+    if newest is not None:
+      self._offered = newest
+    if self._offered in considered:
+      return replace(policy, mode=sel.SelectionMode.ORDERED, slots=(self._offered, None))
+    return policy
+
+  def _smoothed_ego_delta(self, ego, CP, sample_ns: int, *, standstill: bool) -> float | None:
+    """Estimate dashboard calibration without feeding its display steps into cruise."""
+    if (ego.status is not sd.DomainStatus.VALID or ego.raw_mps is None or ego.cluster_mps is None or
+        standstill or ego.raw_mps <= 0. or ego.cluster_mps <= 0.):
+      self._ego_delta_key = None
+      return None
+    key = (str(CP.brand), str(CP.carFingerprint))
+    delta = ego.cluster_mps - ego.raw_mps
+    if key != self._ego_delta_key or sample_ns < self._ego_sample_ns:
+      self._ego_delta_mps = delta
+    elif sample_ns > self._ego_sample_ns:
+      dt = (sample_ns - self._ego_sample_ns) / 1e9
+      self._ego_delta_mps += dt / (2.0 + dt) * (delta - self._ego_delta_mps)
+    self._ego_delta_key, self._ego_sample_ns = key, sample_ns
+    return max(0., self._ego_delta_mps)
+
   def _frame(self, sm, CP, now_ns: int, now_boot_ns: int | None, action: acc.DriverAction | None, adopt: acc.AdoptRequest | None,
              classified: arb.Result | None, *, wheel_override_blocked: bool) -> comp.Frame:
     car_fresh = _fresh(sm, "carState", now_ns) and not sm["carState"].canTimeout
@@ -352,10 +433,17 @@ class Runtime:
       long_enabled = long_enabled and bool(axis is not None and axis.nativeAcknowledged and axis.desiredLongitudinal)
     lateral = bool(car_control_fresh and sm['carControl'].latActive and selfdrive_fresh)
     authority = _authority(CP, sm, host_long, lateral, long_enabled=long_enabled)
+    if authority.owner is acc.LongitudinalOwner.STOCK and CP.brand == 'hyundai':
+      from opendbc.car.hyundai.software_cruise import selected as button_cruise_selected
+      if (button_cruise_selected(CP) and car_fresh and controls_fresh and selfdrive_fresh and
+          car_control_fresh and selfdrive.active and sm['carControl'].enabled and car_state.canValid and
+          car_state.cruiseState.available and str(car_state.gearShifter) == 'drive' and
+          not (car_state.standstill or car_state.brakePressed or car_state.gasPressed or car_state.accFaulted)):
+        authority = replace(authority, owner=acc.LongitudinalOwner.CRUISE_BUTTONS)
     # Native pedal handoff keeps the engagement while the driver controls acceleration.
     authority = replace(authority, accelerator_override=bool(CP.openpilotLongitudinalControl and long_enabled and car_state.gasPressed))
-    selected = float(car_state.vCruise) if car_fresh and _number(car_state.vCruise) else 0.0
-    selected_cluster = float(car_state.vCruiseCluster) if car_fresh and _number(car_state.vCruiseCluster) else None
+    selected = float(car_state.vCruise) if car_fresh and acc.number(car_state.vCruise) else 0.0
+    selected_cluster = float(car_state.vCruiseCluster) if car_fresh and acc.number(car_state.vCruiseCluster) else None
     # Filtered ego speed can undershoot zero after the wheels stop.
     ego_speeds = (car_state.vEgo, car_state.vEgoCluster)
     ego_valid = car_fresh and all(type(speed) in (int, float) and math.isfinite(speed) and
@@ -365,21 +453,24 @@ class Runtime:
     host = comp.HostState(bool(CP.openpilotLongitudinalControl), host_long, bool(selfdrive.enabled and selfdrive_fresh),
                           bool(controls.forceDecel) if controls_fresh else True, selected, selected_cluster)
     observations = self._observations(sm, CP, now_ns, now_boot_ns)
+    policy = self._offer_policy(observations)
     wheel_enabled = (self.settings.wheel_override and not CP.pcmCruise and car_fresh and car_state.canValid and
                      V_CRUISE_MIN <= selected <= V_CRUISE_MAX and selected_cluster == selected and
                      not car_state.brakePressed)
     wheel_blocked = wheel_override_blocked or car_state.standstill or car_state.cruiseState.standstill
-    frame = comp.Frame(now_ns, observations, self.settings.selection, authority,
+    frame = comp.Frame(now_ns, observations, policy, authority,
                       self.settings.acceptance, self.settings.offsets,
                       sd.DomainStatus.VALID if car_fresh and selected_cluster is not None else sd.DomainStatus.STALE,
                       ego, bool(car_state.gasPressed) if car_fresh else False, host, action=action, adopt=adopt,
                       classified_cruise=classified, is_metric=self.is_metric, pedal_override=self.settings.pedal_override,
-                      wheel_override_enabled=wheel_enabled, wheel_override_blocked=wheel_blocked)
+                      wheel_override_enabled=wheel_enabled, wheel_override_blocked=wheel_blocked,
+                      filtered_ego_delta_mps=self._smoothed_ego_delta(
+                        ego, CP, int(sm.logMonoTime.get('carState', 0)), standstill=bool(car_state.standstill)))
     maps_selected = self._maps_selected
     encounter = self.advance.encounter
     if not maps_selected and encounter is None:
       return frame
-    current = sel.select_limit(observations, self.settings.selection).observation.candidate
+    current = sel.select_limit(observations, policy).observation.candidate
     accepted = self.state.acceptance.accepted
     # Confirm the old cap before a short zone can offer its exit preview.
     if (encounter is not None and accepted is not None and accepted == encounter.applied_preview and
@@ -407,11 +498,11 @@ class Runtime:
       current_unresolved = (current is not None and current.source == 'map' and current.speed_mps not in (
                               accepted.candidate.speed_mps if accepted is not None else None,
                               rejected.speed_mps if rejected is not None else None))
-      proposals = self.advance.propose(observations, self.settings.selection, self.map_source.upcoming,
+      proposals = self.advance.propose(observations, policy, self.map_source.upcoming,
         current_way_id=self.map_source.way_id, higher_seconds=self.settings.advance_higher_seconds,
         lower_seconds=self.settings.advance_lower_seconds,
         speed_mps=float(car_state.vEgo) if ego_valid else None,
-        standstill=bool(getattr(car_state, 'standstill', False)) or str(getattr(car_state, 'gearShifter', '')) == 'reverse',
+        standstill=bool(car_state.standstill) or str(car_state.gearShifter) == 'reverse',
         can_offer=self.settings.enabled and authority.can_control and not host.force_decel,
         confirmation_active=authority.can_control, now_ns=now_ns, pending=self.state.acceptance.pending, live=current,
         current_unresolved=current_unresolved)
@@ -437,7 +528,9 @@ class Runtime:
     if shown is None or shown.presentation_id != request.presentation_id:
       return None, None, None
     action_id = self.ledger.last_action_id + 1
-    begun = arb.step(self.ledger, arb.BeginAction(self.session_id, action_id, arb.Origin.DRIVER_OTHER, 'slc-presentation'),
+    context = self.state.override.context if self.set_speed_rule and self.state.override is not None else None
+    context_id = context.context_id if context is not None else 'slc-presentation'
+    begun = arb.step(self.ledger, arb.BeginAction(self.session_id, action_id, arb.Origin.DRIVER_OTHER, context_id),
                      now_ns=now_ns)
     self.ledger = begun.state
     if begun.errors:
@@ -450,7 +543,15 @@ class Runtime:
 
   def step(self, sm, CP, *, now_ns: int, now_boot_ns: int | None = None, request: Action | None = None,
            cruise_event: CruiseEvent | None = None, confirmation_grace_ns: int = 0, wheel_override_blocked: bool = False) -> Output:
+    # Tesla set-speed rule: on a Model 3/Y whose software SET is mirrored to the car, SLC writes SET (limit plus
+    # offset) through card instead of capping beneath it. The planner host follows the saved switch.
+    self.set_speed_rule = bool(self.settings.set_speed_rule and tesla_set_speed_selected(CP))
+    old_pending = self.state.acceptance.pending
+    if self.command_status == 'issued' and now_ns > self.command_expiry_ns:
+      self.command_status = 'expired'
     classified = self._cruise(cruise_event, sm, now_ns) if request is None else None
+    if self.set_speed_rule and cruise_event is not None and request is None:
+      self._command_receipt(cruise_event, sm, now_ns)
     action, adopt, action_id = self._action(request, now_ns)
     if cruise_event is not None and request is None:
       action, adopt, action_id = self._physical_action(cruise_event, sm, now_ns)
@@ -471,6 +572,16 @@ class Runtime:
       wheel_since = cruise_event.wheel_override_since_ns
     frame = self._frame(sm, CP, now_ns, now_boot_ns, action, adopt, classified, wheel_override_blocked=wheel_override_blocked)
     frame = replace(frame, confirmation_grace_ns=confirmation_grace_ns, wheel_override_since_ns=wheel_since)
+    if self.set_speed_rule:
+      # A written SET is felt at once, so automatic adoption waits and a new source must hold before it counts. An early
+      # Maps preview is offered the chosen number of seconds ahead, so it is adopted when offered, without the wait.
+      wait = 0 if frame.confirmation_started_ns is not None else acc.AUTOMATIC_ADOPTION_NS
+      frame = replace(frame, set_speed_rule=True, set_speed_ready=self._set_speed_ready(sm),
+                      acceptance_policy=replace(frame.acceptance_policy, automatic_adoption_ns=wait,
+                                                source_switch_ns=acc.SOURCE_SWITCH_NS))
+      if frame.preview_reverted and self.state.override is not None:
+        # The withdrawn preview's SET is no longer the accepted limit's own value.
+        self.state = replace(self.state, override=replace(self.state.override, applied_selected_mps=None))
     result = comp.step(self.state, frame)
     self.state = result.state
     self.advance.observe(result)
@@ -481,11 +592,11 @@ class Runtime:
       if result.acceptance.history_write is not None and not provisional:
         self.history_limit = accepted
       elif accepted is not None and accepted != self.history_limit and result.selection is not None:
-        current = sel.select_limit(frame.observations, self.settings.selection).observation.candidate
+        current = sel.select_limit(frame.observations, frame.selection_policy).observation.candidate
         if current is not None and current == result.selection.observation.candidate and current.speed_mps == accepted.candidate.speed_mps:
           self.history_limit = accepted
     if self.state.acceptance.presentation is None and self.advance.encounter is not None:
-      current = sel.select_limit(frame.observations, self.settings.selection).observation.candidate
+      current = sel.select_limit(frame.observations, frame.selection_policy).observation.candidate
       if current is not None and (self.current_presentation is None or self.current_presentation.candidate != current):
         identity = self.state.acceptance.next_presentation_id
         self.current_presentation = acc.Presentation(identity, current)
@@ -497,6 +608,7 @@ class Runtime:
         self.ledger = action_result.state
       completed = arb.step(self.ledger, arb.CompleteAction(self.session_id, action_id), now_ns=now_ns)
       self.ledger = completed.state
+    command = self._command(result, frame, sm, now_ns, old_pending, action, adopt) if self.set_speed_rule else None
     result = replace(result, state=self.state)
     message = self._message(now_ns, result, sm, frame)
     if action_result is not None and action_result.status == 'resolved':
@@ -507,17 +619,96 @@ class Runtime:
           frame.authority.can_control and not frame.host.force_decel and state.hasAcceptedAdjustedLimit and not state.acceptedIsPreview):
         state.wheelAdoptMonoTime = request.wheel_observed_ns
         state.wheelAdoptTargetMps = state.acceptedAdjustedLimit
-    receipt = getattr(self, '_ui_receipt', None)
+    receipt = self._ui_receipt
     if receipt is not None:
       message.slcState.actionSequenceId, message.slcState.actionStatus = receipt
-    return Output(result, message, action_result)
+    return Output(result, message, action_result, command)
+
+  def _command(self, result: comp.Result, frame: comp.Frame, sm, now_ns: int, old_pending: acc.PendingDecision | None,
+               action: acc.DriverAction | None, adopt: acc.AdoptRequest | None):
+    """Ask card to write the accepted limit plus offset into SET: once per accepted limit, again after an explicit
+    adopt, and again while an unanswered or refused command still finds SET where it was."""
+    decision = result.acceptance
+    override = result.state.override
+    if result.errors or decision is None or override is None:
+      return None
+    accepted = decision.state.accepted
+    if (decision.state.pending is not None and self.commanded_acceptance == accepted and
+        self.command_status in ('issued', 'expired', 'rejected')):
+      # Another candidate interrupted this command; only a new acceptance or an explicit adopt may issue again.
+      self.command_interrupted = True
+    current = result.selection.observation.candidate if result.selection is not None else None
+    if (decision.basis not in ('accepted', 'driver_accept', 'driver_adopt') or accepted is None or
+        decision.state.pending is not None or decision.authority is None or not decision.authority.can_control or
+        result.coordinate is None or result.domain is None or result.domain.context is None or current is None or
+        current.speed_mps != accepted.candidate.speed_mps or override.persistent_selected_mps is not None):
+      return None
+    # An accepted early Maps preview (Adopt limits early) is written like any accepted limit. If it is withdrawn before
+    # the car reaches it, acceptance returns to the road's limit, which is then a different acceptance and is written back.
+    target = result.domain.context.effective_cluster_mps
+    selected_kph = float(sm['carState'].vCruise)
+    if (not acc.number(selected_kph, positive=True) or selected_kph >= 255 or
+        not V_CRUISE_MIN / 3.6 <= target <= V_CRUISE_MAX / 3.6):
+      return None
+    if sd.set_speed_matches(target, selected_kph, float(sm['carState'].vCruiseCluster), self.is_metric):
+      if not self._set_speed_ready(sm):
+        return None
+      self.commanded_acceptance = accepted
+      self.command_status = 'applied'
+      self.state = replace(self.state, override=replace(override, applied_selected_mps=selected_kph / 3.6))
+      return None
+    if (self.commanded_acceptance == accepted and ov.explicit_adoption(decision) is None and
+        (self.command_interrupted or self.command_status in ('issued', 'applied') or
+         abs(selected_kph / 3.6 - self.command_expected_mps) > 0.1)):
+      return None
+    source = result.selection.selected_source
+    evidence = sm['slcDashboardObservation']
+    expiry = now_ns + int(2e9 / SERVICE_LIST['slcState'].frequency)
+    if source is sel.Source.VISION:
+      evidence = sm['slcVisionObservation'].vision
+    if source in (sel.Source.DASHBOARD, sel.Source.VISION):
+      expiry = min(expiry, int(evidence.validUntilMonoTime))
+    if expiry <= now_ns:
+      return None
+    self.commanded_acceptance = accepted
+    self.last_command_id += 1
+    self.command_status = 'issued'
+    self.command_interrupted = False
+    self.command_issued_ns = now_ns
+    self.command_expiry_ns = expiry
+    self.set_speed_after_ns = max(self.set_speed_after_ns, expiry)
+    self.command_expected_mps = selected_kph / 3.6
+    self.command_target_mps = target
+    self.command_card_producer = str(sm['slcDashboardObservation'].producerSessionId)
+    command = messaging.new_message('slcCruiseCommand')
+    command.valid = True
+    command.logMonoTime = now_ns
+    record = command.slcCruiseCommand
+    record.kind = 'adoptAcceptedLimit'
+    record.source = source.value
+    record.sessionId = self.session_id
+    record.commandId = self.last_command_id
+    record.actionId = action.sequence_id if action is not None else adopt.sequence_id if adopt is not None else 0
+    record.decisionId = old_pending.decision_id if old_pending is not None else 0
+    shown = self.state.acceptance.presentation
+    record.presentationId = shown.presentation_id if shown is not None else 0
+    if source in (sel.Source.DASHBOARD, sel.Source.VISION):
+      record.sourceProducerSessionId = str(evidence.producerSessionId)
+      record.sourceEpisode = int(evidence.episode)
+      record.sourceObservedMonoTime = int(evidence.observedMonoTime)
+      record.sourceValidUntilMonoTime = int(evidence.validUntilMonoTime)
+    record.issuedMonoTime = now_ns
+    record.expiresMonoTime = expiry
+    record.expectedSelectedMps = selected_kph / 3.6
+    record.targetMps = target
+    return command
 
   def _message(self, now_ns: int, result: comp.Result, sm, frame: comp.Frame):
     message = messaging.new_message("slcState")
     message.logMonoTime = now_ns
     message.valid = not result.errors
     state = message.slcState
-    current_selection = sel.select_limit(frame.observations, self.settings.selection)
+    current_selection = sel.select_limit(frame.observations, frame.selection_policy)
     state.sessionId = self.session_id
     # Display metadata is copied from the same qualified inputs used by selection.
     enabled_sources = (set(self.settings.selection.slots) if self.settings.selection.mode == sel.SelectionMode.ORDERED
@@ -560,7 +751,11 @@ class Runtime:
     if result.ceiling is not None:
       state.hasCeiling = True
       state.effectiveCap = result.ceiling.speed_mps
-      state.isLimitingMaxSet = result.ceiling.speed_mps < frame.host.driver_v_cruise_kph / 3.6
+      state.isLimitingMaxSet = context is not None and sd.limit_caps_set(context, self.is_metric)
+    elif self.set_speed_rule and context is not None and accepted is not None:
+      # No cap is published; the limit is in use while SET is the value card writes for it.
+      state.isLimitingMaxSet = sd.set_speed_matches(context.effective_cluster_mps, frame.host.driver_v_cruise_kph,
+                                                    frame.host.selected_cluster_kph, self.is_metric)
     pending = result.state.acceptance.pending
     # Only an already-captured response can finish an expired presentation.
     if pending is not None and not pending.automatic and pending.active_elapsed_ns >= acc.CONFIRMATION_NS:
@@ -574,13 +769,20 @@ class Runtime:
       state.pendingSinceMonoTime = now_ns - pending.active_elapsed_ns
     wheel_active = result.coordinate is not None and result.coordinate.basis == 'wheel'
     state.wheelOverrideSince = result.state.wheel_override_since_ns if not result.errors else 0
-    state.driverOverrideActive = wheel_active or result.ceiling is not None and result.state.pedal_target_mps > 0.
-    state.overrideBasis = 'wheel' if wheel_active else (
-      ('pedal' if frame.pedal_pressed else 'persistent') if state.driverOverrideActive else 'none')
+    if self.set_speed_rule and result.state.override is not None:
+      # An override here is the driver's own held SET; the accelerator never makes one.
+      state.driverOverrideActive = result.state.override.persistent_selected_mps is not None
+      state.overrideBasis = 'persistent' if state.driverOverrideActive else 'none'
+      state.retainedOverride = state.driverOverrideActive
+      state.commandId = self.last_command_id
+      state.commandStatus = self.command_status
+    else:
+      state.driverOverrideActive = wheel_active or result.ceiling is not None and result.state.pedal_target_mps > 0.
+      state.overrideBasis = 'wheel' if wheel_active else (
+        ('pedal' if frame.pedal_pressed else 'persistent') if state.driverOverrideActive else 'none')
     shown = result.state.acceptance.presentation
     ego = frame.ego_pair
-    ego_delta = (max(0.0, ego.cluster_mps - ego.raw_mps)
-                 if ego.status is sd.DomainStatus.VALID and ego.cluster_mps is not None and ego.raw_mps is not None else 0.0)
+    ego_delta = ego.delta_mps if ego.status is sd.DomainStatus.VALID else 0.0
     if self.last_received is not None:
       state.lastReceivedSpeedLimit = self.last_received.speed_mps
       state.lastReceivedSource = self.last_received.source

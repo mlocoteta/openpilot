@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import math
 from typing import Any
 
+import numpy as np
+
 from openpilot.starpilot.navigation.owner import ValidationError, response_json
 
 EARTH_RADIUS = 6371007.2
@@ -14,6 +16,11 @@ MAX_SPEED_LIMIT_MPS = 160 / 3.6
 # Mapbox congestion per geometry segment -> the level published in Navigation.routeCongestion
 CONGESTION = {'unknown': 0, 'low': 1, 'moderate': 2, 'heavy': 3, 'severe': 4}
 REFRESH_URL = 'https://api.mapbox.com/directions-refresh/v1/mapbox/driving-traffic/'
+PREVIEW_POINTS = 512
+PREVIEW_TOLERANCE_M = 1.0
+HEADING_CHECK_MPS = 8.          # pointing away from the route counts as off it only at road speed, not on ramps or in lots
+SLOW_MPS = 5.
+SLOW_OFF_ROUTE_M = 75.          # slower than SLOW_MPS, the car must be this far from the line to be off it
 
 
 def point(value) -> tuple[float, float]:
@@ -160,6 +167,41 @@ def hud_extras(steps, cumulative, end, starts):
     return [], []
   controls.sort(key=lambda row: row['alongM'])
   return controls, lanes
+def simplify(points, limit: int = PREVIEW_POINTS, tolerance: float = PREVIEW_TOLERANCE_M) -> list[int]:
+  """Indices of the points that best keep the line's shape (Douglas-Peucker ranking): corners survive, straight runs thin out."""
+  count = len(points)
+  if count <= 2:
+    return list(range(count))
+  xy = np.asarray(points, np.float64)[:, :2]
+  scale = EARTH_RADIUS * math.pi / 180
+  xy = np.column_stack(((xy[:, 0] - xy[0, 0]) * scale * math.cos(math.radians(float(xy[:, 1].mean()))), (xy[:, 1] - xy[0, 1]) * scale))
+  importance = np.zeros(count)
+  importance[0] = importance[-1] = math.inf
+  stack = [(0, count - 1)]
+  while stack:
+    first, last = stack.pop()
+    if last - first < 2:
+      continue
+    a, b = xy[first], xy[last]
+    inner = xy[first + 1:last]
+    direction = b - a
+    length = math.hypot(*direction)
+    if length < 1e-9:
+      deviation = np.hypot(*(inner - a).T)
+    else:
+      fraction = np.clip((inner - a) @ direction / length ** 2, 0., 1.)
+      deviation = np.hypot(*(inner - (a + fraction[:, None] * direction)).T)
+    index = int(np.argmax(deviation))
+    if deviation[index] <= tolerance:
+      continue
+    split = first + 1 + index
+    importance[split] = deviation[index]
+    stack.append((first, split))
+    stack.append((split, last))
+  ranked = np.flatnonzero(importance > tolerance)
+  if len(ranked) > limit:
+    ranked = np.sort(np.argsort(-importance, kind='stable')[:limit])
+  return [int(i) for i in ranked]
 
 
 @dataclass(frozen=True)
@@ -207,6 +249,7 @@ class Progress:
   arrived: bool
   speed_limit_mps: float | None = None  # Mapbox posted limit on the matched segment
   segment: int = 0  # the matched geometry segment
+  separation: float = 0.
 
 
 class NavigationRoute:
@@ -250,6 +293,8 @@ class NavigationRoute:
       self.congestion = congestion_levels(data, len(self.points) - 1)
       self.uuid = None      # the Directions response's uuid, for refreshes; None without enable_refresh
       self.route_index = 0  # this route's place in that response
+      self._preview_indices = simplify(self.points)
+      self._preview = [{'longitude': self.points[i][0], 'latitude': self.points[i][1]} for i in self._preview_indices]
     except (KeyError, TypeError, IndexError, AttributeError):
       raise ValidationError('The map service returned an incomplete route') from None
     self.controls, self.maneuver_lanes = hud_extras(data['legs'][0]['steps'], self.cumulative, self.steps[-1].end, self.starts)
@@ -259,14 +304,10 @@ class NavigationRoute:
     return {'end': self.steps[-1].end, 'controls': self.controls, 'lanes': self.maneuver_lanes}
 
   def preview_indices(self) -> list[int]:
-    stride = max(1, math.ceil((len(self.points) - 1) / 511))
-    indices = list(range(0, len(self.points), stride))
-    if indices[-1] != len(self.points) - 1:
-      indices.append(len(self.points) - 1)
-    return indices
+    return self._preview_indices
 
   def preview(self) -> list[dict]:
-    return [{'longitude': self.points[i][0], 'latitude': self.points[i][1]} for i in self.preview_indices()]
+    return self._preview
 
   def preview_congestion(self) -> list[int]:
     """One level per preview() point: the worst on the segments from that point to the next (the last point
@@ -306,8 +347,10 @@ class NavigationRoute:
     bucket = min(3, max(0, bisect_right(speeds, threshold_speed) - 1))
     fraction = min(1., max(0., (threshold_speed - speeds[bucket]) / (speeds[bucket + 1] - speeds[bucket])))
     threshold = distances[bucket] + fraction * (distances[bucket + 1] - distances[bucket])
+    if threshold_speed < SLOW_MPS:
+      threshold = max(threshold, SLOW_OFF_ROUTE_M)
     misaligned = False
-    if bearing is not None and known_speed and speed >= 2.5:
+    if bearing is not None and known_speed and speed >= HEADING_CHECK_MPS:
       a, b = self.points[segment], self.points[segment + 1]
       lat1, lat2, delta = math.radians(a[1]), math.radians(b[1]), math.radians(b[0] - a[0])
       direction = math.degrees(math.atan2(math.sin(delta) * math.cos(lat2),
@@ -316,7 +359,7 @@ class NavigationRoute:
     arrived = known_speed and speed < 2 and distance(position, self.points[-1]) < 40 and instruction['remainingDistanceMeters'] < 40
     off_route = separation > threshold or misaligned
     return Progress(instruction, next_maneuver, off_route, arrived,
-                    None if off_route else self.speed_limits[segment], segment)
+                    None if off_route else self.speed_limits[segment], segment, separation=separation)
 
 
 class MapboxRouteEngine:

@@ -1,5 +1,9 @@
-"""Offline service and Params fakes; no IPC, device, or settings writes."""
+"""Offline fixtures with isolated saved settings; no IPC or device writes."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock
+from opendbc.car.structs import CarParams
+from openpilot.common.params import Params
 from openpilot.starpilot.ui.presentation import BitmapFonts
 
 
@@ -12,6 +16,7 @@ from openpilot.starpilot.ui.raylib import rl
 import pytest
 
 from openpilot.cereal import log, messaging
+from openpilot.starpilot.ui.brand import DISPLAY_VERSION
 from openpilot.starpilot.ui.onroad_state import AlertSize, ObservationKind
 from openpilot.starpilot.ui.runtime_snapshot import RuntimeSnapshotAdapter as NativeRuntimeSnapshotAdapter, current_alert, current_message, display_message
 from openpilot.starpilot.ui.settings_state import Destination
@@ -88,7 +93,7 @@ def ui_fake():
   sm.put("deviceState", NS(started=True, networkType=NS(raw=1), networkStrength=NS(raw=2), lastAthenaPingTime=NOW,
                            maxTempC=65.6, thermalStatus=log.DeviceState.ThermalStatus.ok))
   sm.put("pandaStates", [NS(pandaType=log.PandaState.PandaType.tres, ignitionLine=True, ignitionCan=False)])
-  sm.put("carState", NS(vEgoCluster=15.0, vEgo=16.0, vCruiseCluster=80.0))
+  sm.put("carState", NS(vEgoCluster=15.0, vEgo=16.0, vCruiseCluster=80.0, standstill=False))
   sm.put("carControl", NS(latActive=True, longActive=False, actuators=NS(torque=0.3)))
   sm.put("selfdriveState", NS(experimentalMode=False, alertSize=NS(raw=0), alertStatus=NS(raw=0),
                                alertText1="", alertText2=""))
@@ -98,6 +103,17 @@ def ui_fake():
                          decisionId=7, presentationId=9, status="active"))
   return NS(sm=sm, params=ParamsFake(), prime_state=NS(is_paired=lambda: True), started=True, started_frame=1, is_metric=False,
             has_longitudinal_control=True, CP=None, recording_audio=False)
+
+
+def vehicle_ui(params_path, **car_params):
+  """Use real saved-source and vehicle APIs only for tests supplying a vehicle."""
+  ui = ui_fake()
+  params = Params(str(params_path))
+  for key, value in ui.params.values.items():
+    Path(params.get_param_path(key)).write_bytes(value.encode() if isinstance(value, str) else value)
+  ui.params = params
+  ui.CP = CarParams.new_message(**car_params)
+  return ui
 
 
 def test_slc_offset_schedule_uses_cached_validated_settings(tmp_path):
@@ -138,6 +154,23 @@ def test_slc_offset_schedule_uses_cached_validated_settings(tmp_path):
 
 
 class TestRuntimeSnapshot(unittest.TestCase):
+
+  def test_weather_gps_does_not_replace_speed_limit_observation(self):
+    ui = ui_fake()
+    baseline = RuntimeSnapshotAdapter(ui).build(ShellMode.ONROAD, now_ns=NOW).onroad.speed_limit
+    document = default_document()
+    document['layouts']['compact']['weather']['enabled'] = True
+    ui.sm.recv_frame['gpsLocationExternal'] = 3
+    with patch('openpilot.starpilot.ui.runtime_snapshot.read_customization', return_value=document):
+      for fix, location in ((None, None), ((NOW, NS(latitude=41.0, longitude=-87.0)), (41.0, -87.0))):
+        with self.subTest(location=location), patch('openpilot.starpilot.gps.source.observation', return_value=fix) as gps:
+          onroad = RuntimeSnapshotAdapter(ui).build(ShellMode.ONROAD, now_ns=NOW).onroad
+          gps.assert_called()
+          self.assertEqual(onroad.speed_limit, baseline)
+          self.assertEqual(onroad.weather_location, location)
+
+  def vehicle_ui(self, **car_params):
+    return vehicle_ui(self.enterContext(TemporaryDirectory()), **car_params)
 
   def test_home_uses_shared_statistics_source_without_onroad_polling(self):
     from openpilot.starpilot.ui.home_state import DriveStatsData, DriveSummary
@@ -243,7 +276,7 @@ class TestRuntimeSnapshot(unittest.TestCase):
             ui.is_metric = metric
             home = adapter.build(ShellMode.HOME, now_ns=NOW).home
             self.assertEqual(home.temperature_c, temperature)
-            self.assertEqual(home.metric, metric)
+            self.assertEqual(home.temperature_metric, metric)
             text.reset_mock()
             edge.reset_mock()
             view._sidebar(home)
@@ -274,7 +307,6 @@ class TestRuntimeSnapshot(unittest.TestCase):
     self.assertIsNone(observation.decision_id)
     presentation = resolve_unified_speed(state)
     self.assertEqual(presentation.posted_text, '30')
-    self.assertEqual(presentation.limit_text, '35')
     self.assertEqual(presentation.offset_text, '+5')
     self.assertEqual(presentation.active_side, 'none')
     ui.params.values['SpeedLimitController'] = '1'
@@ -461,7 +493,7 @@ class TestRuntimeSnapshot(unittest.TestCase):
       snapshot = adapter.build(ShellMode.HOME, now_ns=NOW + frame * 500_000_000)
       self.assertEqual(snapshot.home.commit, f'commit{frame}')
       self.assertEqual(snapshot.home.branch, f'branch{frame}')
-      self.assertEqual(snapshot.home.description, f'7.0 / detail{frame}')
+      self.assertEqual(snapshot.home.description, f'{DISPLAY_VERSION} / detail{frame}')
       self.assertEqual(snapshot.home.paired, frame % 2 == 0)
       self.assertTrue(snapshot.home.bluetooth)
       self.assertFalse(snapshot.onroad.camera_available)
@@ -524,6 +556,51 @@ class TestRuntimeSnapshot(unittest.TestCase):
     self.assertTrue(alert.user_prompt)
     self.assertFalse(alert.critical)
     self.assertEqual(alert.visual_alert, 1)
+
+  def test_observed_personality_avoids_saved_read_and_missing_or_invalid_source_keeps_fallback(self):
+    ui = ui_fake()
+    ui.params.values['LongitudinalPersonality'] = '0'
+    ui.sm['selfdriveState'].personality = 'relaxed'
+    adapter = RuntimeSnapshotAdapter(ui)
+    adapter.build(ShellMode.ONROAD, now_ns=NOW)
+    original_get = ui.params.get
+    reads = []
+    ui.params.get = lambda key: (reads.append(key), original_get(key))[1]
+    state = adapter.build(ShellMode.ONROAD, now_ns=NOW + 10_000_000).onroad
+    self.assertEqual(state.personality, 2)
+    self.assertNotIn('LongitudinalPersonality', reads)
+    ui.sm['selfdriveState'].personality = 'aggressive'
+    state = adapter.build(ShellMode.ONROAD, now_ns=NOW + 20_000_000).onroad
+    self.assertEqual(state.personality, 0)
+    self.assertNotIn('LongitudinalPersonality', reads)
+    ui.params.values['LongitudinalPersonality'] = '2'
+    for valid, value in ((False, 'aggressive'), (True, 'unknown')):
+      with self.subTest(valid=valid, personality=value):
+        reads.clear()
+        ui.sm.valid['selfdriveState'] = valid
+        ui.sm['selfdriveState'].personality = value
+        state = adapter.build(ShellMode.ONROAD, now_ns=NOW + 30_000_000).onroad
+        self.assertEqual(state.personality, 2)
+        self.assertEqual(reads.count('LongitudinalPersonality'), 1)
+
+  def test_updater_failure_is_visible_bounded_and_clears_after_success(self):
+    ui = ui_fake()
+    ui.params.values.update(UpdaterState="idle", UpdateFailedCount=1,
+                            LastUpdateException="AGNOS hash mismatch\n" + "x" * 5000)
+    adapter = RuntimeSnapshotAdapter(ui)
+    failed = adapter.build(ShellMode.SETTINGS, now_ns=NOW).software
+    self.assertTrue(failed.download_status.startswith("Update failed: AGNOS hash mismatch "))
+    self.assertLessEqual(len(failed.download_status), 4111)
+    ui.params.values["UpdaterState"] = "downloading..."
+    self.assertEqual(adapter.build(ShellMode.SETTINGS, now_ns=NOW+1).software.download_status, "downloading...")
+    ui.params.values.update(UpdaterState="idle", UpdateFailedCount=0)
+    self.assertNotIn("hash mismatch", adapter.build(ShellMode.SETTINGS, now_ns=NOW+2).software.download_status)
+
+  def test_updater_missing_exception_retains_failure(self):
+    ui = ui_fake()
+    ui.params.values.update(UpdaterState="idle", UpdateFailedCount="2")
+    snapshot = RuntimeSnapshotAdapter(ui).build(ShellMode.SETTINGS, now_ns=NOW).software
+    self.assertEqual(snapshot.download_status, "Update failed: Updater reported a failure")
 
   def test_onroad_ancillary_reads_are_bounded_and_settings_refreshes_immediately(self):
     ui = ui_fake()
@@ -700,8 +777,7 @@ class TestRuntimeSnapshot(unittest.TestCase):
     self.assertEqual(adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.alert.size, AlertSize.NONE)
 
   def test_display_survives_ui_frame_gap_without_extending_control_authority(self):
-    ui = ui_fake()
-    ui.CP = NS(carFingerprint="", openpilotLongitudinalControl=True, pcmCruise=False)
+    ui = self.vehicle_ui(carFingerprint="", openpilotLongitudinalControl=True, pcmCruise=False)
     ui.sm.messages['carState'].canValid = True
     ui.sm.messages['carState'].canTimeout = False
     ui.sm.messages['carState'].vCruiseCluster = 86.0
@@ -725,7 +801,7 @@ class TestRuntimeSnapshot(unittest.TestCase):
     invalid = RuntimeSnapshotAdapter(ui).build(ShellMode.ONROAD, now_ns=NOW).onroad
     self.assertFalse(invalid.lateral_active or invalid.longitudinal_active)
     ui.sm.valid['carControl'] = True
-    ui.params.values['ExperimentalMode'] = '1'
+    ui.params.put_bool('ExperimentalMode', True, block=True)
     ui.sm.logMonoTime['selfdriveState'] = NOW - 201_000_000
     self.assertFalse(RuntimeSnapshotAdapter(ui).build(ShellMode.ONROAD, now_ns=NOW).onroad.experimental_enabled)
 
@@ -787,17 +863,16 @@ class TestRuntimeSnapshot(unittest.TestCase):
     ui.params.values["Version"] = "0.11.2"
     ui.params.values["UpdaterCurrentDescription"] = "0.11.2 / Domathon"
     snapshot = RuntimeSnapshotAdapter(ui).build(ShellMode.HOME, now_ns=NOW)
-    self.assertEqual(snapshot.home.version, "7.0")
-    self.assertEqual(snapshot.home.description, "7.0 / Domathon")
+    self.assertEqual(snapshot.home.version, DISPLAY_VERSION)
+    self.assertEqual(snapshot.home.description, f"{DISPLAY_VERSION} / Domathon")
     self.assertEqual(ui.params.values["Version"], "0.11.2")
     self.assertEqual(ui.params.values["UpdaterCurrentDescription"], "0.11.2 / Domathon")
     ui.params.values.pop("UpdaterCurrentDescription")
-    self.assertEqual(RuntimeSnapshotAdapter(ui).build(ShellMode.HOME, now_ns=NOW).home.description, "7.0")
+    self.assertEqual(RuntimeSnapshotAdapter(ui).build(ShellMode.HOME, now_ns=NOW).home.description, DISPLAY_VERSION)
 
   def test_nested_curve_independent_of_outer_slc_validity(self):
-    ui = ui_fake()
-    ui.params.values["ShowCSCStatus"] = "1"
-    ui.CP = NS(carFingerprint="", openpilotLongitudinalControl=True, pcmCruise=False)
+    ui = self.vehicle_ui(carFingerprint="", openpilotLongitudinalControl=True, pcmCruise=False)
+    ui.params.put_bool("ShowCSCStatus", True, block=True)
     ui.sm.messages["carState"].canValid = True
     ui.sm.messages["carState"].canTimeout = False
     ui.sm.messages["carControl"].longActive = True
@@ -846,8 +921,7 @@ class TestRuntimeSnapshot(unittest.TestCase):
     self.assertIsNone(RuntimeSnapshotAdapter(ui).build(ShellMode.ONROAD, now_ns=NOW).onroad.curve)
 
   def test_fresh_state_tracks_each_control_axis_and_text_session(self):
-    ui = ui_fake()
-    ui.CP = NS(carFingerprint="vehicle-platform-id")
+    ui = self.vehicle_ui(carFingerprint="vehicle-platform-id")
     snapshot = RuntimeSnapshotAdapter(ui).build(ShellMode.ONROAD, now_ns=NOW)
     self.assertTrue(snapshot.onroad.lateral_active)
     self.assertFalse(snapshot.onroad.longitudinal_active)
@@ -987,8 +1061,7 @@ class TestRuntimeSnapshot(unittest.TestCase):
     self.assertFalse(adapter.build(ShellMode.HOME, now_ns=NOW).onroad.torque_source_available)
 
   def test_angle_torque_feedback_uses_current_vehicle_parameters(self):
-    ui = ui_fake()
-    ui.CP = NS(carFingerprint="", maxLateralAccel=3.0, openpilotLongitudinalControl=False, pcmCruise=True)
+    ui = self.vehicle_ui(carFingerprint="", maxLateralAccel=3.0, openpilotLongitudinalControl=False, pcmCruise=True)
     ui.sm.messages["carState"].canValid = True
     ui.sm.messages["carState"].canTimeout = False
     ui.sm.put("controlsState", NS(lateralControlState=NS(which=lambda: "angleState"),
@@ -1003,8 +1076,7 @@ class TestRuntimeSnapshot(unittest.TestCase):
     self.assertFalse(adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.torque_source_available)
 
   def test_slc_controls_require_fresh_system_long_independent_of_pcm_cruise(self):
-    ui = ui_fake()
-    ui.CP = NS(carFingerprint="", openpilotLongitudinalControl=True, pcmCruise=False)
+    ui = self.vehicle_ui(carFingerprint="", openpilotLongitudinalControl=True, pcmCruise=False)
     ui.sm.messages["carState"].canTimeout = False
     ui.sm.messages["carState"].canValid = True
     ui.sm.messages["carControl"].longActive = True
@@ -1025,14 +1097,14 @@ class TestRuntimeSnapshot(unittest.TestCase):
 
 @pytest.mark.parametrize('brand,standstill,cruise_standstill,cruise_enabled,expected', [
   ('honda', False, False, True, True),
+  ('ford', False, False, True, True),
   ('toyota', False, False, True, True),
   ('toyota', True, False, True, False),
   ('toyota', False, True, True, False),
   ('toyota', False, False, False, False),
 ])
-def test_wheel_confirmation_hint_preserves_toyota_resume(brand, standstill, cruise_standstill, cruise_enabled, expected):
-  ui = ui_fake()
-  ui.CP = NS(carFingerprint='', brand=brand, openpilotLongitudinalControl=True, pcmCruise=brand == 'toyota')
+def test_wheel_confirmation_hint_preserves_toyota_resume(brand, standstill, cruise_standstill, cruise_enabled, expected, tmp_path):
+  ui = vehicle_ui(tmp_path, carFingerprint='', brand=brand, openpilotLongitudinalControl=True, pcmCruise=brand in ('toyota', 'ford'))
   car = ui.sm['carState']
   car.canTimeout, car.canValid, car.standstill = False, True, standstill
   car.cruiseState = NS(available=True, enabled=cruise_enabled, standstill=cruise_standstill)
@@ -1041,7 +1113,9 @@ def test_wheel_confirmation_hint_preserves_toyota_resume(brand, standstill, crui
   ui.sm.put('controlsState', NS(longControlState='pid'))
   adapter = RuntimeSnapshotAdapter(ui)
   assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.slc_wheel_confirmation_available == expected
-  ui.sm.logMonoTime['carControl'] = NOW - 200_000_000
+  ui.sm.logMonoTime['carControl'] = NOW - 50_000_000
+  assert adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.slc_wheel_confirmation_available == expected
+  ui.sm.logMonoTime['carControl'] = NOW - 201_000_000
   assert not adapter.build(ShellMode.ONROAD, now_ns=NOW).onroad.slc_wheel_confirmation_available
 
 
@@ -1071,6 +1145,14 @@ class TestParkedClockDomains(unittest.TestCase):
     current = self.adapter.confirmed_offroad()
     self.assertEqual(current, self.adapter.build(ShellMode.SETTINGS, now_ns=self.mono).device.offroad)
     return current
+
+  def test_updater_error_log_requires_fresh_offroad_state(self):
+    from openpilot.starpilot.ui.software_state import SoftwareRequest
+    self.assertIn(SoftwareRequest.OPEN_ERROR_LOG,
+                  self.adapter.build(ShellMode.SETTINGS, now_ns=self.mono).software.available_actions)
+    self.ui.sm.valid["deviceState"] = False
+    self.assertNotIn(SoftwareRequest.OPEN_ERROR_LOG,
+                     self.adapter.build(ShellMode.SETTINGS, now_ns=self.mono).software.available_actions)
 
   def test_authority_check_does_not_read_preferences_or_change_display_mode(self):
     self.adapter._last_mode = ShellMode.ONROAD

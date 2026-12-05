@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import sys
 import tempfile
 import time
 import traceback
@@ -11,8 +12,12 @@ from typing import Any
 
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
-from openpilot.starpilot.flm.offroad_worker import OffroadWorker
+from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.flm.training_report import report_path, READ_MAX_BYTES, _report_bounded
+
+REVIEW_FIELDS = ('completed_route', 'vehicle', 'analysis_counts', 'recorded_tracking', 'source_sha256', 'assessment_sha256',
+                'recommendations', 'suggestions', 'suggestion_count', 'source_is_latest', 'latest_recording', 'skipped_routes',
+                'partial_drive', 'partial_segments', 'omitted_segments', 'recommendation_sources', 'recommendation_assessments')
 
 
 class StatusReport:
@@ -23,29 +28,54 @@ class StatusReport:
     self.current: dict[str, Any] = {'status': 'collecting', 'reason': 'waiting_for_completed_drive', 'vehicle': ''}
     self.previous: dict[str, Any] = {}
     self.next_ns = 0
+    self.diagnostics = None
 
-  def set(self, value):
+  def set(self, value, *, diagnostic_value=None):
+    review = value.get('pending_review', self.previous)
+    if value.get('status') == 'unavailable' and not value.get('completed_route') and type(review) is dict and review:
+      diagnostic_value = value if diagnostic_value is None else diagnostic_value
+      value = {**{key: review[key] for key in REVIEW_FIELDS if key in review}, **value,
+               'retained_analysis': False, 'retained_decision': review.get('reason', 'waiting_for_completed_drive')}
     changed = (self.current.get('status'), self.current.get('reason')) != (value.get('status'), value.get('reason'))
     self.current = dict(value)
-    if value.get('completed_route') and value.get('status') != 'fitting':
+    if self.diagnostics is not None:
+      try:
+        self.diagnostics.observe(value if diagnostic_value is None else diagnostic_value)
+      except (OSError, ValueError, TypeError, AttributeError) as error:
+        self.diagnostics.error = f'Diagnostic state could not be recorded: {type(error).__name__}'
+    if value.get('completed_route') and value.get('status') not in ('fitting', 'unavailable'):
       self.previous = dict(value)
     if changed:
       self.next_ns = 0
 
   def analyzing(self, value):
-    # Historical findings survive a new fit. Never carry a saved/current map,
-    # enabled flag or application evidence forward from a previous report.
-    fields = ('completed_route', 'vehicle', 'analysis_counts', 'recorded_tracking', 'source_sha256', 'assessment_sha256',
-              'recommendations', 'suggestions', 'suggestion_count', 'source_is_latest')
-    previous = {key: self.previous[key] for key in fields if key in self.previous}
+    # Keep the last completed findings and saved values readable during a fit.
+    # They are historical display data, never current application or permission.
+    previous = {key: self.previous[key] for key in REVIEW_FIELDS if key in self.previous}
     if previous:
-      previous['retained_decision'] = self.previous.get('reason', 'waiting_for_completed_drive')
-    self.set({**(previous or value), 'status': 'fitting', 'reason': value['reason'], 'retained_analysis': bool(previous)})
+      previous['retained_decision'] = self.previous.get('retained_decision', self.previous.get('reason', 'waiting_for_completed_drive'))
+      if self.previous.get('configuration_state') in ('ready_for_next_drive', 'accepted', 'accepted_after_drive', 'retained_after_drive', 'rolled_back'):
+        for key in ('configuration_state', 'configured_values', 'saved_adjustments', 'qualification_summary'):
+          if key in self.previous:
+            previous[key] = self.previous[key]
+    counts = value.get('analysis_counts', {})
+    if type(counts) is not dict:
+      counts = {}
+    phase = {'loading_parked_analysis': 'preparing', 'analyzing_last_completed_drive': 'reading',
+             'verifying_recorded_drive': 'verifying'}.get(value['reason'], 'checking')
+    progress = value.get('analysis_progress', {'phase': phase,
+      'completed': counts.get('original_segments_reviewed'), 'total': counts.get('original_segments_available')})
+    # Later checking callbacks may omit progress, but belong to the same active recording.
+    if phase == 'checking' and 'analysis_progress' not in value:
+      prior_progress = self.current.get('analysis_progress', {})
+      progress.update({key: prior_progress[key] for key in ('recording_position', 'recording_total') if key in prior_progress})
+    self.set({**(previous or value), 'status': 'fitting', 'reason': value['reason'], 'retained_analysis': bool(previous),
+              'analysis_progress': progress}, diagnostic_value={**value, 'status': 'fitting'})
 
   def restore(self, cache):
     """Recover historical display data, never a current tune or permission."""
     from types import SimpleNamespace
-    from openpilot.starpilot.flm.offroad_worker import _recorded_values, recorded_recommendations
+    from openpilot.starpilot.flm.offroad_worker import _recorded_values, recorded_recommendations, reported_checkpoint
     from openpilot.starpilot.flm.offroad_surface import route_values
 
     try:
@@ -53,6 +83,22 @@ class StatusReport:
       if latest is None or type(latest.get('result')) is not dict:
         return
       result = dict(latest['result'])
+      ordered = []
+      for index, row in enumerate(cache.checkpoints()):
+        value = row['result'].get('pending_review', row['result'])
+        if 'assessment_sha256' not in value:
+          continue
+        document = cache.get(value['assessment_sha256'])
+        source = document['assessment']['route']
+        partial = document['kind'] == 'partial_assessment' and value.get('partial_drive') is True
+        if (document['kind'] != 'completed_assessment' and not partial or source['route_id'] != value.get('completed_route')
+            or source['source_sha256'] != value.get('source_sha256')):
+          raise ValueError('Historical report source changed')
+        stamp = source.get('last_intact_wall_ns') if partial else source.get('completed_wall_ns')
+        if type(stamp) is int and stamp > 0:
+          ordered.append((stamp, index, value))
+      if ordered:
+        result = dict(reported_checkpoint(cache, [value for _, _, value in sorted(ordered, key=lambda row: row[:2], reverse=True)]))
       if result.get('completed_route') and 'recommendations' not in result:
         saved = cache.get(result['assessment_sha256'])
         assessment = saved['assessment']
@@ -86,6 +132,25 @@ class StatusReport:
       return value if type(value) is int and 0 <= value < 2**63 else 0
 
     details: dict[str, Any] = {'Analysis runs while parked': True, 'Next-drive trial is reversible': True, 'Physical road improvement proven': False}
+    progress = value.get('analysis_progress')
+    if value.get('status') == 'fitting' and type(progress) is dict and progress.get('phase') in ('preparing', 'reading', 'verifying', 'checking'):
+      completed, total = progress.get('completed'), progress.get('total')
+      if not (type(completed) is int and type(total) is int and 0 <= completed <= total <= 180 and total > 0):
+        completed = total = None
+      details['Parked analysis progress'] = [progress['phase'], completed, total]
+      position, recordings = progress.get('recording_position'), progress.get('recording_total')
+      if type(position) is int and type(recordings) is int and 0 <= position <= recordings <= 8 and recordings > 0:
+        details['Parked recording queue'] = [position, recordings]
+    if value.get('vehicle_identity') == 'unavailable':
+      details['Recorded vehicle identity'] = 'unavailable'
+    if self.diagnostics is not None and self.diagnostics.error:
+      details['Diagnostic persistence error'] = self.diagnostics.error
+    if value.get('skipped_routes'):
+      details['Skipped recorded drives'] = [list(row) for row in value['skipped_routes'][:16]]
+    if value.get('partial_drive') is True:
+      details['Drive analysis is partial'] = True
+      details['Partial drive segments'] = value['partial_segments']
+      details['Omitted recorded segments'] = value['omitted_segments'][:16]
     for key, title in (('source_sha256', 'Original completed route hash'), ('assessment_sha256', 'Offroad assessment hash')):
       if key in value:
         details[title] = value[key]
@@ -96,6 +161,11 @@ class StatusReport:
       details['Earlier analysis shown while updating'] = value.get('retained_analysis') is True
       details['Completed drive analyzed'] = value['completed_route']
       details['Earlier completed drive reviewed'] = value.get('source_is_latest') is False
+      latest_recording = value.get('latest_recording')
+      if type(latest_recording) is dict:
+        details['Latest completed recording reviewed'] = latest_recording['completed_route']
+        details['Latest recording analysis decision'] = latest_recording['reason']
+        details['Findings retained from earlier drive'] = value['completed_route']
       details['Recorded steering observations'] = count('recorded_tracking')
       reviewed, available = count('original_segments_reviewed'), count('original_segments_available')
       if reviewed and available:
@@ -131,6 +201,10 @@ class StatusReport:
         ][:16]
         details['Recorded suggestion count'] = len(recommendations)
         details['More recorded suggestions omitted'] = False
+        if 'recommendation_sources' in value:
+          details['Recorded suggestion sources'] = value['recommendation_sources']
+        if 'recommendation_assessments' in value:
+          details['Recorded suggestion assessments'] = value['recommendation_assessments']
     proposal = value.get('suggestion')
     if proposal is not None:
       details['Full surface coordinates'] = [[n, proposal['values'][n]] for n in NAMES]
@@ -159,7 +233,7 @@ class StatusReport:
       details['Actual route control timestamp'] = value['actual_control_ns']
       details['Native delivery is not asserted by this status'] = True
     from openpilot.starpilot.flm.fullrate_collector import ControlEvidence
-    from openpilot.starpilot.flm.offroad_surface import REVISION
+    from openpilot.starpilot.flm.offroad_surface import current_revision
 
     control = value.get('actual_control')
     applied = False
@@ -171,7 +245,7 @@ class StatusReport:
       and control.active
       and not (control.manual or control.override or control.fault or control.limited or control.saturated)
       and 0 < control.control_ns <= now <= control.control_ns + 100_000_000
-      and control.route_effect_revision == REVISION
+      and current_revision(control.route_effect_revision)
       and len(control.route_configuration_scope) == 64
       and not control.route_configuration_scope.strip('0123456789abcdef')
     ):
@@ -210,51 +284,166 @@ class StatusReport:
         Path(temporary).unlink(missing_ok=True)
 
 
-def parked_status(sm, params, *, stopped=False, now=None):
+def parked_blocker(sm, params, *, stopped=False, now=None, powered_offroad=None):
   """Same fresh parked physical-state checks as the existing bench supervisor.
 
   Offroad analysis needs current status, not the nominal publication cadence.
   Do not rewrite freq_ok or use this predicate for current Controls authority.
   """
   services = ('deviceState', 'pandaStates', 'peripheralState')
-  if stopped or not params.get_bool('IsOffroad') or params.get_bool('IsEngaged'):
-    return False
-  if not all(sm.seen[k] and sm.alive[k] and sm.valid[k] for k in services):
-    return False
+  if stopped:
+    return 'waiting_for_shutdown_to_finish'
+  if not params.get_bool('IsOffroad'):
+    return 'waiting_for_vehicle_offroad'
+  if params.get_bool('IsEngaged'):
+    return 'waiting_for_controls_to_disengage'
+  for service in services:
+    if not (sm.seen[service] and sm.alive[service] and sm.valid[service]):
+      return 'waiting_for_valid_' + service
   if now is None:
     now = time.monotonic()
-  if any(not 0 <= now - sm.recv_time[k] <= 2.0 for k in services):
-    return False
+  for service in services:
+    if not 0 <= now - sm.recv_time[service] <= 2.0:
+      return 'waiting_for_fresh_' + service
   pandas = sm['pandaStates']
-  return bool(not sm['deviceState'].started and pandas and all(not (p.ignitionLine or p.ignitionCan or p.controlsAllowed or p.faults) for p in pandas))
+  if sm['deviceState'].started:
+    return 'waiting_for_vehicle_to_switch_off'
+  if not pandas:
+    return 'waiting_for_connected_panda_status'
+  if any(p.ignitionLine or p.ignitionCan for p in pandas) and not (
+    powered_offroad is not None and all(str(getattr(p, 'safetyModel', '')) == 'noOutput' for p in pandas) and powered_offroad()
+  ):
+    return 'waiting_for_ignition_off'
+  if any(p.controlsAllowed for p in pandas):
+    return 'waiting_for_panda_controls_to_disarm'
+  if any(p.faults for p in pandas):
+    return 'waiting_for_panda_fault_to_clear'
+  return None
 
 
-def wait_for_parked(sm, params, *, stopped=lambda: False, clock=time.monotonic):
+def parked_status(sm, params, *, stopped=False, now=None):
+  return parked_blocker(sm, params, stopped=stopped, now=now) is None
+
+
+def wait_for_parked(sm, params, *, stopped=lambda: False, clock=time.monotonic, powered_offroad=None,
+                    recover_device_state=False, on_refusal=None):
   """Refresh a lapped subscriber before resuming analysis; never use stale permission."""
-  deadline = clock() + 0.75
+  started = None
+  wait = 0.75
   timeout = 0
   while True:
     sm.update(timeout)
-    if parked_status(sm, params, stopped=stopped(), now=clock()):
+    now = clock()
+    reason = parked_blocker(sm, params, stopped=stopped(), now=now, powered_offroad=powered_offroad)
+    if reason is None:
       return True
-    if (
-      stopped()
-      or not params.get_bool('IsOffroad')
-      or params.get_bool('IsEngaged')
-      or sm['deviceState'].started
-      or any(p.ignitionLine or p.ignitionCan or p.controlsAllowed or p.faults for p in sm['pandaStates'])
-      or clock() >= deadline
+    if started is None:
+      started = now
+    # A late or temporarily invalid device report can overlap another stale feed.
+    # Once recovery starts, keep its original deadline and recheck every parked gate.
+    if recover_device_state and reason in ('waiting_for_fresh_deviceState', 'waiting_for_valid_deviceState'):
+      wait = 2.0
+    abort = None
+    if stopped():
+      abort = 'waiting_for_shutdown_to_finish'
+    elif not params.get_bool('IsOffroad'):
+      abort = 'waiting_for_vehicle_offroad'
+    elif params.get_bool('IsEngaged'):
+      abort = 'waiting_for_controls_to_disengage'
+    elif sm['deviceState'].started:
+      abort = 'waiting_for_vehicle_to_switch_off'
+    elif reason == 'waiting_for_ignition_off' or (
+      powered_offroad is None and any(p.ignitionLine or p.ignitionCan for p in sm['pandaStates'])
     ):
+      abort = 'waiting_for_ignition_off'
+    elif any(p.controlsAllowed for p in sm['pandaStates']):
+      abort = 'waiting_for_panda_controls_to_disarm'
+    elif any(p.faults for p in sm['pandaStates']):
+      abort = 'waiting_for_panda_fault_to_clear'
+    if abort is not None or now - started >= wait:
+      if on_refusal is not None:
+        on_refusal(abort or reason, round((now - started) * 1000), abort is None)
       return False
-    # A lost/invalid/freshness check grants nothing. Wait for an actual new
-    # message and re-run the identical predicate before any analysis continues.
     timeout = 20
 
 
-def main():
+def _hardwared_process(sm, now):
+  if (getattr(sm, 'seen', {}).get('managerState') and sm.valid['managerState'] and sm.alive['managerState']
+      and 0 <= now - sm.recv_time['managerState'] <= 2.0
+      and 0 < sm.logMonoTime['managerState'] and 0 <= now - sm.logMonoTime['managerState'] / 1e9 <= 2.0):
+    return next((process for process in sm['managerState'].processes if process.name == 'hardwared'), None)
+  return None
+
+
+def _device_status_snapshot(sm, hardwared_pid, progress, *, now=None):
+  """Keep relative ages and process state only, once per interrupted attempt."""
+  now = time.monotonic() if now is None else now
+  counts = {}
+  for service, key in (('deviceState', 'device_state'), ('pandaStates', 'panda_states'),
+                       ('peripheralState', 'peripheral_state'), ('managerState', 'manager_state')):
+    receipt = sm.recv_time.get(service, 0.0)
+    if sm.seen.get(service) and 0 < receipt <= now:
+      counts[key + '_receive_age_ms'] = round((now - receipt) * 1000)
+  if sm.seen.get('deviceState'):
+    counts['device_state_valid'] = int(sm.valid['deviceState'])
+    counts['device_state_alive'] = int(sm.alive['deviceState'])
+    stamp = sm.logMonoTime['deviceState'] / 1e9  # hardwared uses CLOCK_MONOTONIC.
+    received = sm.recv_time['deviceState']
+    if 0 < stamp <= now:
+      counts['device_state_message_age_ms'] = round((now - stamp) * 1000)
+    if 0 < stamp <= received <= now:
+      counts['device_state_age_at_receipt_ms'] = round((received - stamp) * 1000)
+  process = _hardwared_process(sm, now)
+  if process is not None:
+    counts['hardwared_running'] = int(process.running)
+    if process.running and process.pid > 0 and hardwared_pid is not None:
+      counts['hardwared_pid_changed'] = int(process.pid != hardwared_pid)
+  if progress is not None:
+    completed, total = progress.get('completed'), progress.get('total')
+    if type(completed) is int and type(total) is int and 0 <= completed <= total <= 180 and total > 0:
+      counts.update(original_segments_reviewed=completed, original_segments_available=total)
+  return counts
+
+
+def run_parked_analysis(worker, report, *, permission_loss=lambda: None):
+  """Advance promptly only after an unreadable input was durably skipped."""
+  from openpilot.starpilot.flm.offroad_route import RouteInputError
+
+  try:
+    report.set(worker.run_once())
+  except (ValueError, OSError, RuntimeError) as error:
+    if (blocker := permission_loss()) is not None:
+      reason, counts = blocker
+      failure = {'status': 'unavailable', 'reason': reason}
+      if counts:
+        report.set(failure, diagnostic_value={**failure, 'analysis_counts': counts})
+      else:
+        report.set(failure)
+      return False
+    if isinstance(error, RouteInputError):
+      cloudlog.warning(
+        'FLM skipped unreadable drive %s: %s; continuing with other drives',
+        error.route_id or 'last local recording', str(error)[:300],
+      )
+    else:
+      traceback.print_exc()
+    try:
+      failure = worker.record_failure(error)
+    except (ValueError, OSError, RuntimeError) as checkpoint_error:
+      traceback.print_exc()
+      failure = {'status': 'unavailable', 'reason': f'Could not record route failure: {checkpoint_error}'[:300]}
+    report.set(failure if failure is not None else {'status': 'unavailable', 'reason': str(error)[:300]})
+    return isinstance(error, RouteInputError) and type(failure) is dict and failure.get('route_skipped') is True
+  return False
+
+
+def _run():
   from openpilot.common.hardware.hw import Paths
+  from openpilot.starpilot.drive_state.evidence import PhysicalSource
+  from openpilot.starpilot.drive_state.owner import DriveStateOwner, Mode
   from openpilot.starpilot.flm.offroad_cache import directory_for_params
-  from openpilot.starpilot.flm.offroad_source import record_drive
+  from openpilot.starpilot.flm.diagnostic_state import ACTIVE, DiagnosticState
+  from openpilot.starpilot.storage import starpilot_storage_root
 
   params = Params()
   stopped = False
@@ -263,43 +452,63 @@ def main():
     nonlocal stopped
     stopped = True
 
-  previous = signal.signal(signal.SIGTERM, stop)
+  previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
   sm = None
+  restart = False
   report = StatusReport()
   try:
-    sm = messaging.SubMaster(['deviceState', 'pandaStates', 'peripheralState'])
+    report.diagnostics = DiagnosticState(params)
+    from openpilot.starpilot.flm.offroad_source import record_drive
+
+    sm = messaging.SubMaster(['deviceState', 'pandaStates', 'peripheralState', 'managerState'])
+    drive_state = DriveStateOwner(params, starpilot_storage_root() / 'drive-state')
+    physical = PhysicalSource(sm)
+
+    def powered_offroad():
+      return drive_state.snapshot().mode is Mode.OFFROAD and physical.update_ready(params.get_bool('IsOffroad'))
 
     def parked():
-      return wait_for_parked(sm, params, stopped=lambda: stopped)
+      return wait_for_parked(sm, params, stopped=lambda: stopped, powered_offroad=powered_offroad)
+
+    def blocker():
+      return parked_blocker(sm, params, stopped=stopped, powered_offroad=powered_offroad) or 'waiting_for_parked_permission'
+
+    interrupted = None
+    hardwared_pid = None
+
+    def record_refusal(reason, wait_ms, timed_out):
+      nonlocal interrupted
+      if interrupted is not None:
+        return
+      counts = _device_status_snapshot(sm, hardwared_pid, report.current.get('analysis_progress'))
+      counts.update(parked_wait_ms=wait_ms, parked_wait_timed_out=int(timed_out))
+      if reason in ('waiting_for_fresh_deviceState', 'waiting_for_valid_deviceState'):
+        counts['parked_interrupted_wall_ns'] = time.time_ns()
+      interrupted = reason, counts
 
     def permitted():
-      okay = parked()
+      allowed = wait_for_parked(sm, params, stopped=lambda: stopped, powered_offroad=powered_offroad,
+                                recover_device_state=True, on_refusal=record_refusal)
       report.publish()
-      return okay
+      return allowed
+
+    def last_blocker():
+      return interrupted
+
+    def on_progress(progress):
+      reason = {'verifying': 'verifying_recorded_drive', 'checking': 'checking_recorded_steering_recommendations'}.get(
+        progress['phase'], 'analyzing_last_completed_drive')
+      report.analyzing({'status': 'fitting', 'reason': reason, 'analysis_progress': progress})
+      report.publish()
 
     cache = directory_for_params(params)
-    worker = OffroadWorker(
-      params,
-      Paths.log_root(),
-      cache,
-      permitted=permitted,
-      on_analysis=lambda: report.analyzing({'status': 'fitting', 'reason': 'analyzing_last_completed_drive'}),
-      on_assessment=lambda a: report.analyzing(
-        {
-          'status': 'fitting',
-          'reason': 'checking_recorded_steering_recommendations',
-          'completed_route': a.receipt.route_id,
-          'vehicle': str(a.cp.carFingerprint),
-          'analysis_counts': dict(a.counts),
-          'recorded_tracking': a.recorded_tracking,
-        }
-      ),
-      on_recommendations=lambda value: report.set({**value, 'status': 'fitting', 'reason': 'checking_recorded_steering_recommendations'}),
-    )
-    report.restore(worker.cache)
+    worker = None
     next_analysis = 0.0
     while not stopped:
       if not params.get_bool('IsOffroad'):
+        if worker is not None:
+          restart = True
+          break
         report.set({'enabled': True, 'status': 'collecting', 'reason': 'recording_for_offroad_analysis'})
         record_drive(
           params,
@@ -318,26 +527,83 @@ def main():
             report.publish(),
           ),
         )
-      elif parked() and time.monotonic() >= next_analysis:
+      elif not parked():
+        if not stopped and params.get_bool('IsOffroad'):
+          reason = blocker()
+          if report.current.get('reason') != reason:
+            report.set({'status': 'collecting', 'reason': reason})
+      elif time.monotonic() >= next_analysis:
+        if worker is None:
+          report.analyzing({'status': 'fitting', 'reason': 'loading_parked_analysis'})
+          report.publish()
+          from openpilot.starpilot.flm.offroad_worker import OffroadWorker
+
+          worker = OffroadWorker(
+            params,
+            Paths.log_root(),
+            cache,
+            permitted=permitted,
+            on_analysis=lambda: report.analyzing({'status': 'fitting', 'reason': 'analyzing_last_completed_drive'}),
+            on_progress=on_progress,
+            on_assessment=lambda a: report.analyzing(
+              {
+                'status': 'fitting',
+                'reason': 'checking_recorded_steering_recommendations',
+                'completed_route': a.receipt.route_id,
+                'vehicle': str(a.cp.carFingerprint),
+                'analysis_counts': dict(a.counts),
+                'recorded_tracking': a.recorded_tracking,
+              }
+            ),
+            on_recommendations=lambda value: report.analyzing({**value, 'reason': 'checking_recorded_steering_recommendations'}),
+          )
+          report.restore(worker.cache)
         next_analysis = time.monotonic() + 10.0
-        try:
-          report.set(worker.run_once())
-        except (ValueError, OSError, RuntimeError) as error:
-          traceback.print_exc()
-          failure = worker.record_failure(error)
-          report.set(failure if failure is not None else {'status': 'unavailable', 'reason': str(error)[:300]})
+        interrupted = None
+        hardwared = _hardwared_process(sm, time.monotonic())
+        hardwared_pid = hardwared.pid if hardwared is not None and hardwared.running and hardwared.pid > 0 else None
+        if run_parked_analysis(worker, report, permission_loss=last_blocker):
+          next_analysis = time.monotonic()
       report.publish()
       if not stopped:
         time.sleep(0.05)
+  except Exception as error:
+    report.set({'status': 'unavailable', 'reason': f'{type(error).__name__}: {error}'[:300]})
+    report.publish()
+    raise
   finally:
-    signal.signal(signal.SIGTERM, previous)
-    if sm is not None:
-      for sock in sm.sock.values():
-        close = getattr(sock, 'close', None)
-        if close is not None:
-          close()
+    diagnostics = getattr(report, 'diagnostics', None)
+    if diagnostics is not None and diagnostics.state['current'] is not None and diagnostics.state['current']['stage'] in ACTIVE:
+      diagnostics.observe({'status': 'unavailable', 'reason': 'analysis_interrupted_by_shutdown'})
+    try:
+      if sm is not None:
+        for sock in sm.sock.values():
+          close = getattr(sock, 'close', None)
+          if close is not None:
+            close()
+    finally:
+      for sig, handler in previous.items():
+        signal.signal(sig, handler)
+  return restart and not stopped
+
+
+_CLEAN_IMAGE = '--flm-clean-image'
+
+
+def _clean_image():
+  # Release both the manager's inherited heap and every parked allocation.
+  # Reuse its launcher to retain crash/logging setup and the tracked PID.
+  code = "from openpilot.system.manager.process import launcher; launcher('openpilot.starpilot.flm.offroad_daemon', 'steerlearnerd')"
+  os.execv(sys.executable, [sys.executable, '-c', code, _CLEAN_IMAGE])
+
+
+def main():
+  if sys.argv[-1:] != [_CLEAN_IMAGE]:
+    _clean_image()
+    return
+  if _run():
+    _clean_image()
 
 
 if __name__ == '__main__':
   main()
-

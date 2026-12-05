@@ -9,7 +9,7 @@ from openpilot.selfdrive.car.card import Car
 from openpilot.selfdrive.car.tests.publication_fixture import initialize_publication_sources
 from openpilot.selfdrive.car.cruise import CRUISE_LONG_PRESS, VCruiseHelper
 from openpilot.selfdrive.car.tests.test_hyundai_aol import candidate
-from openpilot.starpilot.controllers.wheel_actions import ACTIONS, KEYS, WheelConsumer, WheelPublisher, capture
+from openpilot.starpilot.controllers.wheel_actions import ACTIONS, KEYS, SCREEN_OFF_ACTION, WheelConsumer, WheelPublisher, capture
 
 
 TYPE = car.CarState.ButtonEvent.Type
@@ -53,7 +53,8 @@ def context(tmp_path):
 
 def test_exact_catalog_and_missing_vs_saved_off(context):
   params, _ = context
-  assert sorted(ACTIONS.values()) == list(range(15))
+  assert sorted(ACTIONS.values()) == list(range(16))
+  assert ACTIONS["Toggle Screen Off"] == SCREEN_OFF_ACTION
   assert len(KEYS) == 15
   assert capture(params)['DistanceButtonControl'] == 1
   assert capture(params)['LongDistanceButtonControl'] == 5
@@ -62,7 +63,23 @@ def test_exact_catalog_and_missing_vs_saved_off(context):
   assert capture(params)['DistanceButtonControl'] == 0
 
 
-@pytest.mark.parametrize('key,code', [('DistanceButtonControl', code) for code in (1, 2, 5, 6, 7, 8, 11, 12, 13, 14)])
+def test_screen_off_is_directly_assignable_without_longitudinal_control(context):
+  from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
+  from openpilot.starpilot.ui.wheel_feature import PREFIX, WheelFeature
+
+  params, cp = context
+  owner = NS(params=params, vehicle_params=lambda: cp, configuration_vehicle=lambda: False,
+             configuration_longitudinal=lambda: False, longitudinal_available=lambda: False,
+             authority=lambda _: True)
+  wheel = WheelFeature(owner)
+  key = 'DistanceButtonControl'
+  assert 'Toggle Screen Off' in wheel.choices(key)
+  request = FeatureSettingsRequest(PREFIX + key, None, 'Toggle Screen Off', capability=wheel.capability())
+  assert wheel.apply(request)
+  assert capture(params)[key] == SCREEN_OFF_ACTION
+
+
+@pytest.mark.parametrize('key,code', [('DistanceButtonControl', code) for code in (1, 2, 5, 6, 7, 8, 11, 12, 13, 14, SCREEN_OFF_ACTION)])
 def test_real_distance_short_delivers_once_and_claims_serialized_release(context, key, code):
   params, cp = context
   params.put(key, code, block=True)
@@ -133,3 +150,44 @@ def test_actual_card_published_distance_off_cannot_trigger_unconditional_persona
   serialized = next(messaging.log_from_bytes(raw).carState for name, raw in instance.pm.events if name == 'carState')
   assert len(serialized.buttonEvents) == 0
   assert len(physical.buttonEvents) == 1
+
+
+def test_idle_heartbeat_does_not_read_button_files(context, monkeypatch):
+  from openpilot.starpilot.controllers import wheel_actions
+  params, cp = context
+  owner = WheelPublisher(params)
+  owner.observe(params, cp, state(), now_ns=NOW, drive_id=DRIVE)
+
+  def forbidden_read(_):
+    raise AssertionError("Idle heartbeat blocked on button settings")
+
+  monkeypatch.setattr(wheel_actions, "capture", forbidden_read)
+  assert owner.observe(params, cp, state(), now_ns=NOW + 2_000_000_000, drive_id=DRIVE) == (("", 0),)
+
+
+def test_idle_mapping_change_is_checked_before_a_new_press(context):
+  params, cp = context
+  owner = WheelPublisher(params)
+  owner.observe(params, cp, state(), now_ns=NOW, drive_id=DRIVE)
+  params.put("DistanceButtonControl", 8, block=True)
+  owner.observe(params, cp, state(), now_ns=NOW + 2_000_000_000, drive_id=DRIVE)
+  assert not any(action for _, action in owner.observe(params, cp, state(True), now_ns=NOW + 2_010_000_000, drive_id=DRIVE))
+  assert owner.mapping is not None
+  assert owner.mapping["DistanceButtonControl"] == 8
+  owner.observe(params, cp, state(False), now_ns=NOW + 2_020_000_000, drive_id=DRIVE)
+  owner.observe(params, cp, state(True), now_ns=NOW + 2_030_000_000, drive_id=DRIVE)
+  assert owner.observe(params, cp, state(False), now_ns=NOW + 2_040_000_000, drive_id=DRIVE) == (("DistanceButtonControl", 8),)
+
+
+def test_held_button_keeps_periodic_revocation_checks(context):
+  params, cp = context
+  owner = WheelPublisher(params)
+  owner.observe(params, cp, state(), now_ns=NOW, drive_id=DRIVE)
+  owner.observe(params, cp, state(True), now_ns=NOW + 10_000_000, drive_id=DRIVE)
+  params.put("DistanceButtonControl", 0, block=True)
+  params.put("LongDistanceButtonControl", 0, block=True)
+  commands = owner.observe(params, cp, state(), now_ns=NOW + 1_020_000_000, drive_id=DRIVE)
+  assert not any(action for _, action in commands)
+  assert not owner.tracker.distance_held
+  assert owner.mapping is not None
+  assert owner.mapping["LongDistanceButtonControl"] == 0

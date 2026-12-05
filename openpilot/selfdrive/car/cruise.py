@@ -15,6 +15,7 @@ V_CRUISE_MIN = 8
 V_CRUISE_MAX = 145
 V_CRUISE_UNSET = 255
 V_CRUISE_INITIAL = 40
+LOW_SPEED_CRUISE_ON_SET = "LowSpeedCruiseOnSet"
 IMPERIAL_INCREMENT = round(CV.MPH_TO_KPH, 1)  # round here to avoid rounding errors incrementing set speed
 
 ButtonEvent = car.CarState.ButtonEvent
@@ -87,7 +88,15 @@ def slc_target_kph(target_mps: float, is_metric: bool) -> float:
 class VCruiseHelper:
   def __init__(self, CP):
     self.CP = CP
+    from opendbc.car.hyundai.software_cruise import selected as hyundai_software_selected
+    self.hyundai_software_cruise = hyundai_software_selected(CP)
+    # Tesla Model 3/Y with Comma can set speed on Tesla dashboard on: the comma owns SET and the car's is scrolled to
+    # match. Card keeps this current from the saved switch (speed_limits/tesla_set_speed_card.py).
+    self.tesla_set_speed = False
+    self.tesla_pedal_hold = False  # After an accelerator override: Hold the speed you reached, applied by card there
+    self.slc_pcm = False  # live Speed Limit Controller writes SET on that Tesla
     self.intervals = CruiseIntervals()
+    self.low_speed_on_set = False
     self.v_cruise_kph = V_CRUISE_UNSET
     self.v_cruise_cluster_kph = V_CRUISE_UNSET
     self.v_cruise_kph_last = 0
@@ -102,6 +111,7 @@ class VCruiseHelper:
     self.slc_released_suppressed = False
     self.slc_wheel_press: SlcWheelContext | None = None
     self.slc_wheel_tap: SlcWheelContext | None = None
+    self.slc_stop_kph: float | None = None  # SLC's limit plus offset; a step never skips over it
 
   @property
   def v_cruise_initialized(self):
@@ -110,8 +120,9 @@ class VCruiseHelper:
   def update_v_cruise(self, CS, enabled, is_metric, slc_pending: SlcPendingConfirmation | None = None, *,
                       slc_enabled: bool = False, wheel_context: SlcWheelContext | None = None):
     from opendbc.car.subaru.software_cruise import selected as subaru_software_selected
-    subaru_software = subaru_software_selected(self.CP)
-    software_cruise = not self.CP.pcmCruise or subaru_software
+    stock_software = subaru_software_selected(self.CP) or self.hyundai_software_cruise or self.tesla_set_speed
+    software_cruise = not self.CP.pcmCruise or stock_software
+    self.slc_pcm = bool(slc_enabled and self.tesla_set_speed)
     self.slc_cruise_change = None
     self.slc_consumed_button = None
     self.slc_released_suppressed = False
@@ -143,7 +154,7 @@ class VCruiseHelper:
 
     if CS.cruiseState.available:
       if software_cruise:
-        if subaru_software and (not enabled or not self.v_cruise_initialized):
+        if stock_software and (not enabled or not self.v_cruise_initialized):
           stock_kph = CS.cruiseState.speed * CV.MS_TO_KPH
           self.v_cruise_kph = stock_kph if 0 < stock_kph < V_CRUISE_UNSET else V_CRUISE_UNSET
         self._update_v_cruise_non_pcm(CS, enabled, is_metric)
@@ -264,8 +275,8 @@ class VCruiseHelper:
   def adjust_v_cruise(self, button_type, CS, is_metric: bool, *, long_press: bool = False) -> bool:
     """Apply the normal software cruise step without synthesizing button events."""
     from opendbc.car.subaru.software_cruise import selected as subaru_software_selected
-    subaru_software = subaru_software_selected(self.CP)
-    if ((self.CP.pcmCruise and not subaru_software) or button_type not in (ButtonType.accelCruise, ButtonType.decelCruise) or
+    stock_software = subaru_software_selected(self.CP) or self.hyundai_software_cruise or self.tesla_set_speed
+    if ((self.CP.pcmCruise and not stock_software) or button_type not in (ButtonType.accelCruise, ButtonType.decelCruise) or
         not 0 < self.v_cruise_kph < V_CRUISE_UNSET or
         (button_type == ButtonType.accelCruise and CS.cruiseState.standstill)):
       return False
@@ -279,6 +290,9 @@ class VCruiseHelper:
       self.v_cruise_kph = CRUISE_NEAREST_FUNC[button_type](display_speed / interval) * interval * (1. if is_metric else CV.MPH_TO_KPH)
     else:
       self.v_cruise_kph += v_cruise_delta * CRUISE_INTERVAL_SIGN[button_type]
+    stop = self.slc_stop_kph
+    if stop is not None and min(previous_kph, self.v_cruise_kph) < stop < max(previous_kph, self.v_cruise_kph):
+      self.v_cruise_kph = stop
 
     # If set is pressed while overriding, clip cruise speed to minimum of vEgo
     if CS.gasPressed and button_type in (ButtonType.decelCruise, ButtonType.setCruise):
@@ -318,8 +332,9 @@ class VCruiseHelper:
     if (not self.CP.openpilotLongitudinalControl or slc_target_mps is None or type(slc_target_mps) not in (int, float) or
         not math.isfinite(slc_target_mps) or not V_CRUISE_MIN / 3.6 - 1e-5 <= slc_target_mps <= V_CRUISE_MAX / 3.6 + 1e-5):
       slc_target_mps = None
-    # Native cruise owns PCM SET, including when SLC supplies a planner cap.
-    if self.CP.pcmCruise:
+    # Native cruise owns PCM SET, including when SLC supplies a planner cap. On a Tesla where SLC writes SET (slc_pcm),
+    # engaging starts SET at the current limit.
+    if self.CP.pcmCruise and (not self.slc_pcm or slc_target_mps is None):
       return False
     # A car-owned acknowledgment can outlive the physical button event.
     if resume is None:
@@ -327,7 +342,7 @@ class VCruiseHelper:
       resume = (0 < self.pending_resume_ns and 0 <= age <= 500_000_000) or any(
         b.type in (ButtonType.accelCruise, ButtonType.resumeCruise) for b in CS.buttonEvents)
     self.pending_resume_ns = 0
-    if resume and self.v_cruise_initialized:
+    if resume and self.v_cruise_initialized and not (self.slc_pcm and slc_target_mps is not None):
       self.v_cruise_kph = self.v_cruise_kph_last
       self.v_cruise_cluster_kph = self.v_cruise_kph
       return False
@@ -337,7 +352,10 @@ class VCruiseHelper:
     elif keep_speed and CS.vEgo * CV.MS_TO_KPH >= V_CRUISE_MIN:
       self.v_cruise_kph = int(round(np.clip(CS.vEgo * CV.MS_TO_KPH, V_CRUISE_MIN, V_CRUISE_MAX)))
     else:
-      self.v_cruise_kph = int(round(np.clip(max(CS.vEgo * CV.MS_TO_KPH, validated_initial_cruise_speed(initial_speed)), V_CRUISE_INITIAL, V_CRUISE_MAX)))
+      floor = validated_initial_cruise_speed(initial_speed)
+      if self.low_speed_on_set and math.isfinite(self.CP.minEnableSpeed):
+        floor = max(V_CRUISE_MIN, math.ceil(self.CP.minEnableSpeed * CV.MS_TO_KPH))
+      self.v_cruise_kph = int(round(np.clip(CS.vEgo * CV.MS_TO_KPH, floor, V_CRUISE_MAX)))
 
     self.v_cruise_cluster_kph = self.v_cruise_kph
     return False

@@ -156,6 +156,8 @@ VOLT_ONE_PEDAL_WORDS = {start + index: word for start in (0xD100, 0xD110)
 
 def gm_control_word(cp: CarParams) -> int:
   word = int(cp.safetyConfigs[0].safetyParam)
+  if word == 0xE900 and cp.carFingerprint == CAR.BUICK_ENVISION_SDGM:
+    return 0x1001
   if word in VOLT_ONE_PEDAL_WORDS:
     index = word - (0xD110 if word >= 0xD110 else 0xD100)
     identity = (CAR.CHEVROLET_VOLT if index < 2 else CAR.CHEVROLET_VOLT_ASCM if index < 6 else
@@ -324,7 +326,8 @@ def is_lacrosse_gateway_profile(cp: CarParams) -> bool:
 
 
 def is_gm_auto_hold(cp: CarParams) -> bool:
-  return ((is_volt_gateway_longitudinal(cp) or is_volt_ascm_longitudinal(cp) or is_volt_camera_longitudinal(cp) or
+  return (getattr(cp, 'openpilotLongitudinalControl', False) and
+          (is_volt_gateway_longitudinal(cp) or is_volt_ascm_longitudinal(cp) or is_volt_camera_longitudinal(cp) or
            is_volt_sdgm_profile(cp, longitudinal=True) or is_volt_camera_removed(cp, longitudinal=True) or
            is_lacrosse_gateway_profile(cp) and cp.openpilotLongitudinalControl) and
           gm_control_word(cp) in (0x4084, 0xC084, 0x4287, 0x4687, 0x4A87, 0x4E87, 0x4087, 0x5087, 0x5487,
@@ -356,6 +359,8 @@ VOLT_ASCM_ALLOWED_FLAGS = VOLT_ASCM_REQUIRED_FLAGS | VOLT_ASCM_OPTIONAL_FLAGS
 def is_volt_ascm_longitudinal(cp: CarParams) -> bool:
   """Admit the exact ASCM Volt longitudinal and physical interceptor configurations."""
   try:
+    if cp.brand != 'gm' or cp.carFingerprint != CAR.CHEVROLET_VOLT_ASCM:
+      return False
     profile = camera_acc_pedal_profile(cp)
     if profile is not None and profile.topology == "ascm":
       return profile.longitudinal
@@ -470,8 +475,9 @@ def volt_sdgm_accepted_accel_max(cp: CarParams, speed: float) -> float:
 
 
 def is_volt_longitudinal(cp: CarParams) -> bool:
-  return (is_volt_gateway_longitudinal(cp) or is_volt_ascm_longitudinal(cp) or is_volt_camera_longitudinal(cp) or
-          is_volt_sdgm_profile(cp, longitudinal=True) or is_volt_camera_removed(cp, longitudinal=True))
+  return (getattr(cp, 'openpilotLongitudinalControl', False) and
+          (is_volt_gateway_longitudinal(cp) or is_volt_ascm_longitudinal(cp) or is_volt_camera_longitudinal(cp) or
+          is_volt_sdgm_profile(cp, longitudinal=True) or is_volt_camera_removed(cp, longitudinal=True)))
 
 
 def is_volt_gateway_alternate_brake(cp: CarParams) -> bool:
@@ -560,6 +566,11 @@ class CAR(Platforms):
   )
   GMC_ACADIA_ASCM = GMPlatformConfig(
     [GMCommunityCarDocs("GMC Acadia (ASCM Harness) 2018")], GMC_ACADIA.specs,
+  )
+  BUICK_ENVISION_SDGM = GMPlatformConfig(
+    [GMCommunityCarDocs("Buick Envision (CN SDGM Retrofit) 2016", "Custom cross-flashed ADAS stack and SDGM harness")],
+    GMCarSpecs(mass=1800, wheelbase=2.75, steerRatio=15.6, centerToFrontRatio=0.41),
+    dbc_dict={Bus.pt: 'gm_global_a_powertrain_envision', Bus.radar: 'gm_global_a_object', Bus.chassis: 'gm_global_a_chassis'},
   )
   BUICK_LACROSSE = GMPlatformConfig(
     [GMCommunityCarDocs("Buick LaCrosse (OBD-II Harness) 2017-19", "Driver Confidence Package 2")],
@@ -846,7 +857,7 @@ SDGM_STOCK_CAR = {
   CAR.CHEVROLET_BLAZER, CAR.CHEVROLET_MALIBU_SDGM,
 }
 SDGM_CANCEL_PT_CAR = {CAR.CADILLAC_XT4, CAR.CADILLAC_XT5, CAR.CADILLAC_XT6, CAR.BUICK_BABYENCLAVE}
-SDGM_CAR = {CAR.CADILLAC_XT4, CAR.CHEVROLET_VOLT_2019, CAR.CHEVROLET_TRAVERSE} | SDGM_STOCK_CAR
+SDGM_CAR = {CAR.BUICK_ENVISION_SDGM, CAR.CADILLAC_XT4, CAR.CHEVROLET_VOLT_2019, CAR.CHEVROLET_TRAVERSE} | SDGM_STOCK_CAR
 
 CC_GATEWAY_STOCK_CAR = {
   CAR.CADILLAC_CT6_CC, CAR.CADILLAC_XT4_CC, CAR.CADILLAC_XT5_CC,
@@ -940,6 +951,11 @@ def is_bolt_pedal_profile(cp, *, stock_only=False):
   return _bolt_pedal_profile(cp, stock_only=stock_only)
 
 
+def bolt_pedal_in_drive_requires_low(cp, gear):
+  return (gear == 'drive' and getattr(cp, 'carFingerprint', None) in (CAR.CHEVROLET_BOLT_CC_2017, CAR.CHEVROLET_BOLT_CC_2018_2021) and
+          is_bolt_pedal_profile(cp))
+
+
 @cached_config
 def _bolt_pedal_profile(cp, *, stock_only=False):
   """Exact selected interceptor profile, including its startup authority reduction."""
@@ -1000,6 +1016,9 @@ ORDINARY_SDGM_CAR = SDGM_CAR - {CAR.CHEVROLET_VOLT_2019}
 def is_ordinary_sdgm_profile(cp, *, longitudinal):
   """Exact ordinary SDGM source and authority selection."""
   try:
+    envision = cp.carFingerprint == CAR.BUICK_ENVISION_SDGM
+    if envision and (longitudinal or cp.alphaLongitudinalAvailable or int(cp.safetyConfigs[0].safetyParam) != 0xE900):
+      return False
     required = int(GMSafetyFlags.HW_CAM | GMSafetyFlags.SDGM)
     if longitudinal:
       required |= int(GMSafetyFlags.HW_CAM_LONG)
@@ -1013,7 +1032,7 @@ def is_ordinary_sdgm_profile(cp, *, longitudinal):
             cp.openpilotLongitudinalControl == longitudinal and cp.pcmCruise != longitudinal and
             (not longitudinal or cp.alphaLongitudinalAvailable) and
             len(configs) == 1 and configs[0].safetyModel == CarParams.SafetyModel.gm and
-            int(configs[0].safetyParam) & ~optional == required)
+            (gm_control_word(cp) if envision else int(configs[0].safetyParam)) & ~optional == required)
   except (AttributeError, IndexError, TypeError, ValueError):
     return False
 
@@ -1041,6 +1060,20 @@ def is_silverado_cc_stock_profile(cp):
 
 ORDINARY_CC_CAR = CC_GATEWAY_STOCK_CAR - {CAR.CHEVROLET_SILVERADO_CC}
 ORDINARY_CC_WORD = 0xC160
+
+def is_ordinary_cc_stock_profile(cp):
+  """Conventional cruise retains the stock owner when speed control is disabled."""
+  try:
+    return (cp.brand == 'gm' and cp.carFingerprint in ORDINARY_CC_CAR and
+            cp.networkLocation == CarParams.NetworkLocation.gateway and
+            cp.transmissionType == CarParams.TransmissionType.automatic and cp.radarUnavailable and
+            cp.pcmCruise and not cp.openpilotLongitudinalControl and not cp.alphaLongitudinalAvailable and
+            not cp.passive and not cp.dashcamOnly and not cp.notCar and control_flags(cp) == 0 and
+            len(cp.safetyConfigs) == 1 and cp.safetyConfigs[0].safetyModel == CarParams.SafetyModel.gm and
+            int(cp.safetyConfigs[0].safetyParam) == int(GMSafetyFlags.NO_ACC))
+  except (AttributeError, IndexError, TypeError, ValueError):
+    return False
+
 
 MALIBU_CC_F1_WORD = 0xC161
 MALIBU_CC_F1_STOCK_WORD = 0xC162
@@ -1150,7 +1183,7 @@ def volt_camera_pedal_word(profile, auto_hold: bool, one_pedal: bool) -> int:
 
 def camera_acc_pedal_profile(cp):
   try:
-    if cp.brand != 'gm' or cp.carFingerprint not in CAMERA_ACC_PEDAL_CAR:
+    if cp.brand != 'gm' or not int(cp.flags) & _GM_PEDAL_LONG_FLAG or cp.carFingerprint not in CAMERA_ACC_PEDAL_CAR:
       return None
     if len(cp.safetyConfigs) != 1:
       return None
@@ -1301,6 +1334,8 @@ MALIBU_HYBRID_SOURCES = {0x184: 8, 0x34A: 5, 0x348: 5, 0x1E1: 7, 0x1C4: 8,
 
 def malibu_hybrid_profile(cp):
   try:
+    if cp.brand != 'gm' or cp.carFingerprint != CAR.CHEVROLET_MALIBU_HYBRID_CC:
+      return None
     if len(cp.safetyConfigs) != 1:
       return None
     profile = MALIBU_HYBRID_PROFILES.get(int(cp.safetyConfigs[0].safetyParam))

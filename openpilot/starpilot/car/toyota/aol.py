@@ -28,12 +28,6 @@ AOL_WORDS = frozenset((
 
 SECOC_TORQUE_CARS = frozenset((CAR.TOYOTA_SIENNA_4TH_GEN, CAR.TOYOTA_RAV4_PRIME, CAR.TOYOTA_YARIS))
 RADAR_TORQUE_CARS = frozenset((CAR.TOYOTA_CHR_TSS2, CAR.TOYOTA_RAV4_TSS2_2022))
-CAMERA_TORQUE_CARS = frozenset((
-  CAR.TOYOTA_ALPHARD_TSS2, CAR.TOYOTA_AVALON_TSS2, CAR.TOYOTA_CAMRY_TSS2, CAR.TOYOTA_COROLLA_TSS2,
-  CAR.TOYOTA_HIGHLANDER_TSS2, CAR.TOYOTA_PRIUS_TSS2, CAR.TOYOTA_RAV4_TSS2, CAR.TOYOTA_MIRAI,
-  CAR.LEXUS_ES_TSS2, CAR.LEXUS_NX_TSS2, CAR.LEXUS_LC_TSS2, CAR.LEXUS_RX_TSS2,
-  CAR.LEXUS_IS_TSS2, CAR.LEXUS_RC_TSS2,
-))
 
 
 def secoc_qualified(cp, *, marked_only=False):
@@ -155,6 +149,9 @@ def qualified(cp, *, marked_only=False):
   from opendbc.car.toyota.prius_longitudinal import configured as prius_filter_configured
   if cp is not None and prius_filter_configured(cp):
     return cp.alternativeExperience in ((32,) if marked_only else (0, 32))
+  from opendbc.car.toyota.interface import CAMERA_TORQUE_CARS, camera_stock_acc_supported
+  if camera_stock_acc_supported(cp) and not cp.openpilotLongitudinalControl:
+    return cp.alternativeExperience in ((32,) if marked_only else (0, 32))
   if (cp is None or cp.brand != 'toyota' or cp.carFingerprint not in CAMERA_TORQUE_CARS | RADAR_TORQUE_CARS or
       cp.notCar or cp.passive or cp.dashcamOnly or not cp.pcmCruise or
       (cp.carFingerprint not in RADAR_TORQUE_CARS and not cp.openpilotLongitudinalControl) or
@@ -272,3 +269,21 @@ def held_lateral_pedal(owner, cs):
     isfinite(cs.vEgoRaw) and isfinite(cs.vEgo) and
     (not cs.brakePressed or cs.standstill or cs.vEgo >= settings.pause_brake_mps) and
     not cs.seatbeltUnlatched and not physical_cancel(cs, owner.CP))
+
+
+def healthy_gas_transport_native(sm, cp, cs, session, now_ns):
+  """Retain established LAT intent during gas override; never grant LONG."""
+  from math import isfinite
+  from openpilot.starpilot.nostalgia import physical_cancel
+  from openpilot.starpilot.aol.transport_pause import _healthy_transport_native
+  if (not qualified(cp, marked_only=True) or not cp.openpilotLongitudinalControl or
+      not cs.gasPressed or cs.brakePressed or cs.regenBraking or not cs.cruiseState.available or
+      not cs.cruiseState.enabled or cs.accFaulted or cs.vehicleSensorsInvalid or cs.steeringDisengage or
+      cs.doorOpen or cs.seatbeltUnlatched or physical_cancel(cs, cp) or
+      cs.gearShifter not in (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.sport,
+                             structs.CarState.GearShifter.low, structs.CarState.GearShifter.brake) or
+      not isfinite(cs.vEgo) or not isfinite(cs.vEgoRaw)):
+    return None
+  native = _healthy_transport_native(sm, cp, cs, session, now_ns, require_longitudinal=False)
+  return native if (native is not None and native.pandaInventory and native.requestedLateral and
+    native.lateralAllowed and native.requestedLongitudinal and not native.longitudinalAllowed) else None

@@ -14,7 +14,9 @@ Trung's D-numbers and STATUS items refer to his branch's DECISIONS.md / STATUS.m
 """
 import math
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import TypedDict
 
 from opendbc.can import CANParser
 from opendbc.car import Bus, structs
@@ -319,7 +321,7 @@ BOSCH_A_NEWBORN_RANGE_PUBLISH = False
 # +9.3/+15.3/+12.6 m/s (consistent with saturation, not with a sentinel), track 62 is 22 sweeps spread over 2 min
 # (no usable fit). Too few to decide, so raw 1728 is still decoded as a measured +12.0 rail.
 # False restores the decoder before this change (replays and tests).
-BOSCH_A_U11_FLOOR_UNMEASURED = True
+BOSCH_A_U11_FLOOR_UNMEASURED: bool = True
 
 # Seeding the first trusted sweep's history from the newborn run (samples, range_anchor, last_trusted_vrel) is off.
 # Replay, 00000284 22:36.7 track 17: the newborn run was a 0.6 s range burst 88.7 -> 79.9 m (published fit -4.8 ->
@@ -650,6 +652,16 @@ def _bosch_a_trailing_fit_window(run: list) -> list:
 BOSCH_A_COAST_FIT_WINDOW_S = 1.0
 
 
+def _bosch_a_trim_run(run: list) -> None:
+  if BOSCH_A_COAST_FIT_WINDOW_S <= 0 or not run:
+    return
+  # Keep the original start time, recent fit window, and its preceding sample.
+  start = 1
+  while start < len(run) - BOSCH_A_REANCHOR_WINDOW and run[start][0] < run[-1][0] - BOSCH_A_COAST_FIT_WINDOW_S:
+    start += 1
+  del run[1:max(1, start - 1)]
+
+
 def _bosch_a_coast_vrel(track, rail_interval: bool, range_bound: bool = False, v_ego: float | None = None) -> float:
   """The vRel a coast publishes. Off (pre-D-063): the last trusted vRel, verbatim. With the rail interval on
   (D-063 addendum, STATUS 92): the same value bounded to within BOSCH_A_VREL_RATE_CHECK_MAX_DISAGREEMENT_MPS of
@@ -701,8 +713,17 @@ def _bosch_a_coast_vrel(track, rail_interval: bool, range_bound: bool = False, v
 
 def _create_bosch_a_can_parser(CP):
   messages = [(addr, BOSCH_A_FREQ_HZ) for addr in BOSCH_A_ALL_IDS]
+  main_signals = (
+    ("FRAME_IDX", "STATUS", "RANGE_RAW", "AZIMUTH_RAW", "RANGE_SIGMA_RAW"),
+    ("FRAME_IDX", "OBJECT_EXISTENCE_PROBABILITY_RAW"),
+    ("FRAME_IDX", "LIFECYCLE_RAW"),
+    ("FRAME_IDX", "TRACK_ID"),
+  )
+  signals: dict[str | int, Sequence[str]] = {addr: main_signals[index] for ids in BOSCH_A_MAIN_IDS for index, addr in enumerate(ids)}
+  signals.update(dict.fromkeys(BOSCH_A_AUX_IDS, ("FRAME_IDX", "REL_VELOCITY_RAW", "REL_VELOCITY_UNCERTAINTY_RAW",
+                                               "RANGE_RATIO_RAW", "FW_LID_00C9_RAW", "FW_LID_00CA_RAW")))
   # Bus.radar selects the Bosch-A DBC; the object/fusion feed itself is physically on the camera-side ACC-CAN.
-  return CANParser(DBC[CP.carFingerprint][Bus.radar], messages, CanBus(CP).camera)
+  return CANParser(DBC[CP.carFingerprint][Bus.radar], messages, CanBus(CP).camera, signals=signals)
 
 
 def bosch_a_alt_radar_car(car_fingerprint: str) -> bool:
@@ -731,6 +752,21 @@ BOSCH_A_ALT_RADAR_CARS = frozenset(c for c in CAR if bosch_a_alt_radar_car(c) an
 VERIFIED_BOSCH_A_CARS = frozenset(c for c in CAR if bosch_a_radar_platform(c))
 
 
+class _BoschAObservation(TypedDict):
+  slot: int
+  frame_idx: int
+  life: int
+  track_id: int
+  track_id_valid: bool
+  object_valid: bool
+  status: int
+  range_sigma_raw: int
+  existence_raw: int
+  direct_vrel_raw: int | None
+  direct_vrel_uncertainty_raw: int | None
+  range_ratio_raw: int | None
+
+
 class BoschARadar(RadarInterfaceBase):
   def __init__(self, CP):
     super().__init__(CP)
@@ -740,8 +776,8 @@ class BoschARadar(RadarInterfaceBase):
     self.trigger_msg = BOSCH_A_TRIGGER_MSG
     # Ego speed, set by card before each update (the reversing-coast bound). None until then.
     self.v_ego: float | None = None
-    # F0 STATUS per point of the last RadarData returned (7 confirmed; 9 on route 34 T479's phantom lead). card
-    # carries it to radard in starpilotCarState.radarPointStatus: car.capnp's RadarPoint is upstream-owned on 7.0.
+    # F0 STATUS per published point (7 confirmed; 9 observed on an unconfirmed lead).
+    # Exposed for diagnostics; Dom does not transport or consume this metadata yet.
     self.point_statuses: dict[int, int] = {}
     self._slots = [_BoschASlotState() for _ in range(BOSCH_A_NUM_SLOTS)]
     self._tracks: dict[int, _BoschATrackState] = {}
@@ -772,6 +808,7 @@ class BoschARadar(RadarInterfaceBase):
     # radard drops any lead within a cycle instead of freezing a phantom. The next observation starts
     # a fresh incarnation for its CAN identity.
     self.pts.clear()
+    self.point_statuses.clear()
     self._tracks.clear()
     self._slot_track_ids = [None] * BOSCH_A_NUM_SLOTS
     for slot_state in self._slots:
@@ -804,7 +841,7 @@ class BoschARadar(RadarInterfaceBase):
     self._last_trigger_nanos = now
     self._bosch_a_retire_stale_tracks(now)
 
-    observations = []
+    observations: list[_BoschAObservation] = []
 
     for slot in range(BOSCH_A_NUM_SLOTS):
       f0, f1, f2, f3 = BOSCH_A_MAIN_IDS[slot]
@@ -1078,6 +1115,7 @@ class BoschARadar(RadarInterfaceBase):
           observation['range_sigma_raw'], observation['existence_raw'], direct_vrel_uncertainty_raw,
           max(BOSCH_A_RANGE_SIGMA_DEGRADED_RAW, BOSCH_A_REANCHOR_RECOVER_SIGMA_FRAC * dRel))
         track.rejected_run.append((now_s, dRel, direct_vrel, step_degraded))
+        _bosch_a_trim_run(track.rejected_run)
         track.strict_clean_count = 0
         if step_degraded != degraded:
           track.rejected_strict_dirty_t = now_s
@@ -1223,6 +1261,7 @@ class BoschARadar(RadarInterfaceBase):
       # and total error halved; 00000241 and 0000024f leads went the other way, by over-closing (STATUS 70).
       if vrel_inconsistent:
         track.inconsistent_run.append((now_s, dRel, direct_vrel, degraded))
+        _bosch_a_trim_run(track.inconsistent_run)
         if _bosch_a_lasting_clean_step(track.inconsistent_run, counts_per_mps=self.u11_counts_per_mps):
           recent = track.inconsistent_run[-BOSCH_A_VREL_RATE_CHECK_MIN_SAMPLES:]
           track.samples.clear()

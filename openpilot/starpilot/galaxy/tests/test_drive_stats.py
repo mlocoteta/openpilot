@@ -1,4 +1,3 @@
-from unittest.mock import Mock
 """Durable local-drive statistics and background analysis contract."""
 
 from datetime import UTC, datetime
@@ -42,6 +41,107 @@ def analyzed(root, selected, permitted):
 
 
 class DriveStatsTest(unittest.TestCase):
+  def test_unreadable_source_inventory_does_not_block_other_routes(self):
+    self.history.routes.append(route('other'))
+    owner = self.owner(analyzer=mock.Mock(wraps=analyzed))
+    signature = drive_stats._route_signature
+
+    def inspect(root, selected, allowed=lambda: True):
+      if selected['routeId'] == 'abc':
+        raise OSError('unreadable recording directory')
+      return signature(root, selected, allowed)
+
+    with mock.patch.object(drive_stats, '_route_signature', side_effect=inspect):
+      owner._run()
+    self.assertEqual(owner.snapshot()['totals']['drives'], 1)
+    self.assertEqual(owner.snapshot()['lastDrive']['routeId'], 'other')
+    self.assertTrue(owner._scan_incomplete)
+    owner.analyzer.assert_called_once()
+
+  def test_partial_stats_survive_restart_and_refresh_without_double_counting(self):
+    partial = dict(analyzed(self.root, route('abc'), lambda: True), complete=False, partial=True,
+                   reason='Recorded portion only; final segment unreadable')
+    calls = mock.Mock(return_value=partial)
+    owner = self.owner(analyzer=calls)
+    owner._run()
+    self.assertEqual(owner.snapshot()['totals']['distanceMeters'], 1000)
+    self.assertEqual(owner.snapshot()['coverage']['partialRoutes'], 1)
+    self.assertEqual(owner.snapshot()['records'], [])
+    self.assertEqual(owner.snapshot()['analysis']['failed'], 0)
+    owner._run()
+    calls.assert_called_once()
+    restarted = self.owner(analyzer=calls)
+    self.assertFalse(restarted.snapshot()['coverage']['cacheCorrupt'])
+    self.assertEqual(restarted.snapshot()['totals']['distanceMeters'], 1000)
+    # A repaired recording replaces this route's coverage, never adds a drive.
+    folder = self.root / 'abc--0'
+    folder.mkdir()
+    (folder / 'rlog.zst').write_bytes(b'changed source, analyzer is an explicit fixture')
+    calls.return_value = dict(partial, complete=True, partial=False, reason=None, distanceMeters=1200)
+    restarted._run()
+    self.assertEqual(restarted.snapshot()['totals']['distanceMeters'], 1200)
+    self.assertEqual(restarted.snapshot()['totals']['drives'], 1)
+    self.assertEqual(restarted.snapshot()['coverage']['partialRoutes'], 0)
+    restarted.ignore('abc', True, lambda: True)
+    self.assertEqual(restarted.snapshot()['totals']['drives'], 0)
+  def legacy_history(self, count=2):
+    self.store.parent.mkdir(parents=True, exist_ok=True)
+    routes = {f'old-{n}': {'date': '2026-10-01T12:00:00+00:00', 'duration': 60,
+                         'distanceMeters': 1000, 'engagedSeconds': 30, 'model': f'Model {n % 2}',
+                         'segmentCount': 1, 'analysisComplete': True} for n in range(count)}
+    saved = {'GalaxyDashboardStats': {'version': 1, 'routes': routes, 'ignoredRoutes': []},
+             'ApiCache_DriveStats': {'all': {'distance': 10, 'routes': count + 4, 'minutes': count + 10}},
+             'StarPilotStats': {'StarPilotMeters': 5000, 'StarPilotDrives': 3}}
+    path = self.store.with_name('legacy-dashboard-stats.json')
+    path.write_text(json.dumps({'version': 1, 'params': saved}))
+    return path
+
+  def test_legacy_mileage_models_and_new_drives_survive_restart_once(self):
+    original = self.legacy_history()
+    raw = original.read_bytes()
+    owner = self.owner(permitted=lambda: False)
+    initial = owner.snapshot()
+    self.assertAlmostEqual(initial['totals']['distanceMeters'], 16093.44)
+    self.assertEqual(initial['totals']['drives'], 6)
+    self.assertEqual({m['name']: m['drives'] for m in initial['models']}, {'Model 0': 1, 'Model 1': 1})
+    self.assertIsNone(initial['totals']['aolSeconds'])
+    owner._records['new'] = dict(analyzed(self.root, route('new'), lambda: True),
+                                  ignored=False, sourceSignature='new-recording')
+    owner._save()
+    restored = self.owner(permitted=lambda: False).snapshot()
+    self.assertAlmostEqual(restored['totals']['distanceMeters'], 17093.44)
+    self.assertEqual(restored['totals']['drives'], 7)
+    self.assertEqual(sum(model['drives'] for model in restored['models']), 3)
+    self.assertEqual(original.read_bytes(), raw)
+
+  def test_legacy_summary_does_not_trigger_old_cereal_analysis(self):
+    self.legacy_history()
+    self.history.routes = [route('old-0')]
+    analyzer = mock.Mock(side_effect=AssertionError('Old recording must not be decoded'))
+    owner = self.owner(analyzer=analyzer)
+    owner._run()
+    analyzer.assert_not_called()
+    self.assertEqual(len(owner._records), 2)
+
+  def test_all_five_thousand_legacy_summaries_fit_existing_byte_budget(self):
+    self.legacy_history(5000)
+    owner = self.owner(permitted=lambda: False)
+    snapshot = owner.snapshot()
+    self.assertEqual(len(owner._records), 5000)
+    self.assertEqual(sum(model['drives'] for model in snapshot['models']), 5000)
+    self.assertLess(self.store.stat().st_size, 4_000_000)
+    self.assertFalse(snapshot['coverage']['truncated'])
+
+  def test_bad_legacy_rows_do_not_block_current_statistics(self):
+    path = self.legacy_history()
+    saved = json.loads(path.read_bytes())
+    saved['params']['GalaxyDashboardStats']['routes']['old-0']['duration'] = 'invalid'
+    path.write_text(json.dumps(saved))
+    owner = self.owner(permitted=lambda: False)
+    self.assertNotIn('old-0', owner._records)
+    self.assertIn('old-1', owner._records)
+    self.assertGreater(owner.snapshot()['totals']['distanceMeters'], 0)
+
   def test_past_week_is_seven_calendar_dates_and_excludes_old_future_ignored_and_incomplete(self):
     self.now[0] = datetime(2026, 11, 2, 12, tzinfo=UTC).timestamp()
     owner = self.owner(permitted=lambda: False)
@@ -69,7 +169,7 @@ class DriveStatsTest(unittest.TestCase):
     self.owners = []
 
   def owner(self, analyzer=analyzed, permitted=lambda: True, monotonic=None, metric=None, clock_valid=lambda: True):
-    owner = DriveStatsOwner(root=self.root, store=self.store, history=Mock(wraps=self.history),
+    owner = DriveStatsOwner(root=self.root, store=self.store, history=mock.Mock(wraps=self.history),
                             analyzer=analyzer, permitted=permitted, clock=lambda: self.now[0],
                             monotonic=monotonic if monotonic is not None else lambda: self.now[0], metric=metric,
                             clock_valid=clock_valid)

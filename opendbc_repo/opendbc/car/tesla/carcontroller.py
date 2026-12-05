@@ -1,4 +1,6 @@
+import time
 import numpy as np
+from opendbc.car import ACCEL_MAX_TAKEOFF
 from opendbc.can import CANPacker
 from opendbc.car import Bus
 from opendbc.car.lateral import apply_steer_angle_limits_vm
@@ -9,6 +11,7 @@ from opendbc.car.tesla.hw1 import HW1CarController
 from opendbc.car.tesla.values import CAR, CarControllerParams, TeslaSafetyFlags
 from opendbc.car.tesla.coop_steering import CooperativeSteeringController
 from opendbc.car.vehicle_model import VehicleModel
+from opendbc.car.tesla.speed_sync import SpeedSynchronizer, selected as speed_sync_selected, sync_controller
 
 
 def get_safety_CP():
@@ -21,6 +24,7 @@ def get_safety_CP():
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
     super().__init__(dbc_names, CP)
+    self.speed_sync = SpeedSynchronizer() if speed_sync_selected(CP) else None
     if CP.carFingerprint == CAR.TESLA_MODEL_S_PREAP:
       self.preap = PreAPStockCarController(dbc_names, CP)
       return
@@ -29,7 +33,8 @@ class CarController(CarControllerBase):
       return
     self.apply_angle_last = 0
     self.coop_steer = CooperativeSteeringController()
-    self.coop_enabled = CP.carFingerprint == CAR.TESLA_MODEL_3 and bool(CP.safetyConfigs[0].safetyParam & TeslaSafetyFlags.COOP_STEERING)
+    self.coop_enabled = (CP.carFingerprint in (CAR.TESLA_MODEL_3, CAR.TESLA_MODEL_Y) and
+                                bool(CP.safetyConfigs[0].safetyParam & TeslaSafetyFlags.COOP_STEERING))
     self.steering_limit_info = {}
     self.packer = CANPacker(dbc_names[Bus.party])
     self.tesla_can = TeslaCAN(CP, self.packer)
@@ -79,7 +84,7 @@ class CarController(CarControllerBase):
     if self.CP.openpilotLongitudinalControl:
       if self.frame % 4 == 0:
         state = 13 if CC.cruiseControl.cancel else 4  # 4=ACC_ON, 13=ACC_CANCEL_GENERIC_SILENT
-        accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, CarControllerParams.ACCEL_MAX))
+        accel = float(np.clip(actuators.accel, CarControllerParams.ACCEL_MIN, ACCEL_MAX_TAKEOFF))
         cntr = (self.frame // 4) % 8
         can_sends.append(self.tesla_can.create_longitudinal_command(state, accel, cntr, CS.out.vEgo, CC.longActive))
 
@@ -88,6 +93,10 @@ class CarController(CarControllerBase):
       if CC.cruiseControl.cancel:
         cntr = (CS.das_control["DAS_controlCounter"] + 1) % 8
         can_sends.append(self.tesla_can.create_longitudinal_command(13, 0, cntr, CS.out.vEgo, False))
+
+    # Speed sync: append-only mirror; never changes the selected target or actuators.
+    if self.speed_sync is not None:
+      can_sends.extend(sync_controller(self, CC, CS, time.clock_gettime_ns(time.CLOCK_BOOTTIME)))
 
     # TODO: HUD control
     new_actuators = actuators.as_builder()

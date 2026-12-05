@@ -6,15 +6,27 @@ This presentation catalog supplies the purpose before any genuine prerequisite.
 from openpilot.starpilot.ui.long_profile_feature import CATEGORY_HELP, VALUE_HELP
 from openpilot.starpilot.ui.feature_settings_state import SLC_OFFSET_KEYS
 
+from openpilot.starpilot.longitudinal.enhanced_stop_hold import KEY as HOLD_KEY, DESCRIPTION as HOLD_DESCRIPTION
+
 DESCRIPTIONS = {
+  HOLD_KEY: HOLD_DESCRIPTION,
+  'GreenLightAlert': 'Chimes once when the model’s traffic-light stop prediction clears while you remain stopped.',
+  'LeadDepartingAlert': 'Chimes once when the tracked vehicle ahead starts moving while you remain stopped.',
+  'DriveModeProfiles': 'Matches acceleration and deceleration profiles to the vehicle’s Eco, Normal or Sport drive mode.',
+  'DriveModeAcceleration': 'Matches the acceleration profile to the vehicle’s drive mode.',
+  'DriveModeDeceleration': 'Matches the deceleration profile to the vehicle’s drive mode.',
+  'AggressiveCoolingEnabled': 'Uses a stronger fan curve on supported devices to reduce temperature at the cost of fan noise.',
+  'HighwaySmoothingLevel': 'Reduces small steering corrections on highways above about 40 mph. 0% is off; higher values add more smoothing.',
   'FordRearFogIndicator': 'Shows a movable amber telltale while the Ford rear fog light is on, using read-only vehicle status.',
   'DisengageOnAccelerator': 'When enabled, pressing the accelerator pedal will disengage openpilot.',
+  'TurnByTurn:large': 'Shows the next maneuver on the comma screen without changing the StarPort layout.',
+  'TurnByTurn:compact': 'Shows the next maneuver on the comma screen without changing the StarPort layout.',
   'ReduceMotion': 'Reduces interface animations for a steadier display.',
   'RadarPoints': ('Draws a dot on the road view for every point the radar reports, on vehicles whose radar is read. ' +
                   'Display only; it does not change how the car drives.'),
   'IsMetric': 'On displays speed and distance in kilometers; Off uses miles. Saved speed-limit offsets keep their physical values.',
   'IsRhdDetected': 'Sets the initial steering-wheel side used by driver monitoring. Applies next drive; automatic side detection continues.',
-  'lane_change:turn_signal_guidance': 'Uses your turn signal to help the model choose a turning path at intersections.',
+  'lane_change:automatic_turn_initiation': 'Allows the model to anticipate a signaled intersection turn.',
   'AlphaLongitudinalEnabled': ('Let StarPilot control acceleration and braking instead of factory ACC. ' +
                               'Takes effect next drive. May disable factory Automatic Emergency Braking.'),
   'lane_change:enabled': 'Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin.',
@@ -50,10 +62,12 @@ DESCRIPTIONS = {
   'TurnAssist': 'Uses steering-angle feedback to assist rolling low-speed turns above the vehicle minimum steering speed.',
   'LateralControllerSelection': 'Chooses the stock steering controller or the vehicle-specific StarPilot controller.',
   'ForceAutoTuneOff': ('StarPilot’s FLM tuning will attempt to automatically correct torque profiles as you drive. ' +
-                       'On allows automatic learning; Off disables it. Nonzero manual FLM overrides pause Auto Learn.'),
+                       'On allows automatic learning; Off disables it. Manual FLM overrides lock only the settings you change.'),
   'torque_prepare_firestar': 'Prepares steering settings for a tuning-request recording. Turning it off restores the previous settings.',
   'SteerLatAccel': 'Sets the legacy lateral-acceleration-to-torque conversion. Review the vehicle-specific tuning profile before applying it.',
   'SteerFriction': 'Sets legacy steering friction compensation. Review the vehicle-specific tuning profile before applying it.',
+  'steering_delay': 'Accounts for the time between a steering request and the car’s response.',
+  'steering_delay_reset': 'Restores automatic actuator delay for this vehicle without changing other steering settings.',
   'UseStarPilotLongitudinalPlanner': 'Selects the StarPilot acceleration, braking and following planner. Off selects the upstream planner.',
   'CustomCruise': 'Sets how much a short cruise-button press changes the set speed.',
   'CustomCruiseLong': 'Sets how much holding a cruise button changes the set speed.',
@@ -63,6 +77,9 @@ DESCRIPTIONS = {
   'LeadApproachBuffer': 'Gradually adds following distance when approaching a slower or braking lead vehicle.',
   'ExperimentalEngage66Mph': ('With the upstream planner in Experimental mode, engaging sets 66 mph or the current speed if faster. ' +
                               'Off uses the saved initial cruise speed.'),
+  'RedneckCruise': 'Adjusts conventional factory cruise with Resume and Set after the next startup.',
+  'LowSpeedCruiseOnSet': ('Uses the vehicle’s minimum engagement speed as the floor when pressing SET with StarPilot cruise. ' +
+                         'SET uses your current speed when you are above that floor.'),
   'ExperimentalSpeedNudge': ('Gently recovers toward set speed when Experimental mode hesitates on a clear road. ' +
                             'Leads, stops, curve limits and driver overrides retain priority.'),
   'SetSpeedAssist': ('In Experimental mode, pulls toward your set speed and following distance when the driving model holds back. ' +
@@ -71,8 +88,8 @@ DESCRIPTIONS = {
                         'Selected acceleration profiles, stop detection and vehicle limits still apply.'),
   'CustomPersonalities': 'Uses your following-time and jerk settings for the selected driving personality.',
   'profile:stopped_gap': 'Adds this distance to the following gap behind a stopped lead vehicle.',
-  'profile:global_acceleration': 'Chooses the acceleration curve used by personalities set to Selected Profile.',
-  'profile:global_braking': 'Chooses the braking response used by personalities set to Selected Profile.',
+  'profile:global_acceleration': 'Chooses the acceleration curve used by personalities set to Use global preset.',
+  'profile:global_braking': 'Chooses the braking response used by personalities set to Use global preset.',
   'reset_profiles': 'Restores the default acceleration, braking and following curves and presets.',
   'CurveSpeedController': 'Adjusts cruise speed for curves ahead using available learned cornering preferences.',
   'CurveSpeedControllerNoLead': 'Pauses curve-speed adjustments while following a lead vehicle.',
@@ -81,7 +98,7 @@ DESCRIPTIONS = {
   'SpeedLimitController': 'Follows accepted limits plus offsets up to SET speed. Missing data uses the previous accepted limit.',
   'SLCOnEngage': ('Starts software cruise SET at the SLC limit plus offset. ' +
                   'A limit accepted this session remains available during data gaps. Previous-drive history does not initialize SET. ' +
-                  'RES restores the previous SET.'),
+                  'RES restores the previous SET. Redneck Cruise lowers the new SET only when a current limit is available.'),
   'SLCOverrideMode': ('Cruise uses this target when you lift off the accelerator. ' +
                       'Holding your speed uses the highest speed you reached, up to SET.'),
   'SLCWheelOverride': 'Press + to raise SET past the adjusted limit and use your new SET speed.',
@@ -92,9 +109,9 @@ DESCRIPTIONS = {
                              'Existing adoption and confirmation settings still apply.'),
   'SLCAdvanceLowerSeconds': ('Offers lower mapped limits early using road distance and current speed. ' +
                             'Existing adoption and confirmation settings still apply.'),
-  'SLCPriority1': 'Chooses the first source checked for a fresh speed limit.',
-  'SLCPriority2': 'Chooses the source used when the primary source has no fresh speed limit.',
-  'SLCPriority3': 'Chooses an optional third source when neither earlier source has a fresh speed limit.',
+  'SLCPriority1': "Chooses where SLC gets speed limits. SLC always uses the newest limit from any source. If two arrive at the same time, this one wins.",
+  'SLCPriority2': "Chooses a second place SLC gets speed limits. Its new limits are used just like the primary source's. Choose Off to stop using it.",
+  'SLCPriority3': "Chooses an optional third place SLC gets speed limits. Its new limits are used like the others. Choose Off to stop using it.",
   'slc_reset': 'Resets saved speed-limit offsets while retaining valid configured speed ranges.',
   'reset_calibration': 'Clears saved camera and steering calibration. The device recalibrates on the next drive.',
   'reset_driver_monitoring': 'Clear saved wheel-side detection. Automatic detection restarts on the next drive.',
@@ -109,10 +126,11 @@ DESCRIPTIONS = {
   'GMAutoHold': 'Holds the brakes at a stop with cruise main on. Press the accelerator or the supported regen paddle to release.',
   'VoltOnePedalMode': 'Slows and holds a Volt when you lift off the accelerator in Low or single-pedal mode, with cruise main on and cruise disengaged.',
   'LongPitch': 'Compensates acceleration and braking for road grade.',
+  'CoastDownhills': 'Lets the car coast above set speed on descents within the configured allowance.',
+  'DownhillSpeedSurplus': 'Sets how far above set speed downhill coasting can go.',
   'GMLongitudinalTune': 'Selects the supported vehicle speed-control response tune.',
   'TruckTuning': 'Softens small acceleration requests, reduces grade correction and smooths light braking on supported GM trucks.',
   'EVTuning': 'Selects EV acceleration curves for inherited acceleration presets.',
-  'TeslaAOLScreenTap': 'Lets a three-finger tap on a supported Tesla screen toggle Always On Lateral.',
   'TeslaAOLDisengageOnBrake': 'Disarms Tesla Always On Lateral when you press the brake, with either harness.',
   'HondaEpsAngleRateLimit': 'Caps how fast the desired steering-wheel angle may move. 0 turns the cap off.',
   'HondaMinSteerSpeed': 'Sends no steering below this speed. 0 steers down to a stop.',
@@ -127,9 +145,12 @@ DESCRIPTIONS = {
   'RemoteStartBootsComma': 'Wakes comma during GM remote start.',
   'HKGRemoteStartBootsComma': 'Wakes comma during Hyundai, Kia or Genesis remote climate operation.',
   'IgnoreIgnitionLine': 'Uses GM CAN ignition instead of the harness ignition signal.',
-  'heading:starport': 'Settings for connecting Android Auto to the car through StarPort.',
-  'StarPortNewSetup': 'Shows the guided StarPort setup with a live checklist instead of the classic setup screens.',
   'StarPortAllowHevc': 'Lets a car that offers only H.265 video receive H.265; a car with an H.264 mode keeps H.264.',
+  'StarPortKeyframeTest': 'Sends every H.265 frame as a keyframe and logs the car\'s acknowledgments, to diagnose H.265-only cars.',
+  'StarPortTallHevc': 'Uses the car\'s 1080x1920 H.265 screen mode instead of 720x1280, to diagnose H.265-only cars. Needs Allow H.265 video on.',
+  'StarPortUnackedVideo': 'Sends video without waiting for the car\'s acknowledgments, on H.264 or H.265, for cars that show video but never acknowledge it.',
+  'StarPortPatientConnect': 'Keeps trying for up to a minute when a wireless adapter hands over its Wi-Fi but refuses the connection.',
+  'StarPortWiredHandsFree': 'Over USB, connects hands-free to the car and sends the Bluetooth pairing request before asking for the screen, as a phone does.',
   'StarPortHeadUnitExperiments': 'Shows experimental fixes for specific cars and dongles, each with its own switch. Off is the standard connection.',
   'StarPortDedicatedWifi': "Joins the car's Wi-Fi on a second interface so the comma stays on its home Wi-Fi or phone hotspot.",
   'TeslaWakeOnCAN': 'Wakes comma when the Tesla wakes up, before you press the brake.',
@@ -152,6 +173,7 @@ DESCRIPTIONS = {
   'KeepScreenOnGpuLoading': 'Keeps the driving screen visible while an eGPU model loads. Manual Screen Off still works.',
   'TurnOffCommaScreen': 'Pauses comma UI rendering to reduce CPU and GPU use. Tap once to wake the screen.',
   'LoudBlindspotAlert': 'Uses the soft-warning sound when a lane change is blocked by a detected blind-spot vehicle.',
+  'LoudBlindspotAlertMuteAtStandstill': 'Mutes Blindspot Alert While Lateral Is Off when stopped or moving below 1 mph.',
   'LoudBlindspotAlertWhenDisengaged': ('Warns when signaling toward a detected blind-spot vehicle with steering assistance off or paused. ' +
                                       'Independent of Loud Blindspot Alert. Hazards do not trigger it.'),
   'SoundPack': 'Chooses the sounds used for driving alerts and chimes.',
@@ -162,10 +184,10 @@ DESCRIPTIONS = {
   'EngageVolume': 'Sets the engagement-chime volume.',
   'DisengageVolume': 'Sets the disengagement-alert volume.',
   'PromptVolume': 'Sets the volume of general prompts.',
-  'PIPPreviewEnabled': 'Shows the configured blind-spot camera preview when fresh camera frames are available.',
-  'PIPPreviewShowOnBlinker': 'Shows the blind-spot camera preview while a turn signal is on.',
-  'PIPPreviewShowOnBSM': 'Shows the blind-spot camera preview during a blind-spot warning.',
-  'PIPPreviewInvert': 'Mirrors the blind-spot camera crop horizontally.',
+  'PIPPreviewEnabled': 'Shows the configured Adj Spot Camera preview when fresh camera frames are available.',
+  'PIPPreviewShowOnBlinker': 'Shows the Adj Spot Camera preview while a turn signal is on.',
+  'PIPPreviewShowOnBSM': 'Shows the Adj Spot Camera preview during a blind-spot warning.',
+  'PIPPreviewInvert': 'Mirrors the Adj Spot Camera crop horizontally.',
   'pip:mask:size': 'Sets the size of each camera-image crop shown in the preview.',
   'pip:mask:editor': 'Edits the source-image crop for the vehicle left and right camera views.',
   'pip:reset': 'Restores the default source-image camera crops.',
@@ -200,8 +222,12 @@ DESCRIPTIONS = {
 
 # These are initialization explanations, not a second defaults table.
 INITIALIZATION = {
-  'StarPortNewSetup': 'Applies the next time the setup screen opens.',
   'StarPortAllowHevc': 'Applies from the next StarPort connection.',
+  'StarPortKeyframeTest': 'Applies from the next StarPort connection.',
+  'StarPortTallHevc': 'Applies from the next StarPort connection.',
+  'StarPortUnackedVideo': 'Applies from the next StarPort connection.',
+  'StarPortPatientConnect': 'Applies from the next StarPort connection.',
+  'StarPortWiredHandsFree': 'Applies from the next StarPort connection.',
   'StarPortHeadUnitExperiments': 'Applies from the next StarPort connection.',
   'StarPortDedicatedWifi': 'Applies from the next StarPort connection.',
   'LateralControllerSelection': ('Applies when driving processes next start: the controller class, vehicle policy and ' +
@@ -215,7 +241,6 @@ INITIALIZATION = {
   'VoltOnePedalMode': ('First enable requires the next vehicle startup to configure the braking safety ' +
     'permission. An already admitted mode can be disabled live.'),
   'VoltSNG': 'Applies when the vehicle controller next starts: its fresh resume-plan input is created for the selected stop-and-go mode.',
-  'TeslaAOLScreenTap': 'Requires the next vehicle startup to configure the screen-button CAN source and matching safety permission.',
   'TeslaAOLDisengageOnBrake': 'Requires the next vehicle startup to configure the Tesla brake/disarm safety permission.',
   'RemoteStartBootsComma': 'Requires a device restart to load the matching Panda ignition firmware.',
   'HKGRemoteStartBootsComma': 'Requires a device restart to load the matching Panda ignition firmware.',
@@ -354,10 +379,21 @@ FLM_DESCRIPTIONS = {
     'Higher fades it more; lower keeps more. The fade can be limited by Curvy unwind floor relief. No effect with ' +
     'FF gain at zero.'),
 }
+FLM_DESCRIPTIONS.update({
+  'friction_threshold_' + speed: (
+    'Shapes small steering corrections at ' + label + '. Higher makes compensation build more gradually; ' +
+    'lower makes it respond sooner. Auto Learn can refine an accepted finding.')
+  for speed, label in (('crawl', 'crawling speeds'), ('low', 'low speeds'), ('mid', 'medium speeds'),
+                       ('fast', 'higher speeds'), ('highway', 'highway speeds'))
+})
 
 
 def purpose(row):
   key = row.key
+  if key.startswith("longdev:"):
+    from openpilot.starpilot.longitudinal.developer_tuning import FIELDS, PREFIX
+    field = FIELDS.get(key.removeprefix(PREFIX).removesuffix(":reset"))
+    return field[-1] if field is not None else None
   if key in DESCRIPTIONS:
     return DESCRIPTIONS[key]
   if key.startswith(('wheel:', 'conditional:button:')):
@@ -426,10 +462,14 @@ def purpose(row):
 
 def description(row):
   """Keep actual error/prerequisite information after the setting's purpose."""
+  if row.key == 'DisableOpenpilotLongitudinal' and (row.capability or ())[1:2] == ('toyota',):
+    return row.reason
   base = purpose(row)
   if base is None:
     return row.reason
   suffix = INITIALIZATION.get(row.key, '')
+  if row.key == 'steering_delay':
+    suffix = row.reason.strip()
   if row.key.startswith('lane_change:') and row.key not in ('lane_change:close_gap', 'lane_change:close_gap_seconds', 'lane_change:reset'):
     suffix = 'Changes apply when the current signal and maneuver end; turning assistance off cancels it after the preference refresh.'
   if row.key.startswith('torque:surface:'):

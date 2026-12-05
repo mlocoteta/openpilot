@@ -3,7 +3,9 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
+from openpilot.starpilot.audio.departure_alert import DepartureNotifications
 from openpilot.cereal import messaging
+from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.starpilot.speed_limits import planner_host as slc_host
@@ -61,7 +63,8 @@ class TestGmVisionSource(unittest.TestCase):
       cases = [(configured(params, identity, **kwargs), True) for identity, kwargs in LONG_CASES]
       cases += [(configured(params, identity, **kwargs), False) for identity, kwargs in STOCK_CASES]
       for identity in ORDINARY_ASCM_CAR | ORDINARY_SDGM_CAR:
-        cases.extend((ordinary_params(identity, sascm=True, alpha=alpha), alpha) for alpha in (False, True))
+        cases.extend((ordinary_params(identity, sascm=True, alpha=alpha),
+                      alpha and identity != CAR.BUICK_ENVISION_SDGM) for alpha in (False, True))
       for cp, control in cases:
         with self.subTest(identity=cp.carFingerprint, word=cp.safetyConfigs[0].safetyParam):
           self.assertTrue(enabled(params, cp, 'vision', {}))
@@ -110,7 +113,7 @@ class TestGmVisionSource(unittest.TestCase):
       state = output.message.slcState
       self.assertTrue(state.hasCeiling)
       self.assertAlmostEqual(output.result.ceiling.speed_mps, cap, places=4)
-      self.assertEqual(state.isLimitingMaxSet, cap < driver_set / 3.6)
+      self.assertEqual(state.isLimitingMaxSet, mph <= round(driver_set * CV.KPH_TO_MPH))
       self.assertEqual(sm['carState'].vCruise, driver_set)
       self.assertEqual(sm['carState'].vCruiseCluster, driver_set)
 
@@ -192,6 +195,8 @@ class TestGmVisionSource(unittest.TestCase):
         sm = Mock()
         sm.update.side_effect = EndLoop
         with (patch.object(plannerd, 'Params', return_value=params),
+              patch('openpilot.starpilot.audio.departure_alert.DepartureNotifications',
+                    side_effect=lambda: DepartureNotifications(params)),
               patch.object(plannerd, 'config_realtime_process'),
               patch.object(slc_host, 'SlcRuntime', wraps=slc_host.SlcRuntime) as runtime,
               patch.object(plannerd.messaging, 'sub_sock'),
@@ -214,7 +219,7 @@ class TestGmVisionSource(unittest.TestCase):
       state = owner.snapshot('slc', parked=True, system_long=False, lateral_context=True, metric=False)
       row = next(row for row in state.rows if row.key == 'SLCPriority1')
       self.assertTrue(row.available)
-      self.assertEqual(row.reason, 'Use this source first; try the secondary source when it is unavailable')
+      self.assertEqual(row.reason, "SLC uses the newest limit. This source wins ties.")
       request = row_change(row)
       assert request is not None
       self.assertTrue(owner.apply(request))

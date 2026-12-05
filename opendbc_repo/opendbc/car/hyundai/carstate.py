@@ -1,3 +1,4 @@
+from opendbc.car.hyundai.canfd_lfa_status import CANFDClusterStatus, CANFDLfaStatus, CANFDLkasDamping, preserves_stock_lfa, preserves_stock_lkas_damping
 from opendbc.car.hyundai.left_paddle import has_left_paddle
 from opendbc.car.hyundai.ioniq5pe_long_profile import qualified as pe_long_qualified
 from opendbc.car.hyundai.ioniq5pe_ready import PEReadySource
@@ -62,6 +63,11 @@ def get_non_scc_cruise_signals(flags: int, car=None) -> tuple[str, str, str, str
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
+    preserve_status = preserves_stock_lfa(CP)
+    self.stock_lfa_status = CANFDLfaStatus(CanBus(CP).CAM) if preserve_status else None
+    self.stock_cluster_status = CANFDClusterStatus(CanBus(CP).CAM) if preserve_status else None
+    self.stock_lkas_damping = (CANFDLkasDamping(CanBus(CP).CAM, bool(CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT))
+                               if preserves_stock_lkas_damping(CP) else None)
     from opendbc.car.hyundai.daw import DawSource
     self.daw = DawSource(CP)
     self.forte_lkas_sources = NonSccLkasSources() if qualified_non_scc(CP) and CP.flags & HyundaiFlags.HAS_LDA_BUTTON else None
@@ -133,6 +139,7 @@ class CarState(CarStateBase):
     self.ccnc_1b5_ts_ns = 0
     self.dashboard_limit = LimitTracker()
     self.dashboard_stop_sign = None
+    self.drive_mode = None
     self.ioniq6_bsm_sources = (Ioniq6BlindspotSources()
                                if CP.carFingerprint == CAR.HYUNDAI_IONIQ_6 and CP.openpilotLongitudinalControl else None)
     self.ioniq6_bsm_now_ns = 0
@@ -143,6 +150,7 @@ class CarState(CarStateBase):
 
     self.params = CarControllerParams(CP)
     self.blended_camera_current = False
+    self.blended_camera_updated = False
     self.ray_pedal_valid = False
     self.ray_pedal_state = 5
 
@@ -340,6 +348,7 @@ class CarState(CarStateBase):
         self.lfa_block_msg = copy.copy(cp_cam.vl["CAM_0x2a4"])
         from opendbc.car.hyundai.blended_stock_aol import camera_current
         self.blended_camera_current = camera_current(cp_cam)
+        self.blended_camera_updated = bool(cp_cam.vl_all["CAM_0x2a4"]["COUNTER"])
         self.lkas11 = {}
       else:
         self.msg_364 = copy.copy(cp_cam.vl["ALERTS_364"])
@@ -479,8 +488,8 @@ class CarState(CarStateBase):
                                                                       cp.vl["BLINKERS"][right_blinker_sig])
     if self.CP.deprecated.enableBsm:
       rear = cp.vl["ADAS_CMD_50_50ms"]
-      ret.leftBlindspot = bool(rear["BCW_LtIndSta"])
-      ret.rightBlindspot = bool(rear["BCW_RtIndSta"])
+      ret.leftBlindspot = rear["BCW_LtIndSta"] in (1, 2)
+      ret.rightBlindspot = rear["BCW_RtIndSta"] in (1, 2)
       if self.CP.carFingerprint == CAR.KIA_EV9:
         corner_left, corner_right = decode_ioniq_6_corner_bsm(int(cp.vl["BLINDSPOTS_FRONT_CORNER_2"]["SIDE_DETECT_STATE"]))
         if self.ev9_long:
@@ -611,6 +620,10 @@ class CarState(CarStateBase):
     stamp = cp_cam.ts_nanos["ADAS_0x380"]["STOP_SIGN"]
     self.dashboard_stop_sign = (bool(cp_cam.vl["ADAS_0x380"]["STOP_SIGN"]), stamp) if stamp > 0 else None
 
+    if self.CP.carFingerprint == CAR.HYUNDAI_IONIQ_6:
+      stamp = cp.ts_nanos["DRIVE_MODE_EV"]["DRIVE_MODE"]
+      self.drive_mode = (int(cp.vl["DRIVE_MODE_EV"]["DRIVE_MODE"]), stamp) if stamp > 0 else None
+
     return ret
 
   def get_can_parsers_canfd(self, CP):
@@ -625,6 +638,8 @@ class CarState(CarStateBase):
       msgs.extend((("ADAS_CMD_50_50ms", math.nan), ("BLINDSPOTS_FRONT_CORNER_2", math.nan)))
     if CP.flags & HyundaiFlags.EV:
       msgs.append(("MANUAL_SPEED_LIMIT_ASSIST", math.nan))
+    if CP.carFingerprint == CAR.HYUNDAI_IONIQ_6:
+      msgs.append(("DRIVE_MODE_EV", math.nan))
     sign_subscription = ("FR_CMR_02_100ms", math.nan)
     if CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
       msgs.append(sign_subscription)
@@ -714,6 +729,9 @@ class CarState(CarStateBase):
         msgs.append(("SCC_CONTROL", 50))
       if ("CAM_0x2a4", 20) not in cam_msgs:
         cam_msgs.append(("CAM_0x2a4", 20))
+    if (CP.steerControlType == structs.CarParams.SteerControlType.torque and not CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS and
+        not any(name == "CRUISE_BUTTONS_ALT" for name, _ in msgs)):
+      msgs.append(("CRUISE_BUTTONS_ALT", math.nan))
     cam_msgs.append(("ADAS_0x380", math.nan))
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN),

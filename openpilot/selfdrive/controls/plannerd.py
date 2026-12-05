@@ -14,6 +14,7 @@ from openpilot.starpilot.speed_limits.planner_host import (
   SLC_ACTIONS, SavedSlcLifecycle, action_from_message, cruise_event_from_message, current_cruise_event, receive_slc_events,
 )
 from openpilot.starpilot.longitudinal.profile_runtime import ProfileHost
+from openpilot.starpilot.longitudinal.drive_mode import capable as drive_mode_capable, observe as observe_drive_mode
 from openpilot.starpilot.longitudinal.lane_change_gap import LaneGapPreferences
 from openpilot.starpilot.longitudinal.experimental_release import ConditionalHandoff
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproachKey
@@ -323,7 +324,22 @@ def starpilot_main():
   cloudlog.info("plannerd got CarParams: %s", CP.brand)
 
   ldw = LaneDepartureWarning()
-  longitudinal_planner = LongitudinalPlanner(CP)
+  from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
+  from openpilot.starpilot.longitudinal.downhill_coast import read_surplus
+  from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT
+  navigation_slowdown_percent = DEFAULT_SLOWDOWN_PERCENT
+  if CP.openpilotLongitudinalControl and not CP.passive and not CP.dashcamOnly:
+    from openpilot.starpilot.navigation.owner import NavigationOwner
+    try:
+      navigation_slowdown_percent = NavigationOwner().read()['turnSlowdownPercent']
+    except (OSError, ValueError):
+      pass
+  downhill_available = CP.openpilotLongitudinalControl and not (CP.passive or CP.dashcamOnly or CP.notCar)
+  longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP),
+                                             navigation_slowdown_percent=navigation_slowdown_percent)
+  downhill_request_ns = -1_000_000_000
+  if downhill_available and 'REPLAY' in os.environ:
+    longitudinal_planner.downhill_surplus_mps = read_surplus(params)
   nudge_preferences = NudgePreferences(params)
   # Saved-on features start only for a finalized, supported driving owner. Their
   # current-source and longitudinal authority checks still run every frame.
@@ -380,7 +396,7 @@ def starpilot_main():
   if conditional_host is not None:
     subscribed_services.append('starpilotRadarState')
   optional_slc = slc_lifecycle.source_services() if slc_available else []
-  if force_stop_owner is not None:
+  if force_stop_owner is not None or drive_mode_capable(CP):
     optional_slc.append('starpilotCarState')
   if force_stop_owner is not None and 'slcVisionObservation' not in optional_slc:
     optional_slc.append('slcVisionObservation')
@@ -390,6 +406,9 @@ def starpilot_main():
   # missing or stale tracks only keep the base let-off, so they never gate planning.
   subscribed_services.append('radarTracks')
   optional_conditional = ['starpilotNavigation', 'radarTracks'] + (['starpilotRadarState'] if conditional_host is not None else []) + optional_slc
+  if downhill_available:
+    subscribed_services.append('deviceMotion')
+    optional_conditional.append('deviceMotion')
   sm = messaging.SubMaster(subscribed_services, poll='modelV2',
                            ignore_alive=optional_conditional, ignore_valid=optional_conditional,
                            ignore_avg_freq=optional_conditional)
@@ -402,7 +421,11 @@ def starpilot_main():
         # Due saved-setting verification can block on Params. Complete it
         # before acquiring the model and fast-source batch, not after that
         # batch has already begun aging toward the CEM freshness deadline.
-        slc_lifecycle.refresh(time.monotonic_ns(), pending_actions=pending_slc_actions, pending_cruise=pending_slc_cruise)
+        settings_now_ns = time.monotonic_ns()
+        slc_lifecycle.refresh(settings_now_ns, pending_actions=pending_slc_actions, pending_cruise=pending_slc_cruise)
+        if downhill_available and not 0 <= settings_now_ns - downhill_request_ns < 1_000_000_000:
+          downhill_request_ns = settings_now_ns
+          longitudinal_planner.downhill_surplus_mps = read_surplus(params)
       sm.update()
       if sm.updated['modelV2']:
         # Only explicit replay uses the recorded model timeline. In a live host,
@@ -514,7 +537,8 @@ def starpilot_main():
         # selected response supersedes the old global-only channel.
         global_braking_response = None
         selected_profiles = (profile_host.sample_selected(now_ns, sm['selfdriveState'].personality,
-                              sm['carState'].vEgo, CP, traffic_mode=traffic_mode, legacy=profile_tuning)
+                              sm['carState'].vEgo, CP, traffic_mode=traffic_mode, legacy=profile_tuning,
+                              drive_mode=observe_drive_mode(sm, now_ns=now_ns))
                              if profile_replay and profile_host is not None and
                              _profile_frame_valid(sm, now_ns) else None)
         lane_change_policy = lane_gap_preferences.sample(now_ns) if lane_gap_preferences is not None else None

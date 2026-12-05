@@ -9,6 +9,7 @@ on:
       # workflow, so a push run there tests the same tree twice. Only the personal branch takes direct pushes.
       - night-star7-vfn-personal-DONOTFLASH
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -39,6 +40,12 @@ env:
   PYTHONPATH: ${{ github.workspace }}
 
 jobs:
+  stable_pr_phone_bridge:
+    if: github.event_name == 'pull_request' && github.base_ref == 'stable'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/galaxy-phone-bridge.yaml
+
   source_integrity:
     name: source integrity
     runs-on: ubuntu-24.04
@@ -47,7 +54,7 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - name: Validate published device build receipt
-      if: github.event_name == 'push' && github.ref == 'refs/heads/Dom'
+      if: github.event_name == 'push' && (github.ref == 'refs/heads/Dom' || github.ref == 'refs/heads/StarPilot' || github.ref == 'refs/heads/stable' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/dev')
       run: python3 tools/ci/check_prebuilt_receipt.py --revision HEAD
     # Every pull request into Testing refreshes prebuilt.json as its last commit, so Testing's tip always carries
     # a matching receipt (docs/BRANCH_WORKFLOW.md, Device build receipt). Promotions are checked on their own commit.
@@ -62,6 +69,9 @@ jobs:
       run: |
         python3 -m unittest tools.laptop_device_build.tests.test_runtime_dependencies -v
         python3 -c 'from pathlib import Path; assert b"starting pandad (comma hardware)" in Path("openpilot/selfdrive/pandad/pandad").read_bytes(), "Shipped pandad must use the comma hardware build profile"'
+        python3 -c 'from pathlib import Path; paths = ("openpilot/system/camerad/camerad", "msgq_repo/msgq/visionipc/_visionipc.so", "openpilot/system/loggerd/encoderd", "openpilot/tools/replay/replay"); assert all(b"/dev/ion\0" in Path(p).read_bytes() for p in paths), "Shipped camera buffers must use ION"'
+    - name: Test one-shot branch migration
+      run: python3 -m unittest discover -s scripts/tests -v
     - name: Validate tracked dependencies
       run: python3 tools/vendor/check.py --revision HEAD
     - run: ./tools/op.sh setup
@@ -351,11 +361,17 @@ jobs:
       run: |
         uv pip install --python .venv/bin/python --only-binary av av==19.0.1
         .venv/bin/python -c "import av; assert 'libx264' in av.codecs_available"
+    - name: Provide Mesa software graphics for pixel-level tests
+      if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      run: sudo apt-get update && sudo apt-get install -y libegl1 libgles-dev libgl1-mesa-dri
     - name: Test every assigned custom pytest node serially
       if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       timeout-minutes: 25
       env:
         RAYLIB_BACKEND: headless
+        STARPILOT_AUTO_GL_TEST: "1"
+        STARPILOT_TEST_SOFTWARE_EGL: "1"
+        LIBGL_ALWAYS_SOFTWARE: "1"
       run: .venv/bin/python -m tools.ci.custom_pytest_shards run --index "${{ matrix.shard }}" --count 8 --output "ci-results/custom-pytest-${{ matrix.shard }}"
     - name: Save collection, every outcome, JUnit and durable worker diagnostics
       if: always()

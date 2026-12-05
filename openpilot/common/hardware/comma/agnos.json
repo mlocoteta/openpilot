@@ -56,30 +56,30 @@
   },
   {
     "name": "boot",
-    "url": "https://files.firestar.link/x/9wnjcvwijyva/boot33.img.xz",
-    "hash": "75dcac3828edbe9ea23720158e66068016c398bec7268d9631026f9a9a898908",
-    "hash_raw": "75dcac3828edbe9ea23720158e66068016c398bec7268d9631026f9a9a898908",
-    "size": 49039360,
+    "url": "https://files.firestar.link/x/9ap4aonicpfw/boot-5a259ecbf209ccb98f8c2fc64cbb229d18d9c50d1463d202808486d0402b3b8f.img.xz",
+    "hash": "5a259ecbf209ccb98f8c2fc64cbb229d18d9c50d1463d202808486d0402b3b8f",
+    "hash_raw": "5a259ecbf209ccb98f8c2fc64cbb229d18d9c50d1463d202808486d0402b3b8f",
+    "size": 49043456,
     "sparse": false,
     "full_check": true,
     "has_ab": true,
-    "ondevice_hash": "9c39a5dc219051b9fd441945e82d87431ed6594a1bdad7b314a49b5479ea707f",
+    "ondevice_hash": "e98a31e106c43944f2061ac810a4404055a5a7fad6c95c54b0a130abfea76fd9",
     "fallback_urls": [
-      "https://files-east.firestar.link/x/xsngjn2xoubj/boot33.img.xz"
+      "https://files-east.firestar.link/x/faj7a3putgwt/boot-5a259ecbf209ccb98f8c2fc64cbb229d18d9c50d1463d202808486d0402b3b8f.img.xz"
     ]
   },
   {
     "name": "system",
-    "url": "https://files.firestar.link/x/02it0a5qbzuh/system33.img.xz",
-    "hash": "04d55b32073b6cef899e46816f283f07d733aa5050bf3d3fed19fa945c6952c2",
-    "hash_raw": "c66ba21f7eea6a608d17234d63b7b1ea15c1263af3bcee70069bd622999789c7",
+    "url": "https://files.firestar.link/x/9ap4aonicpfw/system-140d8497bc8f476b2ed2863b7389994e46be47ab94b3fbf4cfc6a23dd32167a6.img.xz",
+    "hash": "bc499a0253c73fe4426bb5ec49b23f679d2969c8da29626743efbfaef6b66262",
+    "hash_raw": "140d8497bc8f476b2ed2863b7389994e46be47ab94b3fbf4cfc6a23dd32167a6",
     "size": 4718592000,
     "sparse": true,
     "full_check": false,
     "has_ab": true,
-    "ondevice_hash": "753fa431b643775a6dcebd38d9d0b8eaa1a3082848fae36f07882d786d103499",
+    "ondevice_hash": "d1913079953686a44b2e54c59b5b32f51424ca26e298d5f1154bdce86a553ed0",
     "fallback_urls": [
-      "https://files-east.firestar.link/x/eb5jrs089fwc/system33.img.xz"
+      "https://files-east.firestar.link/x/faj7a3putgwt/system-140d8497bc8f476b2ed2863b7389994e46be47ab94b3fbf4cfc6a23dd32167a6.img.xz"
     ]
   }
 ]

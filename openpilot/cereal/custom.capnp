@@ -233,6 +233,7 @@ struct StarPilotCarState @0xf35cc4560bbf6ec2 {
   feedbackPublication @37 :FeedbackPublication;
   steeringLimitInfo @39 :StarPilotCarControl.SteeringLimitInfo;
   toyotaCruise @38 :ToyotaCruise;
+  gmRegenGear @44 :Bool;  # upstream StarPilot @40 (taken by the fleet's radarPointStatus): GM regen-gear event source
   ssv3 @43 :Ssv3Status;  # Accord 9G SSV3 board, only published once firmware >= 3 is seen (@41 on accord-e4; @40-@42 are ATM's)
 
   struct Ssv3Status {
@@ -327,6 +328,8 @@ struct StarPilotLongitudinalPlan @0xda96579883444c35 {
   forceStopHolding @4 :Bool;
   forceStopBraking @5 :Bool;
   forceStopEpisodeMonoTime @6 :UInt64;
+  departureAlertKind @7 :UInt8; # 0: none, 1: green-light advisory, 2: lead departing
+  departureAlertMonoTime @8 :UInt64; # Original advisory model-source timestamp, ns
 }
 
 struct SlcState @0xa1680744031fdb2d {
@@ -378,7 +381,7 @@ struct SlcState @0xa1680744031fdb2d {
   pendingSource @36 :Text;
   effectiveClusterTarget @37 :Float32; # m/s in the selected-cruise cluster coordinate
   hasEffectiveClusterTarget @38 :Bool;
-  isLimitingMaxSet @39 :Bool; # qualified raw ceiling below selected raw cruise
+  isLimitingMaxSet @39 :Bool; # adjusted limit at or below SET, in displayed units
   driverOverrideActive @40 :Bool;
   # Presentation only. Qualified source observations from this publisher cycle;
   # consumers use the outer session and frame freshness, never these rows for control.
@@ -489,6 +492,8 @@ struct SlcState @0xa1680744031fdb2d {
     status @13 :Text;
     reason @14 :Text;
     statusCode @15 :UInt16;
+    # Informational CEM stop scene, not a mode request or braking authority.
+    perceivedStop @16 :Bool;
 
     enum Choice {
       stock @0;
@@ -523,6 +528,21 @@ struct SlcAction @0x9ccdc8676701b412 {
     sourceCarStateMonoTime @10 :UInt64;
     carParamsFingerprint @11 :Text;
     targetSpeedMps @12 :Float32;
+    stepUnits @13 :Int8; # Tesla scroll: +-1 display unit, or +-5 to the next multiple of five
+    sourceTeslaGesture @14 :TeslaGesture; # optional Tesla wheel-gesture provenance; never an action
+  }
+
+  struct TeslaGesture {
+    version @0 :UInt16;
+    workerSession @1 :Text;
+    sequence @2 :UInt64;
+    sourceCanBootTime @3 :UInt64;
+    sourceCanFrameIndex @4 :UInt16;
+    name @5 :Text;
+    fast @6 :Bool;
+    assignmentsHash @7 :Text;
+    vehicleHash @8 :Text;
+    driveStartMonoTime @9 :UInt64;
   }
 
   struct ConditionalManualAction {
@@ -555,6 +575,7 @@ struct SlcAction @0x9ccdc8676701b412 {
     forceCoastToggle @10;
     pulseGlideToggle @11;
     disengageRequest @12;
+    cruiseStep @13;
   }
 }
 
@@ -931,6 +952,16 @@ struct StarPilotLateralState @0xc2243c65e0340384 {
   learningApplication @10 :LearningApplication;
   feedbackConsumption @11 :FeedbackConsumption;
   trackingApplication @12 :LiveTrackingApplication;
+  torqueTuning @22 :TorqueTuning;  # upstream StarPilot @13 (taken by the fleet epsFf* fields @13-@21)
+
+  struct TorqueTuning {
+    version @0 :UInt16;
+    factor @1 :Float64;
+    friction @2 :Float64;
+    manualFactor @3 :Bool;
+    manualFriction @4 :Bool;
+    learned @5 :Bool;
+  }
 
   struct LaneCentering {
     version @0 :UInt16;

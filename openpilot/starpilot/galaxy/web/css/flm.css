@@ -1,4 +1,12 @@
 /* A driving report first; exact tuning evidence remains available on demand. */
+.gx-tuner__analysis { display: grid;gap: 12px;padding: 16px 20px; }
+.gx-tuner__analysis h3 { font-size: 16px;line-height: 1.4;margin: 0 0 4px; }
+.gx-tuner__analysis p { font-size: 13px;line-height: 1.5;color: var(--on-surface-variant);margin: 0; }
+.gx-tuner__analysis-track { height: 5px;overflow: hidden;border-radius: 8px;background: var(--tuner-raised); }
+.gx-tuner__analysis-track > span { display: block;height: 100%;border-radius: inherit;background: var(--primary);transition: width .25s ease; }
+.gx-tuner__analysis-track.is-indeterminate > span { width: 28%;animation: flm-analysis-progress 2.4s ease-in-out infinite; }
+@keyframes flm-analysis-progress { from { transform: translateX(-100%); } to { transform: translateX(360%); } }
+@media (prefers-reduced-motion: reduce) { .gx-tuner__analysis-track.is-indeterminate > span { animation: none;width: 100%;opacity: .35; } }
 .gx-tuner { --tuner-panel: #151426;--tuner-raised: #1d1b32;--tuner-review: #ffd08a;--tuner-review-bg: #2c251f;--tuner-saved: #79e4d9;--tuner-border: #3a374e;gap: 16px;padding-bottom: max(32px, env(safe-area-inset-bottom)); }
 [data-theme="light"] .gx-tuner { --tuner-panel: #fff;--tuner-raised: #f4f2fa;--tuner-review: #865000;--tuner-review-bg: #fff5e3;--tuner-saved: #076c63;--tuner-border: #d9d5e4; }
 .gx-tuner .gx-card { background: var(--tuner-panel);box-shadow: none;border-color: var(--tuner-border); }
@@ -36,9 +44,13 @@
 .gx-tuner__idea .gx-tuner__disclosure { width: 100%;margin: 0; }
 .gx-tuner__curve-summary { grid-template-columns: minmax(0, 1fr) auto; }
 .gx-tuner__curve-summary > :not(.gx-btn) { grid-column: 1 / -1; }
-.gx-tuner__saved-list { display: grid;gap: 12px;border-radius: 14px;padding: 20px;background: color-mix(in srgb, var(--tuner-saved) 7%, var(--tuner-panel));border: 1px solid color-mix(in srgb, var(--tuner-saved) 35%, var(--tuner-border)); }
-.gx-tuner__saved-list h4 { color: var(--tuner-saved);font-size: 16px; }
+.gx-tuner .gx-tuner__saved-list { display: grid;gap: 12px;border-radius: 14px;padding: 20px;background: color-mix(in srgb, var(--tuner-saved) 7%, var(--tuner-panel));border: 1px solid color-mix(in srgb, var(--tuner-saved) 35%, var(--tuner-border)); }
+.gx-tuner__tune-report { display: grid;gap: 24px; }
+.gx-tuner__saved-list h3 { color: var(--tuner-saved);font-size: 21px;line-height: 1.3; }
+.gx-tuner__saved-list h4 { font-size: 15px;line-height: 1.4; }
 .gx-tuner__saved-list > div { display: flex;justify-content: space-between;gap: 16px;font-size: 14px; }
+.gx-tuner__saved-list small { display: block;margin-top: 3px;color: var(--on-surface-variant);line-height: 1.4; }
+.gx-tuner__saved-value { flex: none;text-align: end;font-variant-numeric: tabular-nums; }
 .gx-tuner__saved-list p { font-size: 13px;color: var(--on-surface-variant);line-height: 1.6; }
 .gx-tuner .gx-tuner__tune-layout { grid-template-columns: minmax(0, 1fr);gap: 24px; }
 .gx-tuner .gx-tuner__groups { grid-template-columns: repeat(3, minmax(0, 1fr));gap: 12px; }
@@ -80,6 +92,7 @@
 .gx-tuner .gx-tuner__timeline p { font-size: 14px;line-height: 1.65; }
 .gx-tuner :focus-visible { outline: 2px solid var(--primary);outline-offset: 4px; }
 @media (max-width: 900px) {
+  .gx-tuner { padding-bottom: max(128px, env(safe-area-inset-bottom)); }
   .gx-tuner .gx-tuner__overview-grid { grid-template-columns: minmax(0, 1fr); }
   .gx-tuner__drive { grid-template-columns: 40px minmax(0, 1fr);padding: 24px;gap: 16px; }
   .gx-tuner__drive-mark { width: 40px;height: 40px; }
@@ -194,3 +207,6 @@
 [data-theme="light"] .gx-tuner__drive[data-tone="saved"] .gx-tuner__drive-actions > button:first-child { color: #fff; }
 
 @media (max-width: 300px), (max-height: 340px) { .gx-app:has(.gx-tuner) .gx-appbar__menu { display: inline-flex; } }
+
+.gx-flm-backup-choices { display: grid;gap: 8px; }
+.gx-flm-backup-choices label { display: flex;align-items: center;gap: 12px;min-height: 44px; }

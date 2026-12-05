@@ -184,7 +184,7 @@ static bool volkswagen_mqb_tx_hook(const CANPacket_t *msg) {
   // longitudinal limits
   // acceleration in m/s2 * 1000 to avoid floating point math
   const LongitudinalLimits VOLKSWAGEN_MQB_LONG_LIMITS = {
-    .max_accel = 2000,
+    .max_accel = 3000,
     .min_accel = -3500,
     .inactive_accel = 3010,  // VW sends one increment above the max range when inactive
   };
@@ -232,6 +232,11 @@ static bool volkswagen_mqb_tx_hook(const CANPacket_t *msg) {
     if ((msg->data[2] & 0x9U) != 0U) {
       tx = false;
     }
+  }
+
+  // The stock camera retains the HUD until an openpilot HCA command owns steering.
+  if ((msg->addr == MSG_LDW_02) && vw_aol_enabled && !vw_aol_steering_owned()) {
+    tx = false;
   }
 
   vw_aol_tx_commit(msg, tx && !relay_malfunction);

@@ -40,7 +40,12 @@ class CanBus(CanBusBase):
     return self._cam
 
 
-def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque):
+LFA_CONTROL_MASK = bytes.fromhex("ffffff3fc0ff3f000000000000000000")
+LFA_FAULT_MASK = bytes.fromhex("00000000c001c0f00000000000000000")
+
+
+def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque, *, stock_lfa=None, stock_lfa_faults=None,
+                             stock_lkas_damping=None, stock_lfa_owned_status=False, lfa_counter=None):
   values = {
     "LKA_OptUsmSta": 2,
     "LKA_SysIndReq": 2 if enabled else 1,
@@ -63,10 +68,36 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque)
     if (not CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING and CP.carFingerprint not in (
         CAR.KIA_CARNIVAL_4TH_GEN, CAR.KIA_CARNIVAL_2025,
         CAR.KIA_CARNIVAL_HEV_4TH_GEN, CAR.GENESIS_GV70_ELECTRIFIED_1ST_GEN)):
-      lkas_values = {**values, "Damping_Gain": 0}
+      damping = (stock_lkas_damping if not CP.openpilotLongitudinalControl and
+                 type(stock_lkas_damping) is int and 0 <= stock_lkas_damping <= 255 else 0)
+      lkas_values = {**values, "Damping_Gain": damping}
     ret.append(packer.make_can_msg(lkas_msg, CAN.ACAN, lkas_values))
   else:
-    ret.append(packer.make_can_msg("LFA", CAN.ECAN, values))
+    if lfa_counter is not None:
+      values["COUNTER"] = lfa_counter
+    message = packer.make_can_msg("LFA", CAN.ECAN, values)
+    source = stock_lfa if stock_lfa is not None else stock_lfa_faults
+    if source is not None:
+      # Stale samples retain only faults; a fresh healthy camera sample clears them.
+      mask = LFA_CONTROL_MASK if stock_lfa is not None else bytes(value ^ 0xFF for value in LFA_FAULT_MASK)
+      stock_indication = (source[4] >> 6) | ((source[5] & 1) << 2)
+      owned_status = (stock_lfa is not None and stock_lfa_owned_status and stock_indication == 4 and
+                      source[7] >> 4 == 15 and not source[6] & 0xF0)
+      if owned_status:
+        mask = bytearray(mask)
+        mask[7] |= 0xF0
+      elif stock_indication >= 4:
+        mask = bytearray(mask)
+        mask[4], mask[5] = mask[4] & 0x3F, mask[5] & 0xFE
+      elif stock_lfa is None:
+        mask = bytearray(mask)
+        mask[4], mask[5] = mask[4] | 0xC0, mask[5] | 1
+      data = bytearray((old & ~owned) | (new & owned) for old, new, owned in zip(source, message[1], mask, strict=True))
+      if owned_status and not lat_active:
+        data[4], data[5] = (data[4] & 0x3F) | 0x40, data[5] & 0xFE
+      data[:2] = hkg_can_fd_checksum(0x12A, None, data).to_bytes(2, "little")
+      message = (message[0], bytes(data), message[2])
+    ret.append(message)
 
   return ret
 
@@ -194,12 +225,23 @@ def create_acc_cancel(packer, CP, CAN, cruise_info_copy):
   return packer.make_can_msg("SCC_CONTROL", CAN.ECAN, values)
 
 
-def create_lfahda_cluster(packer, CAN, enabled, *, lfa_icon=None):
+CLUSTER_CONTROL_MASK = bytes.fromhex("ffffff80008001000000000000000000")
+
+
+def create_lfahda_cluster(packer, CAN, enabled, *, lfa_icon=None, stock_cluster=None, owned_lfa_status=False):
   values = {
     "HDA_ICON": 1 if enabled else 0,
     "LFA_ICON": (2 if enabled else 0) if lfa_icon is None else lfa_icon,
   }
-  return packer.make_can_msg("LFAHDA_CLUSTER", CAN.ECAN, values)
+  message = packer.make_can_msg("LFAHDA_CLUSTER", CAN.ECAN, values)
+  if stock_cluster is not None:
+    data = bytearray((old & ~owned) | (new & owned)
+                     for old, new, owned in zip(stock_cluster, message[1], CLUSTER_CONTROL_MASK, strict=True))
+    if owned_lfa_status and stock_cluster[4] & 7 == 3:
+      data[4] &= 0xF8
+    data[:2] = hkg_can_fd_checksum(message[0], None, data).to_bytes(2, "little")
+    message = (message[0], bytes(data), message[2])
+  return message
 
 
 def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control,
@@ -287,12 +329,13 @@ def create_ioniq6_blindspot_status(counter: int, status: BlindspotStatus, *, bus
 
 # Source-derived CCNC camera display transform; the repository MIT notice applies.
 def create_ccnc(packer, CAN, openpilot_longitudinal, enabled, hud, left_blinker, right_blinker, msg_161, msg_162, msg_1b5,
-                is_metric, out, main_cruise_enabled, lfa_icon):
-  if lfa_icon:
+                is_metric, out, main_cruise_enabled, lfa_icon, *, owned_lfa_status=None):
+  if owned_lfa_status or (owned_lfa_status is None and lfa_icon):
     # The host owns lateral; keep unrelated faults and obstruction warnings.
     for field in ("FAULT_LSS", "FAULT_HDA", "FAULT_DAS", "FAULT_LFA", "FAULT_DAW"):
       if msg_162.get(field) == 1:
         msg_162[field] = 0
+  if lfa_icon:
     if msg_161.get("ALERTS_2") == 5:
       msg_161.update({"ALERTS_2": 0, "SOUNDS_2": 0})
     if msg_161.get("ALERTS_3") == 17:

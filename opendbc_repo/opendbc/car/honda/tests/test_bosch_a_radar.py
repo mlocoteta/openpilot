@@ -86,6 +86,7 @@ def test_actual_parser_points_silence_retires_and_new_track_recovers(identity):
   assert second.points[0].yRel == pytest.approx(0.0)
   stale = ri.update([(1_400_000_000, [])])
   assert stale is not None and not stale.points and stale.errors.radarUnavailableTemporary
+  assert ri.point_statuses == {}
   assert not ri.update(sweep(bus, 2, 1_466_666_667)).points
   assert len(ri.update(sweep(bus, 3, 1_533_333_334)).points) == 1
 
@@ -174,6 +175,15 @@ def test_actual_card_startup_publishes_radar_preference_before_construction(iden
         card = Car()
       assert card.CP.to_dict() == expected
       assert (RadarInterface(card.CP).rcp is not None) == available
+      if saved_raw is None:
+        car_state = card.CI.update([])
+        car_state.vEgo = 9.6
+        with monkeypatch.context() as input_batch:
+          input_batch.setattr(card_module.messaging, "drain_sock_raw", lambda *args, **kwargs: [])
+          input_batch.setattr(card.CI, "update", lambda frames: car_state)
+          returned, radar_data = card.state_update(defer_radar=True)
+        assert returned is car_state and radar_data is None
+        assert card.RI.v_ego == pytest.approx(9.6)
       with structs.CarParams.from_bytes(saved.get("CarParams")) as published:
         assert published.to_dict() == expected
       for _ in range(10):
@@ -206,3 +216,45 @@ def test_selected_bosch_a_direct_update_uses_its_actual_protocol(candidate):
   result = radar._update([radar.trigger_msg])
   assert result.errors.canError
   assert not result.points
+
+
+@pytest.mark.parametrize("identity", (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G))
+@pytest.mark.parametrize("alpha", (False, True))
+def test_consumed_signal_projection_matches_full_decoder_and_reduces_decode_work(identity, alpha, monkeypatch):
+  from opendbc.can import CANParser
+  from opendbc.can.dbc import Signal
+  from opendbc.car import Bus
+  from opendbc.car.honda.bosch_a_radar import BOSCH_A_ALL_IDS, BOSCH_A_FREQ_HZ
+  from opendbc.car.honda.values import DBC
+  cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], alpha, False, False)
+  projected, full = RadarInterface(cp), RadarInterface(cp)
+  assert projected.bosch_a is not None and full.bosch_a is not None
+  bus = CanBus(cp).camera
+  full.rcp = full.bosch_a.rcp = CANParser(DBC[cp.carFingerprint][Bus.radar],
+                                        [(address, BOSCH_A_FREQ_HZ) for address in BOSCH_A_ALL_IDS], bus)
+  batches = [sweep(bus, index, 1_000_000_000 + index * 70_000_000) for index in range(4)]
+  batches.append([(1_300_000_000, [])])
+  batches.append([(1_600_000_000, [])])
+  batches += [sweep(bus, index, 1_700_000_000 + index * 70_000_000) for index in range(4, 7)]
+  batches.append(sweep(bus + 1, 7, 2_300_000_000))
+  batches.append(sweep(bus, 8, 2_400_000_000, with_aux=False))
+  original = Signal.get_raw_value
+  counts = []
+  outputs = []
+  for receiver in (projected, full):
+    calls = []
+    def decode(signal, data, _calls=calls):
+      _calls.append(1)
+      return original(signal, data)
+    monkeypatch.setattr(Signal, "get_raw_value", decode)
+    result = []
+    for batch in batches:
+      value = receiver.update(batch)
+      result.append((value.to_bytes() if value is not None else None, receiver.rcp.can_valid,
+                     receiver.rcp.last_nonempty_nanos, receiver.rcp._last_update_nanos,
+                     {address: (state.counter, state.counter_fail, tuple(state.timestamps))
+                      for address, state in receiver.rcp.message_states.items()}))
+    counts.append(len(calls))
+    outputs.append(result)
+  assert outputs[0] == outputs[1]
+  assert counts[0] < counts[1]

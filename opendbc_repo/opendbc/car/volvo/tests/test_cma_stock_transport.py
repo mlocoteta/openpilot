@@ -50,7 +50,7 @@ def test_pending_queue_is_bounded():
   ci.update([(1_000_000_000, received)])
   assert len(ci.stock_relay) == 128
   _, output = ci.apply(structs.CarControl.new_message().as_reader(), 1_010_000_000)
-  assert output == forwarded(received[-128:])
+  assert output == forwarded(received[-1:])
 
 
 @pytest.mark.parametrize('changes', [
@@ -71,11 +71,31 @@ def test_effective_withdrawal_preserves_only_received_stock(changes):
 
 
 def test_stock_received_while_active_cannot_leak_into_later_withdrawal():
+  from opendbc.car.volvo.helpers import checksum_1_pscm_related_message, checksum_2_pscm_related_message
   ci = interface()
-  ci.update([(1_000_000_000, packets())])
+  status = CANPacker('volvo_mid_1').make_can_msg('PSCM_RELATED', 2, {
+    'NEW_SIGNAL_2': 8, 'CHECKSUM_1': checksum_1_pscm_related_message(0, 0x80),
+    'CHECKSUM_2': checksum_2_pscm_related_message(0x80),
+  })
+  ci.update([(1_000_000_000, packets() + [status])])
+  assert ci.CS.pscm_status_supported
   ci.CS.out = structs.CarState.new_message(canValid=True, gearShifter=structs.CarState.GearShifter.drive).as_reader()
   ci.apply(structs.CarControl.new_message(latActive=True).as_reader(), 1_010_000_000)
   assert ci.CC.lat_active
   assert not ci.stock_relay
   _, output = ci.apply(structs.CarControl.new_message().as_reader(), 1_020_000_000)
+  assert output == []
+
+
+def test_recovery_sends_latest_frames_in_source_order():
+  ci = interface()
+  angle = packets()
+  status = (0x16, bytes(8), 2)
+  other = (0x58, bytes(8), 0)
+  received = [status, angle[0], other, angle[1], status, angle[2], other, angle[0], angle[1], status, other, other]
+  for i, frame in enumerate(received):
+    ci.update([(1_000_000_000 + i * 10_000_000, [frame])])
+  _, output = ci.apply(structs.CarControl.new_message().as_reader(), 1_120_000_000)
+  assert output == forwarded([angle[1], status, other])
+  _, output = ci.apply(structs.CarControl.new_message().as_reader(), 1_130_000_000)
   assert output == []

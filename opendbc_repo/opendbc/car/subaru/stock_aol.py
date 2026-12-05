@@ -1,12 +1,13 @@
 """Exact stock-cruise Subaru independent-lateral configuration contract."""
 from opendbc.car import structs
-from opendbc.car.subaru.values import CAR, SubaruFlags, SubaruSafetyFlags
+from opendbc.car.subaru.values import CAR, FROGGER_ANGLE_SIBLINGS, EARLY_GLOBAL_TORQUE_CARS, SubaruFlags, SubaruSafetyFlags
 
 AOL_EXPERIENCE = 32
 IMPREZA_MAIN_AOL = 4096
 TORQUE_CARS = frozenset((CAR.SUBARU_ASCENT, CAR.SUBARU_OUTBACK, CAR.SUBARU_LEGACY,
-                        CAR.SUBARU_IMPREZA, CAR.SUBARU_IMPREZA_2020, CAR.SUBARU_FORESTER))
-ANGLE_CARS = frozenset((CAR.SUBARU_CROSSTREK_2025, CAR.SUBARU_LEGACY_2025, CAR.SUBARU_ASCENT_2023, CAR.SUBARU_FORESTER_2022, CAR.SUBARU_OUTBACK_2023))
+                        CAR.SUBARU_IMPREZA, CAR.SUBARU_IMPREZA_2020, CAR.SUBARU_FORESTER, CAR.SUBARU_CROSSTREK_2018))
+ANGLE_CARS = frozenset((CAR.SUBARU_CROSSTREK_2025, CAR.SUBARU_IMPREZA_2025, CAR.SUBARU_LEGACY_2025,
+                               CAR.SUBARU_ASCENT_2023, CAR.SUBARU_FORESTER_2022, CAR.SUBARU_OUTBACK_2023))
 
 
 def qualified(cp, *, marked_only=False):
@@ -23,17 +24,25 @@ def qualified(cp, *, marked_only=False):
   static = int(CAR[cp.carFingerprint].config.flags)
   allowed = int(SubaruFlags.HAS_BSM | SubaruFlags.SEND_INFOTAINMENT | SubaruFlags.SMOOTHING_BOUND)
   expected = int(SubaruSafetyFlags.GEN2) if static & SubaruFlags.GLOBAL_GEN2 else 0
+  if cp.carFingerprint in EARLY_GLOBAL_TORQUE_CARS:
+    expected |= int(SubaruSafetyFlags.EARLY_GLOBAL_TORQUE) | (word & 8)
   if cp.carFingerprint == CAR.SUBARU_OUTBACK_2023:
     expected |= int(SubaruSafetyFlags.D_PLATFORM)
     allowed |= int(SubaruFlags.STOP_START_OFF)
     if cp.flags & SubaruFlags.STOP_START_OFF:
       expected |= int(SubaruSafetyFlags.STOP_START_BUTTON)
   if cp.carFingerprint == CAR.SUBARU_LEGACY_2025:
-    allowed |= int(SubaruFlags.STOP_START_OFF | SubaruFlags.AVH_STARTUP)
+    allowed |= int(SubaruFlags.STOP_START_OFF | SubaruFlags.AVH_STARTUP | SubaruFlags.ASCENT_LKAS_ALERT)
     if cp.flags & SubaruFlags.AVH_STARTUP:
       expected |= int(SubaruSafetyFlags.AVH_STARTUP)
     if cp.flags & SubaruFlags.STOP_START_OFF:
       expected |= int(SubaruSafetyFlags.STOP_START_BUTTON)
+  if cp.carFingerprint in FROGGER_ANGLE_SIBLINGS:
+    allowed |= int(SubaruFlags.AVH_STARTUP | SubaruFlags.ASCENT_LKAS_ALERT)
+    if cp.flags & SubaruFlags.AVH_STARTUP:
+      expected |= int(SubaruSafetyFlags.AVH_STARTUP)
+    if cp.flags & SubaruFlags.ASCENT_LKAS_ALERT:
+      expected |= int(SubaruSafetyFlags.ASCENT_LKAS_ALERT)
   angle = cp.carFingerprint in ANGLE_CARS
   if angle:
     expected |= int(SubaruSafetyFlags.LKAS_ANGLE)
@@ -49,7 +58,7 @@ def qualified(cp, *, marked_only=False):
     return False
   if cp.carFingerprint == CAR.SUBARU_IMPREZA_2020 and word == 512:
     expected |= 512
-  if cp.carFingerprint in (CAR.SUBARU_ASCENT, CAR.SUBARU_IMPREZA, CAR.SUBARU_IMPREZA_2020, CAR.SUBARU_FORESTER) and word in (8, 520):
+  if cp.carFingerprint in (CAR.SUBARU_ASCENT, CAR.SUBARU_IMPREZA_2020, CAR.SUBARU_FORESTER) and word in (8, 520):
     expected |= 8
     if cp.carFingerprint == CAR.SUBARU_IMPREZA_2020:
       expected |= word & 512
@@ -58,6 +67,11 @@ def qualified(cp, *, marked_only=False):
 
 
 def temporary_restriction(cp, state):
+  allowed_gears = (
+    (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.manumatic)
+    if cp is not None and cp.carFingerprint == CAR.SUBARU_LEGACY_2025 else
+    (structs.CarState.GearShifter.drive,)
+  )
   return bool(state is not None and qualified(cp, marked_only=True) and state.canValid and not state.canTimeout and
               not state.steerFaultPermanent and not state.accFaulted and state.cruiseState.available and
-              (state.gearShifter != structs.CarState.GearShifter.drive or state.steerFaultTemporary or state.standstill))
+              (state.gearShifter not in allowed_gears or state.steerFaultTemporary or state.standstill))

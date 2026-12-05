@@ -50,6 +50,11 @@ export function laneStrengthSaved(value, row) {
 }
 
 export function presentedSetting(row) {
+  if (row.displayScale === "selected-profile") {
+    const display = value => value === "StarPilot Default" ? "Normal" : value
+    return { ...row, value: display(row.value), defaultValue: display(row.defaultValue),
+      choices: row.choices.filter(choice => choice !== "StarPilot Default") }
+  }
   if (row.displayScale !== "lane-strength") return row
   return { ...row, value: laneStrengthDisplay(row.value, row),
     defaultValue: row.defaultValue == null ? row.defaultValue : laneStrengthDisplay(row.defaultValue, row),
@@ -76,7 +81,8 @@ export const GalaxySettingRow = {
     presentedRow() { return presentedSetting(this.row) },
     control() { return settingControl(this.row) },
     showDefault() {
-      const value = this.presentedRow.value, initial = this.presentedRow.defaultValue
+      const source = this.row.displayScale === "selected-profile" ? this.row : this.presentedRow
+      const value = source.value, initial = source.defaultValue
       if (initial === null || initial === undefined || this.row.page) return false
       return Number.isFinite(Number(value)) && Number.isFinite(Number(initial)) ? Number(value) !== Number(initial) : String(value) !== String(initial)
     },
@@ -87,7 +93,8 @@ export const GalaxySettingRow = {
       return { ...bounds, numericMax, max: Number((numericMax + bounds.step).toFixed(8)), auto: true }
     },
     locked() { return this.busy || this.updating || this.dimmed },
-    dimmed() { return this.disabled || !this.row.available || (!this.row.action && !this.row.page) },
+    // A status row has nothing to change, so it is never shown grayed.
+    dimmed() { return !this.row.status && (this.disabled || !this.row.available || (!this.row.action && !this.row.page)) },
     currentValue() { return this.preview !== undefined ? this.preview : this.presentedRow.value },
     sliderValue() { return this.currentValue === "Auto" && this.bounds?.auto ? this.bounds.max : this.currentValue },
     displayValue() {
@@ -231,6 +238,7 @@ export const GalaxySettingRow = {
         <span v-if="presentedRow.reason && !row.heading && !compact" class="gx-row__desc">{{ ' ' + presentedRow.reason.replace('https://firestar.link/discord', '') }}</span>
         <template v-if="compact && presentedRow.reason && !row.heading"><span class="gx-row__desc">{{ presentedRow.reason.split('. ')[0] + (presentedRow.reason.includes('. ') ? '.' : '') }}</span><details class="gx-row__help"><summary>What this changes</summary><p>{{ presentedRow.reason }}</p></details></template>
         <a v-if="presentedRow.reason?.includes('https://firestar.link/discord')" class="gx-btn gx-btn--tonal" href="https://firestar.link/discord" target="_blank" rel="noopener">StarPilot Discord</a>
+        <span v-if="row.links?.length" class="gx-row__links"><a v-for="link in row.links" :key="link.url" class="gx-btn gx-btn--tonal" :href="link.url" target="_blank" rel="noopener noreferrer"><i class="bi bi-box-arrow-up-right" aria-hidden="true"></i> {{ link.label }}</a></span>
         <span v-if="control === 'group' || control === 'action'" class="gx-row__desc">{{ presentedRow.value }}</span>
       </div>
       <button v-if="control !== 'slider' && showDefault && !row.heading" type="button"
@@ -243,6 +251,7 @@ export const GalaxySettingRow = {
       </label>
       <div v-else-if="control === 'slider'" class="gx-slider-row" :class="{ 'is-fine-scrubbing': isFineScrubbing }">
         <div class="gx-slider-header" :class="{ 'gx-slider-header--preview': testAlert && row.previewSound }"><span class="gx-row__value">{{ displayValue }}</span>
+          <span v-if="row.learnedValue" class="gx-setting-learned">{{ row.learnedValue }}</span>
           <span v-if="interacting" class="gx-slider-hint">{{ isFineScrubbing ? 'Fine scrubbing' : 'Hold to fine scrub' }}</span>
           <span class="gx-slider-actions">
           <button v-if="testAlert && row.previewSound" type="button" class="gx-btn gx-btn--tonal gx-alert-preview"
@@ -259,10 +268,10 @@ export const GalaxySettingRow = {
           @pointerdown="onSliderPointerDown" @pointermove="onSliderPointerMove" @pointerup="onSliderPointerEnd"
           @pointercancel="onSliderCancel" @lostpointercapture="onSliderCancel" @keydown="beginInteract">
         <p v-if="soundError || testingSound" class="gx-alert-preview-note" role="status" aria-live="polite">{{ soundError || 'Playing on your comma…' }}</p>
-        <div class="gx-slider-meta"><span>{{ bounds.min }} to {{ bounds.numericMax ?? bounds.max }} {{ presentedRow.unit }}<template v-if="bounds.auto"> · Auto at right</template></span><span>Step: {{ bounds.step }} {{ presentedRow.unit }}</span></div>
+        <div class="gx-slider-meta"><span>{{ Number(bounds.min.toPrecision(7)) }} to {{ Number((bounds.numericMax ?? bounds.max).toPrecision(7)) }} {{ presentedRow.unit }}<template v-if="bounds.auto"> · Auto at right</template></span><span>Step: {{ Number(bounds.step.toPrecision(7)) }} {{ presentedRow.unit }}</span></div>
       </div>
       <GalaxySelect v-else-if="control === 'select'" class="gx-field" :aria-label="row.label" :value="currentValue" :disabled="dimmed" @change="onSelect">
-        <option v-for="choice in row.choices" :key="choice" :value="choice">{{ choice }}</option>
+        <option v-for="choice in presentedRow.choices" :key="choice" :value="choice">{{ choice }}</option>
       </GalaxySelect>
       <button v-else-if="control === 'group'" type="button" class="gx-btn gx-btn--tonal" :disabled="dimmed" @click="$emit('open', row.page)">Manage</button>
       <button v-else-if="control === 'action' && row.action" type="button" class="gx-btn gx-btn--tonal" :disabled="dimmed" @click="$emit('review', index, row.confirm ? 0 : 1)">{{ row.repairValue === 'Reset' || /reset|default/i.test(row.label) ? 'Reset' : row.repairValue ? 'Set ' + row.repairValue : row.label }}</button>

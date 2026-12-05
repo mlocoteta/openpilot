@@ -1,5 +1,6 @@
 """Opaque settings may omit pixels, but camera/model state must remain current."""
 from collections import defaultdict
+from dataclasses import replace
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
@@ -10,6 +11,7 @@ import pytest
 from openpilot.selfdrive.ui.mici.onroad import augmented_road_view as native
 from openpilot.selfdrive.ui.mici.onroad import cameraview, model_renderer
 from openpilot.starpilot.ui import runtime_app
+from openpilot.starpilot.ui.appearance_preferences import LeadInfoMode
 from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservation
 from openpilot.starpilot.ui.tests import test_compact_settings_lifecycle
 from openpilot.system.ui.widgets import Widget
@@ -183,7 +185,8 @@ def make_session(monkeypatch, request, profile, camera):
   monkeypatch.setattr(runtime_app, 'ui_state', NS(params=object(), CP=None, sm={}))
   monkeypatch.delenv('SP_ONROAD_VISUAL_PREVIEW', raising=False)
   def view(*_, camera_layer, **__):
-    return NS(camera_layer=camera_layer, onroad=NS(unified_speed=NS(source_bounds=Mock()), compact_sidebar=NS(), jetlink_status=Mock()))
+    return NS(camera_layer=camera_layer, onroad=NS(unified_speed=NS(source_bounds=Mock()), compact_sidebar=NS(), jetlink_status=Mock(),
+                                                   uniden=NS(activate=lambda session: None)))
   monkeypatch.setattr(runtime_app, 'ShellView', view)
   session = runtime_app.StarShellSession(profile, camera)
   for owner in (session._projection_bookmarks, session._projection_slc, session.onroad_map, session.onroad_jetlink):
@@ -244,14 +247,21 @@ def test_compact_layout_propagates_paint_and_resets_after_first_touch_and_except
   assert layout._native_onroad._bookmark_icon.process_gesture.call_count == 3
 
 
-def test_large_camera_paint_is_unchanged(monkeypatch, request):
+@pytest.mark.parametrize('lead_mode', list(LeadInfoMode))
+@pytest.mark.parametrize('metric', [None, False, True])
+def test_large_camera_paint_is_unchanged(monkeypatch, request, lead_mode, metric):
   camera = Mock()
   session = make_session(monkeypatch, request, runtime_app.Profile.LARGE, camera)
   session.camera_paint = False
   state = OnroadState(True, True, 20, 80, SpeedLimitObservation())
+  state = replace(state, appearance=replace(state.appearance, show_lead_indicator=True, lead_info_mode=lead_mode, lead_info_metric=metric))
   session.view.camera_layer(rl.Rectangle(0, 0, 2160, 1080), state)
   kwargs = camera.render_camera_model_layer.call_args.kwargs
-  assert set(kwargs) == {'road_style', 'camera_view', 'reverse_driver', 'radar_points'}
+  assert set(kwargs) == {'road_style', 'camera_view', 'reverse_driver', 'lead_display', 'radar_points'}
+  assert kwargs['road_style'] == state.customization['roadColors']['large']
+  assert kwargs['lead_display'] == (True, int(lead_mode), metric)
+  session.view.camera_layer(rl.Rectangle(0, 0, 2160, 1080), replace(state, appearance=replace(state.appearance, show_lead_indicator=False)))
+  assert camera.render_camera_model_layer.call_args.kwargs['lead_display'][0] is False
   assert kwargs['camera_view'] == state.appearance.camera_view
   assert kwargs['reverse_driver'] == state.reverse_driver_camera
   assert 'paint' not in kwargs
@@ -275,7 +285,6 @@ def test_shell_wires_native_gpu_status_layer(monkeypatch, request, profile):
 @pytest.mark.parametrize('choice', list(runtime_app.CameraViewChoice))
 @pytest.mark.parametrize('reverse', [False, True])
 def test_large_shell_forwards_the_saved_camera_and_temporary_reverse(monkeypatch, request, choice, reverse):
-  from dataclasses import replace
   camera = Mock()
   session = make_session(monkeypatch, request, runtime_app.Profile.LARGE, camera)
   state = OnroadState(True, True, 20, 80, SpeedLimitObservation(), reverse_driver_camera=reverse)
@@ -283,3 +292,9 @@ def test_large_shell_forwards_the_saved_camera_and_temporary_reverse(monkeypatch
   session.view.camera_layer(rl.Rectangle(0, 0, 2160, 1080), state)
   kwargs = camera.render_camera_model_layer.call_args.kwargs
   assert kwargs['camera_view'] is choice and kwargs['reverse_driver'] is reverse
+
+
+@pytest.mark.parametrize('profile,shape', [(runtime_app.Profile.COMPACT, 'curved'), (runtime_app.Profile.LARGE, 'bubble')])
+def test_side_camera_shape_follows_device_profile(lifecycle, monkeypatch, request, profile, shape):
+  make_session(monkeypatch, request, profile, Mock())
+  runtime_app.PiPRenderer.assert_called_once_with(shape)

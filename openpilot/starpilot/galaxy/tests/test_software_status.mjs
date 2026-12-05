@@ -318,7 +318,7 @@ const page = (selectedTarget = 'Dom', availableBranches = ['StarPilot', 'Dom', '
     data: { installed: { ...installed, branch: installedBranch } }, actionDisabled: false,
     draftBranch: '', draftTouched: false, dialog: null, version: '', calls: [],
     async loadVersions() { this.calls.push(this.draftBranch) } }
-  for (const key of ['branchOptions', 'previousVersion', 'otherBranches'])
+  for (const key of ['branchOptions', 'previousVersion', 'primaryBranches', 'otherBranches'])
     Object.defineProperty(state, key, {get:()=>SoftwarePage.computed[key].call(state)})
   return state
 }
@@ -332,15 +332,17 @@ const switchPage = {...staged, operations: {...staged.operations, canFastUpdate:
 SoftwarePage.methods.askUpdate.call(switchPage)
 assert.equal(switchPage.dialog.action, 'update')
 assert.equal(switchPage.dialog.branch, 'beta')
-assert.equal(SoftwarePage.methods.branchLabel('StarPilot'), 'Stable — StarPilot')
-assert.equal(SoftwarePage.methods.branchLabel('Dom'), 'Development — Dom')
+assert.equal(SoftwarePage.methods.branchLabel('StarPilot'), 'Stable — StarPilot (legacy name)')
+assert.equal(SoftwarePage.methods.branchLabel('Dom'), 'Testing — Dom (legacy name)')
+assert.equal(SoftwarePage.methods.branchLabel('stable'), 'Stable')
+assert.equal(SoftwarePage.methods.branchLabel('testing'), 'Testing')
 assert.deepEqual(page('Dom', ['Dom', 'other:']).branchOptions.map(branch=>branch.name), ['Dom'])
 assert.match(SoftwarePage.template, /aria-label="Version branch"/)
 assert.match(SoftwarePage.template, /@change="changeBranch"/)
 assert.match(SoftwarePage.template, /Download only/)
 assert.match(SoftwarePage.template, /Select previous version/)
 assert.doesNotMatch(SoftwarePage.template, /Save target/)
-assert.match(SoftwarePage.template, /displayVersion \?\? data\.installed\.version/)
+assert.match(SoftwarePage.template, /shown\(data\.installed\.displayVersion\)/)
 
 const preferences = fixture()
 preferences.feed.start()
@@ -559,6 +561,44 @@ const ready = { actionDisabled: false, draftBranch: "Dom", operations: { canInst
 assert.equal(SoftwarePage.computed.canUpdate.call(ready), true)
 SoftwarePage.methods.askUpdate.call(ready)
 assert.equal(ready.installed, true)
+// Browsing Stable does not retarget an already-downloaded Testing update.
+const returnToStable = page('stable', ['stable', 'testing'], 'testing')
+returnToStable.draftBranch = 'stable'
+returnToStable.data.updater = { ...updater, targetBranch: 'testing', targetChangeFound: false, finalizedUpdateReady: true }
+returnToStable.operations = { ...returnToStable.operations, canInstall: false, canFastUpdate: true }
+Object.defineProperty(returnToStable, 'branchChanging', { get: () => SoftwarePage.computed.branchChanging.call(returnToStable) })
+assert.equal(returnToStable.branchChanging, true)
+assert.equal(SoftwarePage.computed.canUpdate.call(returnToStable), true)
+SoftwarePage.methods.askUpdate.call(returnToStable)
+assert.equal(returnToStable.dialog.action, 'update')
+assert.equal(returnToStable.dialog.branch, 'stable')
+assert.equal(returnToStable.dialog.label, 'Switch & restart')
+returnToStable.data.updater.finalizedUpdateReady = false
+assert.equal(SoftwarePage.computed.updateAvailable.call(returnToStable), false)
+assert.equal(returnToStable.branchChanging, true, 'a different branch can be installed even if there are no updates on the current branch')
+assert.equal(SoftwarePage.computed.canUpdate.call(returnToStable), true)
+
+const manualRestart = { dialog: null, actionDisabled: false, restartState: "", restartError: "",
+  restartDevice: SoftwarePage.methods.restartDevice }
+const originalFetch = globalThis.fetch
+const restartRequests = []
+try {
+  globalThis.fetch = async (url, options) => {
+    restartRequests.push([url, JSON.parse(options.body)])
+    return response({ restartRequested: true })
+  }
+  SoftwarePage.methods.askRestart.call(manualRestart)
+  assert.match(manualRestart.dialog.message, /update.*may install/)
+  SoftwarePage.methods.closeDialog.call(manualRestart)
+  assert.deepEqual(restartRequests, [])
+  SoftwarePage.methods.askRestart.call(manualRestart)
+  await SoftwarePage.methods.confirmDialog.call(manualRestart)
+  assert.deepEqual(restartRequests, [["./api/software/action", { action: "restart", confirmed: true }]])
+  assert.equal(manualRestart.restartState, "requested")
+} finally {
+  globalThis.fetch = originalFetch
+}
+
 const automatic = fixture()
 automatic.feed.start()
 await automatic.reply(0, snapshot({ operations: { ...operations, canFastUpdate: true } }))
@@ -737,22 +777,31 @@ updateView.data.updater.targetChangeFound = false
 assert.equal(updateView.updateBanner.message, 'No Update Available')
 assert.equal(SoftwarePage.methods.requestMessage(request('versions', 'complete')), '')
 
-const branchLayout = page()
+const branchLayout = page('testing', ['testing', 'stable', 'beta'], 'testing')
 branchLayout.changeBranch = SoftwarePage.methods.changeBranch.bind(branchLayout)
-SoftwarePage.methods.syncDraftBranch.call(branchLayout, 'Dom')
-assert.equal(branchLayout.primaryChoice, 'Dom')
+SoftwarePage.methods.syncDraftBranch.call(branchLayout, 'testing')
+assert.equal(branchLayout.primaryChoice, 'testing')
 branchLayout.primaryChoice = 'other:'
 await SoftwarePage.methods.onPrimaryBranchChange.call(branchLayout)
 assert.equal(branchLayout.draftBranch, '')
 assert.deepEqual(branchLayout.calls, [], 'opening Other does not refresh metadata without a branch')
 assert.deepEqual(branchLayout.otherBranches.map(branch => branch.name), ['beta'])
+const pendingChannels = page('Dom', ['Dom', 'StarPilot', 'dev'])
+SoftwarePage.methods.syncDraftBranch.call(pendingChannels, 'Dom')
+assert.deepEqual(pendingChannels.primaryBranches, ['StarPilot', 'Dom'])
+assert.equal(pendingChannels.primaryChoice, 'Dom', 'unpublished channel names do not displace working primary choices')
+assert.deepEqual(pendingChannels.otherBranches.map(branch => branch.name), ['dev'])
+const legacyChannels = page('Dom', ['Dom', 'StarPilot', 'dev', 'testing', 'stable'])
+SoftwarePage.methods.syncDraftBranch.call(legacyChannels, 'Dom')
+assert.equal(legacyChannels.primaryChoice, 'other:')
+assert.deepEqual(legacyChannels.otherBranches.map(branch => branch.name), ['Dom', 'StarPilot', 'dev'])
 branchLayout.draftBranch = 'beta'
 await branchLayout.changeBranch()
 assert.deepEqual(branchLayout.calls, ['beta'])
-branchLayout.primaryChoice = 'StarPilot'
+branchLayout.primaryChoice = 'stable'
 await SoftwarePage.methods.onPrimaryBranchChange.call(branchLayout)
-assert.equal(branchLayout.draftBranch, 'StarPilot')
-assert.deepEqual(branchLayout.calls, ['beta', 'StarPilot'])
+assert.equal(branchLayout.draftBranch, 'stable')
+assert.deepEqual(branchLayout.calls, ['beta', 'stable'])
 assert.equal(previousSelection.primaryChoice, 'other:', 'previous selection synchronizes both selectors without refreshing')
 
 assert.doesNotMatch(SoftwarePage.template, /Refresh versions/)
@@ -803,3 +852,7 @@ let toggleSettings
 SoftwarePage.methods.configureAutomaticInstalls.call({operations:{restartSchedule:'0 0 * * *',restartTimezone:'UTC'},restartTimezone:'Asia/Tokyo',
   feed:{configureInstallPreferences:(...args)=>{toggleSettings=args}}},true)
 assert.deepEqual(toggleSettings,[true,'0 0 * * *','UTC'],'toggle preserves the saved timezone')
+
+assert.deepEqual(softwareProgress({...updater, state: "downloading..."},
+  {progress: {stage: "agnos", detail: "Downloading and writing AGNOS system", percent: 37}}),
+  {active: true, failed: false, percent: 37, label: "Downloading and installing AGNOS", detail: "Downloading and writing AGNOS system"})

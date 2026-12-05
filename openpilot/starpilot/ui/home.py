@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 
 from openpilot.starpilot.ui.raylib import rl
+from openpilot.starpilot.ui.temperature import format_temperature
 
 from openpilot.starpilot.ui import clip
 
@@ -117,7 +118,13 @@ class HomeView:
   def _large(self, state: HomeState) -> None:
     self._sidebar(state)
     header = rl.Rectangle(340, 40, 1780, 80)
-    detail = (" " + state.description if state.description else "") + (" - " + state.model_label if state.model_label else "")
+    description = state.description
+    if state.branch in ("StarPilot", "stable"):
+      parts = description.split(" / ")
+      if len(parts) > 1 and parts[1] in ("StarPilot", "stable"):
+        parts[1] = "Stable"
+      description = " / ".join(parts)
+    detail = (" " + description if description else "") + (" - " + state.model_label if state.model_label else "")
     size = 48
     brand = self._measure("StarPilot", FontRole.BRAND, size + 2)
     model = self._measure(detail, FontRole.MEDIUM, size)
@@ -164,9 +171,7 @@ class HomeView:
       self._text("No reply", FontRole.NORMAL, 30, 58, 291, CELL_WARNING)
     elif state.cell is not None:
       self._cell_line(state.cell, 58, 291)
-    temperature = "--"
-    if state.temperature_c is not None:
-      temperature = f"{state.temperature_c:.0f}°C" if state.metric else f"{state.temperature_c * 1.8 + 32:.0f}°F"
+    temperature = format_temperature(state.temperature_c, state.temperature_metric)
     metrics = [("TEMP", temperature, rl.Color(201, 34, 49, 255) if state.temperature_high else rl.WHITE, 338),
                ("VEHICLE" if state.vehicle_online else "NO", "ONLINE" if state.vehicle_online else "PANDA",
                 rl.WHITE if state.vehicle_online else rl.Color(201, 34, 49, 255), 496),
@@ -250,7 +255,8 @@ class HomeView:
   def _compact(self, state: HomeState):
     white = rl.Color(255, 255, 255, 229)
     self._text("StarPilot", FontRole.BRAND, 64, 6, 8, white)
-    version_branch = f"{state.version}  {state.branch}".strip()
+    branch_label = "Stable" if state.branch in ("StarPilot", "stable") else state.branch
+    version_branch = f"{state.version}  {branch_label}".strip()
     date_width = self._measure(state.commit_date, FontRole.ROMAN, 30).width if state.commit_date else 0
     version_width = 520 - date_width - 16 if state.commit_date else 520
     for text, y, color, width in ((version_branch, 98, rl.GRAY, version_width), (state.model_label, 140, white, 520)):

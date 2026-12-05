@@ -254,6 +254,19 @@ def describe_video_config(config: dict, display_type: int | None = None) -> str:
   return text
 
 
+def ui_config_insets(fields: dict) -> dict:
+  """The margins a head unit asks for in a UI config request: {top, bottom, left, right} in video pixels, or {}."""
+  try:
+    config = parse_fields(one(fields, 1, b""))
+    insets = parse_fields(one(config, 1, b""))
+  except (TypeError, ValueError):
+    return {}
+  if not insets:
+    return {}
+  return {name: int(one(insets, number, 0)) for number, name in ((1, "top"), (2, "bottom"), (3, "left"), (4, "right"))
+          if isinstance(one(insets, number, 0), int)}
+
+
 def describe_video_configs(channels: list[dict]) -> str:
   """What the head unit offered, for an error a person can act on."""
   offered = [describe_video_config(config, channel.get("display_type"))
@@ -767,8 +780,12 @@ class ProjectionSession(Session):
     self.head_unit_info: dict = {}
     self.on_discovered: Callable[[dict], tuple[str, ...]] | None = None  # set by the supervisor: the car-specific actions to run
     self.fix_actions: tuple[str, ...] = ()
+    # set by the supervisor with the wired hands-free toggle: connects to the car's address, returns this comma's address or ""
+    self.connect_handsfree: Callable[[str], str] | None = None
     self.focus_requested_at: float | None = None
     self.focus_granted_at: float | None = None
+    self.focus_changed_at: float | None = None
+    self.last_ui_config = b""
     self.nav = None  # NavStatus, attached by the supervisor when the head unit offers turn-by-turn
     self.audio = None  # MediaAudio, attached by the supervisor when Spotify plays through Android Auto
     self.input_events = 0
@@ -795,7 +812,10 @@ class ProjectionSession(Session):
         self.event("fix_selection_failed", error=str(error)[:120])
     self.open_video()
     self.open_input()
-    if self.phone_services:
+    if self.connect_handsfree is not None:
+      self._open_sensors()
+      self.link_handsfree()
+    elif self.phone_services:
       self.open_phone_services()
     if self.fix_actions:
       self.run_fix_actions()
@@ -966,6 +986,20 @@ class ProjectionSession(Session):
           done = True
       self.event("fix_action", action=action, done=done)
 
+  def link_handsfree(self) -> bool:
+    """Connect hands-free to the address the car reports, then send the pairing request, as a wired phone does."""
+    if self.connect_handsfree is None or not (self.bluetooth_channel is not None or self._open_bluetooth(pair=False)):
+      return False
+    car_bt = next((ch for ch in self.channels if ch.get("id") == self.bluetooth_channel), {}).get("bluetooth") or {}
+    car_address = car_bt.get("car_address", "")
+    linked = self.connect_handsfree(car_address) if car_address else ""
+    sent = bool(linked)
+    if sent:
+      self.phone_address = linked
+      self._send_pairing_request(car_bt.get("pairing_methods") or [])
+    self.event("handsfree_link", has_car_address=bool(car_address), pairing_request_sent=sent)
+    return sent
+
   def request_projection(self) -> None:
     """Ask for display focus; the Mazda donor needed this, DHU grants it unsolicited."""
     assert self.mode is not None
@@ -1035,9 +1069,14 @@ class ProjectionSession(Session):
         if self.keyframe_test_active() and self.test_acks_logged < TEST_ACKS_LOGGED:
           self.test_acks_logged += 1
           self.event("video_ack", session=one(fields, 1), count=int(one(fields, 2, 0) or 0), pending=len(self.pending))
-      elif kind == VIDEO_UI_CONFIG_REQUEST and mode.codec == CODEC_H265:
-        self.send(channel, VIDEO_UI_CONFIG_REPLY, data)
-        self.event("ui_config_replied", channel=channel, bytes=len(data))
+      elif kind == VIDEO_UI_CONFIG_REQUEST:
+        if data != self.last_ui_config:
+          self.last_ui_config = data
+          self.event("ui_config_request", channel=channel, insets=ui_config_insets(fields), message=describe(data),
+                     replied=mode.codec == CODEC_H265)
+        if mode.codec == CODEC_H265:
+          self.send(channel, VIDEO_UI_CONFIG_REPLY, data)
+          self.event("ui_config_replied", channel=channel, bytes=len(data))
       else:
         self.ignored("video_ignored", channel, kind, data)
     elif channel == self.input_channel:
@@ -1122,7 +1161,11 @@ class ProjectionSession(Session):
       self.focus_granted_at = time.monotonic()
       if self.focus_requested_at is not None:
         wait = {"wait_s": round(self.focus_granted_at - self.focus_requested_at, 2)}
-    self.event("video_focus", focus=focus, unsolicited=unsolicited, focused=self.focused, **wait)
+    now = time.monotonic()
+    since = {"since_last_s": round(now - self.focus_changed_at, 1)} if self.focus_changed_at is not None else {}
+    self.focus_changed_at = now
+    self.event("video_focus", focus=focus, unsolicited=unsolicited, focused=self.focused, was_focused=was_focused,
+               frames_sent=self.frames_sent, frames_acked=self.acked, **since, **wait)
     if was_focused and not self.focused and self.grace_frame is not None:
       self.grace_focus_lost = True  # the car gave up on the stalled video: reconnect rather than wait unfocused
     if was_focused and not self.focused and self.touch is not None:

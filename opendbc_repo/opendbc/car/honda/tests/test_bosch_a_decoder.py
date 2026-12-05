@@ -608,7 +608,7 @@ class TestLifecycle:
     Returns the per-sweep published point count after the counter stops moving.
     """
     ri = make_radar_interface()
-    kw = dict(with_aux=True, direct_vrel_raw=800, direct_vrel_uncertainty_raw=40)
+    kw = {"with_aux": True, "direct_vrel_raw": 800, "direct_vrel_uncertainty_raw": 40}
     ri.update(sweep(0, 0, 0x7, 1000, 1024, held_life - 2, 0, **kw))
     ri.update(sweep(0, 1, 0x7, 997, 1024, held_life, 70_000_000, **kw))
     published = []
@@ -701,9 +701,11 @@ class TestU11Scale72:
 
   def test_rail_interval_uses_the_1_72_rails(self):
     low, high = _bosch_a_direct_vrel(0), _bosch_a_direct_vrel(1728)
+    assert low is not None and high is not None
     assert _bosch_a_direct_vrel_interval(low) == (-BOSCH_A_DIRECT_VREL_RAIL_BOUND_MPS, low)
     assert _bosch_a_direct_vrel_interval(high) == (high, BOSCH_A_DIRECT_VREL_RAIL_BOUND_MPS)
     inside = _bosch_a_direct_vrel(1)
+    assert inside is not None
     assert _bosch_a_direct_vrel_interval(inside) == (inside, inside)
 
 
@@ -2146,11 +2148,15 @@ def test_degraded_rail_corroboration_fits_the_tail_of_the_run_not_the_finished_w
                                                  BOSCH_A_VREL_RATE_CHECK_MAX_DISAGREEMENT_MPS)
   run = [(402.912, 44.75), (402.973, 42.56), (403.044, 39.12), (403.113, 36.12), (403.173, 35.31),
          (403.243, 34.94), (403.313, 35.12), (403.383, 35.31)]
-  interval = _bosch_a_direct_vrel_interval(_bosch_a_direct_vrel(BOSCH_A_DIRECT_VREL_MIN_RAW))
+  floor = _bosch_a_direct_vrel(BOSCH_A_DIRECT_VREL_MIN_RAW)
+  assert floor is not None
+  interval = _bosch_a_direct_vrel_interval(floor)
   tail = _bosch_a_trailing_fit_window(run)
   assert len(tail) == 5
-  assert _bosch_a_distance_to_interval(_bosch_a_fresh_range_rate(tail), interval) > BOSCH_A_VREL_RATE_CHECK_MAX_DISAGREEMENT_MPS
-  assert _bosch_a_distance_to_interval(_bosch_a_fresh_range_rate(run), interval) <= BOSCH_A_VREL_RATE_CHECK_MAX_DISAGREEMENT_MPS
+  tail_rate, run_rate = _bosch_a_fresh_range_rate(tail), _bosch_a_fresh_range_rate(run)
+  assert tail_rate is not None and run_rate is not None
+  assert _bosch_a_distance_to_interval(tail_rate, interval) > BOSCH_A_VREL_RATE_CHECK_MAX_DISAGREEMENT_MPS
+  assert _bosch_a_distance_to_interval(run_rate, interval) <= BOSCH_A_VREL_RATE_CHECK_MAX_DISAGREEMENT_MPS
 
 
 # --- NC-at-rail (stopshadow-radar, replay only) ----------------------------------------------------------

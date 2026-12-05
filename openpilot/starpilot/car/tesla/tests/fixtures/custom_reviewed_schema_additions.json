@@ -1,6 +1,6 @@
 {
-  "reviewed_schema_commit": "0cc9ddddfe89ba679a96e6947e2cc3f9aaf58130",
-  "reviewed_schema_sha256": "3ccbe13345df6d797830e9cb66cdf7f925c3681958967ed54be023b46fcfa488",
+  "reviewed_schema_commit": "22dc5f1681129b81802361635a145d66ae9d2ee0",
+  "reviewed_schema_sha256": "c778b70843e3e8732378c611bf315fad93a86b2c4bb8c604d196cc5ca417414b",
   "incumbent_fixture_sha256": "a36ab54c00b5bbe61d520873d24aadfb8f33babd70c31a07046516d5545838d9",
   "types": {
     "0xf35cc4560bbf6ec2": {
@@ -1183,7 +1183,7 @@
         "discriminantOffset": 0
       },
       "new_storage": {
-        "dataWordCount": 5,
+        "dataWordCount": 6,
         "pointerCount": 0,
         "preferredListEncoding": "inlineComposite",
         "isGroup": false,
@@ -1226,6 +1226,160 @@
           "ordinal": {
             "explicit": 6
           }
+        },
+        {
+          "slot": {
+            "offset": 3,
+            "type": {
+              "uint8": null
+            },
+            "defaultValue": {
+              "uint8": 0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "departureAlertKind",
+          "codeOrder": 7,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 7
+          }
+        },
+        {
+          "slot": {
+            "offset": 5,
+            "type": {
+              "uint64": null
+            },
+            "defaultValue": {
+              "uint64": 0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "departureAlertMonoTime",
+          "codeOrder": 8,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 8
+          }
+        }
+      ]
+    },
+    "0xfb41e1a738d832cb": {
+      "kind": "struct",
+      "before_name": "SlcState.ConditionalModeState",
+      "after_name": "SlcState.ConditionalModeState",
+      "old_field_count": 16,
+      "old_storage": {
+        "dataWordCount": 8,
+        "pointerCount": 4,
+        "preferredListEncoding": "inlineComposite",
+        "isGroup": false,
+        "discriminantCount": 0,
+        "discriminantOffset": 0
+      },
+      "new_storage": {
+        "dataWordCount": 8,
+        "pointerCount": 4,
+        "preferredListEncoding": "inlineComposite",
+        "isGroup": false,
+        "discriminantCount": 0,
+        "discriminantOffset": 0
+      },
+      "added_fields": [
+        {
+          "slot": {
+            "offset": 34,
+            "type": {
+              "bool": null
+            },
+            "defaultValue": {
+              "bool": false
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "perceivedStop",
+          "codeOrder": 16,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 16
+          }
+        }
+      ]
+    },
+    "0xb539e7c0aa8c1e69": {
+      "kind": "struct",
+      "before_name": "SlcAction.ControllerCruiseAction",
+      "after_name": "SlcAction.ControllerCruiseAction",
+      "old_field_count": 13,
+      "old_storage": {
+        "dataWordCount": 7,
+        "pointerCount": 4,
+        "preferredListEncoding": "inlineComposite",
+        "isGroup": false,
+        "discriminantCount": 0,
+        "discriminantOffset": 0
+      },
+      "new_storage": {
+        "dataWordCount": 7,
+        "pointerCount": 5,
+        "preferredListEncoding": "inlineComposite",
+        "isGroup": false,
+        "discriminantCount": 0,
+        "discriminantOffset": 0
+      },
+      "added_fields": [
+        {
+          "slot": {
+            "offset": 3,
+            "type": {
+              "int8": null
+            },
+            "defaultValue": {
+              "int8": 0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "stepUnits",
+          "codeOrder": 13,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 13
+          }
+        },
+        {
+          "slot": {
+            "offset": 4,
+            "type": {
+              "struct": {
+                "typeId": 18362708538740964012
+              }
+            },
+            "defaultValue": {
+              "schemaValueHex": "00000000040000000000000002000100100000000000000000000000000000000000000000000000"
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "sourceTeslaGesture",
+          "codeOrder": 14,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 14
+          }
+        }
+      ]
+    },
+    "0xb8cbd9e666181b95": {
+      "kind": "enum",
+      "before_name": "SlcAction.Kind",
+      "after_name": "SlcAction.Kind",
+      "old_field_count": 13,
+      "old_storage": {},
+      "new_storage": {},
+      "added_enumerants": [
+        {
+          "name": "cruiseStep",
+          "codeOrder": 13
         }
       ]
     }
@@ -1235,7 +1389,9 @@
     "flm": "b151ca11cb4d88f32d7adfdbcff50baf29f4fbbc",
     "tesla_cooperative_steering": "63beafc6af294d0759b47dc3bc546f24082a2a5d",
     "vision_stop_signs": "0571890b8e6d023050ae0ec1e0c5fa9163422568",
-    "navigation_lanes": "0cc9ddddfe89ba679a96e6947e2cc3f9aaf58130"
+    "navigation_lanes": "0cc9ddddfe89ba679a96e6947e2cc3f9aaf58130",
+    "applied_torque_tuning": "22dc5f1681129b81802361635a145d66ae9d2ee0",
+    "bolt_regen_gear": "791e9ee4adbe99e74b14e6e0187f7fe61b470310"
   },
-  "review_basis": "Published SLC, FLM, and Tesla cooperative-steering additions. Every incumbent wire field descriptor and enum prefix was independently checked unchanged; only the exact typed deltas listed here are permitted. Tesla adds steeringLimitInfo @39 at pointer slot 6 using the existing SteeringLimitInfo type. ToyotaCruise @38 retains pointer slot 5, type, and default; only its declaration codeOrder changes from 38 to 39. Published vision stop-sign addition appends VisionObservation.stopSigns @12 at pointer slot 2 with StopObservation type 0xb41e843c9023fcf8 and a null struct default. All 12 incumbent descriptors and nested Status/Stream types remain unchanged; data words stay 6 and pointers grow from 2 to 3. Old-reader relay preserves the populated stop observation and incumbent fields. Published navigation lane guidance appends Instruction.lanes @6 at pointer slot 3 as List(Navigation.Lane), type 0xee74a80b1d309a72, with a null list default. All six incumbent descriptors remain unchanged; data words stay 2 and pointers grow from 3 to 4. The new Lane type has one data word and two pointers, with active @0 :Bool, directions @1 :List(Text), and activeDirection @2 :Text; its compiled ID and layout are pinned separately. Old-reader relay preserves empty and populated lane lists on both instruction and nextManeuver, along with all incumbent parent fields."
+  "review_basis": "Published SLC, FLM, and Tesla cooperative-steering additions. Every incumbent wire field descriptor and enum prefix was independently checked unchanged; only the exact typed deltas listed here are permitted. Tesla adds steeringLimitInfo @39 at pointer slot 6 using the existing SteeringLimitInfo type. ToyotaCruise @38 retains pointer slot 5, type, and default; only its declaration codeOrder changes from 38 to 39. Published vision stop-sign addition appends VisionObservation.stopSigns @12 at pointer slot 2 with StopObservation type 0xb41e843c9023fcf8 and a null struct default. All 12 incumbent descriptors and nested Status/Stream types remain unchanged; data words stay 6 and pointers grow from 2 to 3. Old-reader relay preserves the populated stop observation and incumbent fields. Published navigation lane guidance appends Instruction.lanes @6 at pointer slot 3 as List(Navigation.Lane), type 0xee74a80b1d309a72, with a null list default. All six incumbent descriptors remain unchanged; data words stay 2 and pointers grow from 3 to 4. The new Lane type has one data word and two pointers, with active @0 :Bool, directions @1 :List(Text), and activeDirection @2 :Text; its compiled ID and layout are pinned separately. Old-reader relay preserves empty and populated lane lists on both instruction and nextManeuver, along with all incumbent parent fields. Published applied-torque telemetry appends StarPilotLateralState.torqueTuning @13 at pointer slot 5 as TorqueTuning type 0xa92d1325b855c382 with a null struct default. All thirteen incumbent field descriptors remain unchanged; data words stay 4 and pointers grow from 5 to 6. The new type has three data words and no pointers, with version @0 :UInt16, factor @1 :Float64, friction @2 :Float64, manualFactor @3 :Bool, manualFriction @4 :Bool, and learned @5 :Bool. Its compiled ID and exact layout are pinned separately. Historical messages retain absent/version-zero telemetry; incumbent-reader relay preserves both populated telemetry and incumbent fields. This addition reports applied controller values and grants no tuning or actuation authority. Bolt regen-gear display adds gmRegenGear @40 as a Bool at bit offset 70 with false default. Incumbent fields and storage remain unchanged."
 }

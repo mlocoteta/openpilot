@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 from openpilot.cereal import log
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
+from openpilot.starpilot.longitudinal.lead_takeoff_preferences import MAX_ACCEL as TAKEOFF_ACCEL_MAX
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 # WARNING: imports outside of constants will not trigger a rebuild
@@ -582,7 +583,7 @@ class LongitudinalMpc:
     return lead_xv
 
   def update(self, radarstate, personality=log.LongitudinalPersonality.standard,
-             *, follow_seconds: float | None = None, acceleration_max: float | None = None, stop_line_m: float | None = None,
+             *, follow_seconds: float | None = None, acceleration_max: float | None = None, stop_line_m: float | None = None, faster_takeoffs: bool = False,
              modelV2=None, extra_stopped_gap_m: float = 0.0):
     t_follow = get_T_FOLLOW(personality)
     if follow_seconds is not None and math.isfinite(follow_seconds) and 0.5 <= follow_seconds <= 3.0:
@@ -653,9 +654,10 @@ class LongitudinalMpc:
     self.solver.set(N, "yref", self.yref[N][:COST_E_DIM])
 
     self.params[:,0] = ACCEL_MIN
+    ceiling = TAKEOFF_ACCEL_MAX if faster_takeoffs else ACCEL_MAX
     bounded_accel = (acceleration_max is not None and math.isfinite(acceleration_max) and
-                     0.0 <= acceleration_max <= ACCEL_MAX)
-    self.params[:,1] = min(ACCEL_MAX, acceleration_max) if bounded_accel else ACCEL_MAX
+                     0.0 <= acceleration_max <= TAKEOFF_ACCEL_MAX)
+    self.params[:,1] = min(ceiling, acceleration_max) if bounded_accel else ceiling
     self.params[:,2] = np.min(x_obstacles, axis=1)
     self.params[:,3] = np.copy(self.a_prev)
     self.params[:,4] = t_follow
@@ -683,12 +685,14 @@ class LongitudinalMpc:
 
     self.a_prev = np.interp(T_IDXS + self.dt, T_IDXS, self.a_solution)
 
+    status = self.solution_status
     t = time.monotonic()
     if self.solution_status != 0:
       if t > self.last_cloudlog_t + 5.0:
         self.last_cloudlog_t = t
         cloudlog.warning(f"Long mpc reset, solution_status: {self.solution_status}")
       self.reset()
+    return status
 
 
 if __name__ == "__main__":

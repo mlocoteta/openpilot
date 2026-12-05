@@ -541,3 +541,22 @@ def test_lease_aware_phone_reports_the_controller_without_a_lease(tmp_path):
   assert wrapper.lease is None
   assert wrapper.adapter()[1]["Address"] == "39:90:21:64:07:00"
   shared.close()
+def test_recovery_defers_while_another_process_holds_the_adapter(tmp_path):
+  state = {'parked': True, 'session': ('galaxy', '42')}
+  bluez = FakeBlueZ()
+  first = owner(tmp_path, state, bluez)
+  lease = first.acquire_phone_role(state['session'], Phone())
+  second = owner(tmp_path, state, bluez)
+  journal = first.journal_path.read_bytes()
+  before = list(bluez.writes)
+
+  assert second.recover_phone_role() is False
+  second.maintain_phone_role()
+  assert first.journal_path.read_bytes() == journal
+  assert bluez.writes == before
+
+  lease.process_lock.close()
+  second.maintain_phone_role()
+  assert bluez.writes[-1] == (False, False)
+  assert not second.journal_path.exists()
+  second.close()

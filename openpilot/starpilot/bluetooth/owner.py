@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import re
+import socket
 import subprocess
 import tempfile
 import threading
@@ -44,6 +45,9 @@ def set_device_class(major: int, minor: int) -> bool:
 BLUEZ = 'org.bluez'
 ADAPTER = 'org.bluez.Adapter1'
 DEVICE = 'org.bluez.Device1'
+# BlueZ Connect failures that mean the device never answered.
+UNREACHABLE_ERRORS = ('org.bluez.Error.Failed', 'org.bluez.Error.NotAvailable', 'org.bluez.Error.NotReady',
+                      'org.bluez.Error.ConnectionAttemptFailed', 'org.bluez.Error.BREDR.ProfileUnavailable')
 AGENT = 'org.bluez.Agent1'
 AGENT_PATH = '/org/starpilot/bluetooth/pairing'
 ADMISSION_LOCK = Path('/data/starpilot/bluetooth-owner.lock')
@@ -257,9 +261,17 @@ class BlueZ:
                       'audioSink': '0000110b-0000-1000-8000-00805f9b34fb' in profiles})
     return devices
 
+  def ensure_name(self, path: str, adapter: dict) -> dict:
+    # Without hostnamed, BlueZ names the adapter "BlueZ x.y"
+    name = socket.gethostname()
+    if not path or not name or not str(adapter.get('Alias') or 'BlueZ').startswith('BlueZ'):
+      return adapter
+    self._call(path, 'org.freedesktop.DBus.Properties', 'Set', 'ssv', (ADAPTER, 'Alias', ('s', name)))
+    return dict(adapter, Alias=name)
+
   def snapshot(self) -> dict:
     objects = self._objects()
-    _, adapter = self._adapter(objects)
+    adapter = self.ensure_name(*self._adapter(objects))
     devices = sorted(self._devices(objects), key=lambda item: (not item['connected'], not item['paired'], item['name']))
     return {'adapter': bool(adapter), 'powered': adapter.get('Powered') is True,
             'discovering': adapter.get('Discovering') is True,
@@ -285,8 +297,18 @@ class BlueZ:
     path = self._device_path(address)
     if operation == 'forget':
       self._call(adapter_path, ADAPTER, 'RemoveDevice', 'o', (path,))
-    elif operation in ('connect', 'disconnect'):
-      self._call(path, DEVICE, operation.capitalize())
+    elif operation == 'connect':
+      try:
+        self._call(path, DEVICE, 'Connect')
+      except TimeoutError:
+        raise BluetoothRejected('Device did not respond', code='unreachable') from None
+      except BluetoothRejected as error:
+        # Off, out of range or held by another phone/app; not a changed device.
+        if str(error) in UNREACHABLE_ERRORS:
+          raise BluetoothRejected(f'Device did not respond ({error})', code='unreachable') from None
+        raise
+    elif operation == 'disconnect':
+      self._call(path, DEVICE, 'Disconnect')
     else:
       raise ValueError('Unsupported Bluetooth operation')
 
@@ -323,6 +345,8 @@ class BlueZ:
   set_class = staticmethod(set_device_class)
 
   def set_pairing_visibility(self, path: str, *, pairable: bool, discoverable: bool) -> None:
+    if discoverable:
+      self.ensure_name(path, self._adapter(self._objects())[1])
     address = DBusAddress(path, bus_name=BLUEZ, interface=ADAPTER)
     for key, value in (('Pairable', pairable), ('Discoverable', discoverable)):
       reply = self.router.send_and_get_reply(Properties(address).set(key, 'b', value), timeout=10.0)
@@ -572,6 +596,7 @@ class BluetoothOwner:
     self.admission_lock = admission_lock
     self.admission_file = None
     self.power_change_active = False
+    self.uniden: Any = None
 
   def _admission_enter(self) -> None:
     if self.admission_file is not None:
@@ -940,6 +965,7 @@ class BluetoothOwner:
         self._client().operation(operation, address)
         if operation == 'forget':
           assert address is not None
+          self.uniden = None
           self._forget_starport_car(address)
       if operation == 'power' and not enabled:
         self.systemctl(['sudo', '-n', 'systemctl', 'stop', RADIO_UNIT], check=True, timeout=15)

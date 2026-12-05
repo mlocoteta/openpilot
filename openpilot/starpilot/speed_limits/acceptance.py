@@ -1,12 +1,17 @@
 """Immutable acceptance decisions with explicit authority and no runtime I/O."""
-from typing import cast
+from typing import TypeGuard
 
 
 import math
+import struct
 from dataclasses import dataclass, replace
 from enum import Enum
 
 CONFIRMATION_NS = 30_000_000_000
+# Where SLC writes SET (Tesla set-speed rule): automatic adoption waits this long, and a limit from a different
+# source must hold this long before it counts. Every other car keeps the Policy defaults of 0.
+AUTOMATIC_ADOPTION_NS = 3_000_000_000
+SOURCE_SWITCH_NS = 2_000_000_000
 
 
 class ObservationKind(Enum):
@@ -53,6 +58,7 @@ class LongitudinalOwner(Enum):
   NONE = "none"
   SYSTEM = "system"
   STOCK = "stock"
+  CRUISE_BUTTONS = "cruise_buttons"
 
 
 @dataclass(frozen=True)
@@ -68,6 +74,8 @@ class Authority:
   @property
   def can_control(self) -> bool:
     """Permission to adopt an SLC limit during a system-longitudinal engagement."""
+    if self.owner is LongitudinalOwner.CRUISE_BUTTONS:
+      return self.stock_acc_active
     return (self.mode in (Mode.LONGITUDINAL_ONLY, Mode.COMBINED) and
             self.owner is LongitudinalOwner.SYSTEM and (self.longitudinal_active or self.accelerator_override))
 
@@ -77,6 +85,8 @@ class Policy:
   confirm_lower: bool = True
   confirm_higher: bool = True
   display_only: bool = False
+  automatic_adoption_ns: int = 0  # wait before an automatic adoption; 0 adopts at once
+  source_switch_ns: int = 0  # how long another source's different limit must hold; 0 switches at once
 
 
 class ActionKind(Enum):
@@ -145,6 +155,10 @@ class State:
   presentation: Presentation | None = None
   next_presentation_id: int = 1
   received_speed_mps: float | None = None
+  # Only tracked with Policy.source_switch_ns: the last received limit's source and a switch still settling.
+  received_source: str | None = None
+  switch_candidate: Candidate | None = None
+  switch_started_ns: int | None = None
 
 
 @dataclass(frozen=True)
@@ -161,36 +175,57 @@ class Decision:
   policy: Policy | None = None
 
 
-def _token(value: object) -> bool:
-  return type(value) is str and 0 < len(value) <= 256 and bool(value.strip()) and not any(ord(c) < 32 for c in value)
+# Shared input predicates for every SLC module: one definition per question.
+def token(value: object) -> bool:
+  # min() is the C-level equivalent of all(ord(c) >= 32): no control characters.
+  return type(value) is str and 0 < len(value) <= 256 and min(value) >= ' ' and bool(value.strip())
 
 
-def _integer(value: object, minimum: int = 0) -> bool:
+def integer(value: object, minimum: int = 0) -> TypeGuard[int]:
   return type(value) is int and value >= minimum
+
+
+def float32(value: float) -> float:
+  # Readings and targets cross the wire as Float32; compare in that precision.
+  return struct.unpack('f', struct.pack('f', value))[0]
+
+
+def number(value: object, *, positive: bool = False) -> TypeGuard[int | float]:
+  if type(value) is not int and type(value) is not float:
+    return False
+  try:
+    # A saved or decoded value can be an int too large for math.isfinite.
+    return math.isfinite(value) and (value > 0 if positive else value >= 0)
+  except OverflowError:
+    return False
+
+
+# The only predicate that admits a negative, since offsets may be below zero. Not
+# built on number(), whose own guard must stay a single call on the per-frame path.
+def finite(value: object) -> TypeGuard[int | float]:
+  if type(value) is not int and type(value) is not float:
+    return False
+  try:
+    return math.isfinite(value)
+  except OverflowError:
+    return False
 
 
 def _identity_valid(identity: object) -> bool:
   if not isinstance(identity, ObservationIdentity) or not isinstance(identity.kind, IdentityKind):
     return False
   if identity.kind is IdentityKind.SESSION_VALUE:
-    return identity.value is None and _token(identity.session_id)
-  return _token(identity.value) and identity.session_id is None
-
-
-def _speed_valid(value: object) -> bool:
-  try:
-    return type(value) in (int, float) and math.isfinite(cast(float, value)) and cast(float, value) > 0
-  except OverflowError:
-    return False
+    return identity.value is None and token(identity.session_id)
+  return token(identity.value) and identity.session_id is None
 
 
 def _candidate_valid(candidate: object, session_id: str | None = None) -> bool:
-  if not isinstance(candidate, Candidate) or not _token(candidate.source) or not _identity_valid(candidate.observation_identity):
+  if not isinstance(candidate, Candidate) or not token(candidate.source) or not _identity_valid(candidate.observation_identity):
     return False
   identity = candidate.observation_identity
   if session_id is not None and identity.kind is IdentityKind.SESSION_VALUE and identity.session_id != session_id:
     return False
-  return _speed_valid(candidate.speed_mps)
+  return number(candidate.speed_mps, positive=True)
 
 
 def observation_is_valid(observation: object, *, session_id: str | None = None) -> bool:
@@ -201,7 +236,7 @@ def observation_is_valid(observation: object, *, session_id: str | None = None) 
 
 def _accepted_valid(accepted: object) -> bool:
   return (isinstance(accepted, AcceptedLimit) and _candidate_valid(accepted.candidate, accepted.session_id) and
-          _token(accepted.session_id) and _integer(accepted.accepted_at_ns))
+          token(accepted.session_id) and integer(accepted.accepted_at_ns))
 
 
 def _authority_errors(authority: object) -> list[str]:
@@ -216,7 +251,10 @@ def _authority_errors(authority: object) -> list[str]:
   if authority.longitudinal_active and (authority.mode not in (Mode.LONGITUDINAL_ONLY, Mode.COMBINED) or
                                         authority.owner is not LongitudinalOwner.SYSTEM):
     errors.append("active longitudinal axis contradicts mode or owner")
-  if authority.stock_acc_active and authority.owner is not LongitudinalOwner.STOCK:
+  if authority.owner is LongitudinalOwner.CRUISE_BUTTONS and (not authority.stock_acc_active or authority.fully_disengaged or
+      authority.mode not in (Mode.OFF, Mode.LATERAL_ONLY)):
+    errors.append("cruise button authority requires active stock cruise")
+  if authority.stock_acc_active and authority.owner not in (LongitudinalOwner.STOCK, LongitudinalOwner.CRUISE_BUTTONS):
     errors.append("active stock ACC contradicts owner")
   if authority.accelerator_override and (authority.mode not in (Mode.LONGITUDINAL_ONLY, Mode.COMBINED) or
                                         authority.owner is not LongitudinalOwner.SYSTEM):
@@ -236,15 +274,23 @@ def _state_errors(state: State) -> list[str]:
   errors = []
   if not isinstance(state, State):
     return ["invalid state type"]
-  if not _token(state.session_id) or not observation_is_valid(state.observation, session_id=state.session_id):
+  if not token(state.session_id) or not observation_is_valid(state.observation, session_id=state.session_id):
     errors.append("invalid state identity or observation")
   if state.accepted is not None and (not _accepted_valid(state.accepted) or not _candidate_valid(state.accepted.candidate, state.session_id)):
     errors.append("invalid accepted history")
-  if state.last_timestamp_ns is not None and not _integer(state.last_timestamp_ns):
+  if state.last_timestamp_ns is not None and not integer(state.last_timestamp_ns):
     errors.append("invalid state clock")
-  if state.received_speed_mps is not None and not _speed_valid(state.received_speed_mps):
+  if state.received_speed_mps is not None and not number(state.received_speed_mps, positive=True):
     errors.append("invalid received speed")
-  if not _integer(state.last_action_sequence, -1) or not _integer(state.next_decision_id, 1) or not _integer(state.next_presentation_id, 1):
+  if state.received_source is not None and not token(state.received_source):
+    errors.append("invalid received source")
+  if state.switch_candidate is not None:
+    if (not _candidate_valid(state.switch_candidate, state.session_id) or not integer(state.switch_started_ns) or
+        state.last_timestamp_ns is None or state.switch_started_ns > state.last_timestamp_ns):
+      errors.append("invalid source switch")
+  elif state.switch_started_ns is not None:
+    errors.append("source switch lacks candidate")
+  if not integer(state.last_action_sequence, -1) or not integer(state.next_decision_id, 1) or not integer(state.next_presentation_id, 1):
     errors.append("invalid state sequence")
   if type(state.timer_running) is not bool:
     errors.append("invalid state flags")
@@ -254,8 +300,8 @@ def _state_errors(state: State) -> list[str]:
   if state.pending is not None:
     pending = state.pending
     if (not isinstance(pending, PendingDecision) or not _candidate_valid(pending.candidate, state.session_id) or
-        not _integer(pending.decision_id, 1) or not _integer(pending.active_elapsed_ns) or type(pending.automatic) is not bool or
-        not _integer(state.next_decision_id, 1) or pending.decision_id >= state.next_decision_id or
+        not integer(pending.decision_id, 1) or not integer(pending.active_elapsed_ns) or type(pending.automatic) is not bool or
+        not integer(state.next_decision_id, 1) or pending.decision_id >= state.next_decision_id or
         pending.candidate.speed_mps != state.received_speed_mps or
         pending.automatic and state.observation != Observation(ObservationKind.VALID, pending.candidate)):
       errors.append("invalid pending decision")
@@ -265,8 +311,8 @@ def _state_errors(state: State) -> list[str]:
     errors.append("timer lacks pending decision or clock")
   if state.presentation is not None:
     shown = state.presentation
-    if (not isinstance(shown, Presentation) or not _integer(shown.presentation_id, 1) or
-        not _integer(state.next_presentation_id, 1) or shown.presentation_id >= state.next_presentation_id or
+    if (not isinstance(shown, Presentation) or not integer(shown.presentation_id, 1) or
+        not integer(state.next_presentation_id, 1) or shown.presentation_id >= state.next_presentation_id or
         not _candidate_valid(shown.candidate, state.session_id) or state.last_timestamp_ns is None or
         state.observation != Observation(ObservationKind.VALID, shown.candidate) and not (
           isinstance(state.pending, PendingDecision) and not state.pending.automatic and
@@ -288,9 +334,9 @@ def new_session(session_id: str, accepted: AcceptedLimit | None = None) -> State
 
 
 def _action_valid(action: object) -> bool:
-  return (isinstance(action, DriverAction) and _token(action.session_id) and _integer(action.sequence_id) and
-          _integer(action.decision_id, 1) and isinstance(action.kind, ActionKind) and
-          (action.observed_ns is None or _integer(action.observed_ns, 1)))
+  return (isinstance(action, DriverAction) and token(action.session_id) and integer(action.sequence_id) and
+          integer(action.decision_id, 1) and isinstance(action.kind, ActionKind) and
+          (action.observed_ns is None or integer(action.observed_ns, 1)))
 
 
 def _timely(action: DriverAction, pending: PendingDecision, now_ns: int) -> bool:
@@ -299,8 +345,8 @@ def _timely(action: DriverAction, pending: PendingDecision, now_ns: int) -> bool
 
 
 def _adopt_valid(adopt: object) -> bool:
-  return (isinstance(adopt, AdoptRequest) and _token(adopt.session_id) and _integer(adopt.sequence_id) and
-          _integer(adopt.presentation_id, 1) and _candidate_valid(adopt.candidate, adopt.session_id))
+  return (isinstance(adopt, AdoptRequest) and token(adopt.session_id) and integer(adopt.sequence_id) and
+          integer(adopt.presentation_id, 1) and _candidate_valid(adopt.candidate, adopt.session_id))
 
 
 def _acknowledge(state: State, action: DriverAction | AdoptRequest | None) -> tuple[State, ActionReceipt | None]:
@@ -338,9 +384,10 @@ def step(state: State, observation: Observation, authority: Authority, policy: P
   if not observation_is_valid(observation, session_id=state.session_id):
     errors.append("invalid observation")
   if not isinstance(policy, Policy) or any(type(v) is not bool for v in (
-      policy.confirm_lower, policy.confirm_higher, policy.display_only)):
+      policy.confirm_lower, policy.confirm_higher, policy.display_only)) or any(
+      not integer(v) or v > CONFIRMATION_NS for v in (policy.automatic_adoption_ns, policy.source_switch_ns)):
     errors.append("invalid policy")
-  if not _integer(now_ns) or (state.last_timestamp_ns is not None and now_ns < state.last_timestamp_ns):
+  if not integer(now_ns) or (state.last_timestamp_ns is not None and now_ns < state.last_timestamp_ns):
     errors.append("invalid or reversed monotonic clock")
   if action is not None and (not _action_valid(action) or action.observed_ns is not None and action.observed_ns > now_ns):
     errors.append("invalid driver action")
@@ -350,9 +397,9 @@ def step(state: State, observation: Observation, authority: Authority, policy: P
     errors.append("ambiguous action and adopt request")
   if type(set_speed_matches) is not bool:
     errors.append("invalid SET alignment")
-  if not _integer(confirmation_grace_ns):
+  if not integer(confirmation_grace_ns):
     errors.append("invalid confirmation grace")
-  if confirmation_started_ns is not None and (not _integer(confirmation_started_ns) or not _integer(now_ns) or confirmation_started_ns > now_ns):
+  if confirmation_started_ns is not None and (not integer(confirmation_started_ns) or not integer(now_ns) or confirmation_started_ns > now_ns):
     errors.append('invalid confirmation start')
   if errors:
     # Do not defer a stale prompt or credit the invalid interval on recovery.
@@ -426,6 +473,16 @@ def step(state: State, observation: Observation, authority: Authority, policy: P
   explicit_adopt = (adopt is not None and adopt_receipt is not None and adopt_receipt.status == 'seen' and
                     old.presentation is not None and old.presentation.presentation_id == adopt.presentation_id and
                     old.presentation.candidate == candidate == adopt.candidate)
+  if policy.source_switch_ns:
+    if (new_limit and state.received_source is not None and candidate.source != state.received_source and
+        authority.can_control and not explicit_adopt and confirmation_started_ns is None):
+      switching = state.switch_candidate
+      if switching is None or (switching.source, switching.speed_mps) != (candidate.source, candidate.speed_mps):
+        state = replace(state, switch_candidate=candidate, switch_started_ns=now_ns)
+      assert state.switch_started_ns is not None
+      if now_ns - state.switch_started_ns < policy.source_switch_ns:
+        return unavailable('source_switch_pending')
+    state = replace(state, received_source=candidate.source, switch_candidate=None, switch_started_ns=None)
   if new_limit:
     state = replace(state, received_speed_mps=candidate.speed_mps, pending=None, timer_running=False)
   if adopt_receipt is not None and adopt_receipt.status == "seen":
@@ -466,7 +523,7 @@ def step(state: State, observation: Observation, authority: Authority, policy: P
   state = replace(state, pending=pending, timer_running=True)
 
   if pending.automatic:
-    if authority.can_control or authority.fully_disengaged:
+    if pending.active_elapsed_ns >= policy.automatic_adoption_ns and (authority.can_control or authority.fully_disengaged):
       state, history = _accept(state, candidate, now_ns)
       return finish("accepted" if authority.can_control else "disengaged_accept",
                     target=candidate.speed_mps if authority.can_control else None, history=history)

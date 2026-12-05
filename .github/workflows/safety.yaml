@@ -6,6 +6,7 @@ on:
     # workflow, so a push run there tests the same tree twice. Only the personal branch takes direct pushes.
     branches: [master, Domathon, night-star7-vfn-personal-DONOTFLASH]
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 permissions:
