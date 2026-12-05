@@ -95,6 +95,7 @@ FLEET_CASES = (
   (CAR.HONDA_CRV_5G, b'39990+TLA+A040\x00\x00'),
   (CAR.HONDA_CRV_5G, b'39990+TLA+A220\x00\x00'),
   (CAR.HONDA_INSIGHT, b'39990+TXM+A040\x00\x00'),
+  (CAR.HONDA_ACCORD, b'39990+TVA+A160\x00\x00'),      # TVA build 0x15 on the stock A160 app (not the ',' angle-loop path)
 )
 
 # torque-PTM images (',' in the part number) are not supported on this branch (angle mode on build 0x15 only): dashcam

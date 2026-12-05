@@ -40,7 +40,8 @@ class OwnGeometry:
 # and at most 10 % less authority (openpilot asks for <= 3.0 m/s^2, panda allows 3.6). Rows are scarce (bits 15:13, 7 rows),
 # so platforms share rows where that holds (test_angle_profiles.py checks it). The orchestrator allocates the indices.
 PANDA_ROWS: dict[int, AngleProfile] = {
-  1: AngleProfile(1, -0.000782, 16.28, 2.66),     # HONDA_CRV_5G's own; also ACURA_RDX_3G (0.94-1.00) and HONDA_INSIGHT (0.91-1.00)
+  1: AngleProfile(1, -0.000782, 16.28, 2.66),     # HONDA_CRV_5G's own; also ACURA_RDX_3G (0.94-1.00), HONDA_INSIGHT (0.91-1.00)
+                                                  # and HONDA_ACCORD (0.92-0.93)
   2: AngleProfile(2, -0.000448, 14.99, 2.70),     # HONDA_CIVIC (Nidec)'s own
   3: AngleProfile(3, -0.000638, 16.0, 2.70),      # HONDA_CIVIC_BOSCH's own
   4: AngleProfile(4, -0.00035, 17.81, 3.00),      # HONDA_ODYSSEY's own (one public route)
@@ -59,6 +60,11 @@ OWN_GEOMETRY: dict[str, OwnGeometry] = {
   CAR.HONDA_CIVIC: OwnGeometry(14.99, 2.70, -0.000448),       # TEG A010, 16 routes / 533 seg (SR fixed)
   CAR.HONDA_CIVIC_BOSCH: OwnGeometry(16.0, 2.70, -0.000638),  # TGG A120 6 routes + TBA C020 1 route (SR fixed)
   CAR.HONDA_INSIGHT: OwnGeometry(17.66, 2.70, -0.00074),      # TXM, 1 route (joint fit)
+  # TVA build 0x15 (rwd-xray lab/v850-emu/tva/port15/spec_tva.py "geometry"): the EPS's own clamp model. SR 16.40 / K_us
+  # 0.0008 = the yaw fit on 3 public V300 Accord drives (~64 min engaged); WB = CarSpecs. paramsd learned 16.70-16.86 there
+  # and the angle-loop curve starts at 16.88 (steer_ratio.py), so 16.40 is the smaller-angle (cautious) pair of the two, the
+  # rule above. The EPS's linear unit is 0.1 deg at its on-centre ratio (NQ = 16384 / 28.7), so 0x6A2 = 0x14A near centre.
+  CAR.HONDA_ACCORD: OwnGeometry(16.40, 2.83, -0.0008),
   CAR.HONDA_RIDGELINE: OwnGeometry(18.01, 3.18, -0.00075),    # T6Z A110, 132 seg (joint fit; low-speed bands confirm SR 18)
   CAR.HONDA_PILOT: OwnGeometry(17.47, 2.82, -0.001329),       # public 2017 Touring route (0x91 yaw, GPS-scaled; SR fixed, floor)
   CAR.HONDA_ODYSSEY: OwnGeometry(17.81, 3.00, -0.00035),      # public route, THR-A030 hardware (joint fit, floor)
@@ -70,6 +76,7 @@ CAR_ROWS: dict[str, int] = {
   CAR.ACURA_RDX_3G_MMR: 1,
   CAR.HONDA_CRV_5G: 1,
   CAR.HONDA_INSIGHT: 1,
+  CAR.HONDA_ACCORD: 1,
   CAR.HONDA_CIVIC: 2,
   CAR.HONDA_CIVIC_BOSCH: 3,
   CAR.HONDA_ODYSSEY: 4,
