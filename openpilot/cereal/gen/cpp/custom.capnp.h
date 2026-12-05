@@ -76,6 +76,7 @@ enum class Family_b03bf8f7c878937a: uint16_t {
 CAPNP_DECLARE_ENUM(Family, b03bf8f7c878937a);
 CAPNP_DECLARE_SCHEMA(af3712fe799c76ce);
 CAPNP_DECLARE_SCHEMA(f35cc4560bbf6ec2);
+CAPNP_DECLARE_SCHEMA(ac76960faf451bb4);
 CAPNP_DECLARE_SCHEMA(911f05bba9c1fc1f);
 CAPNP_DECLARE_SCHEMA(95dadb4e861cc9ee);
 CAPNP_DECLARE_SCHEMA(918d19aa5875c92d);
@@ -666,13 +667,29 @@ struct StarPilotCarState {
   class Reader;
   class Builder;
   class Pipeline;
+  struct Ssv3Status;
   struct ToyotaCruise;
   struct RadarPointStatus;
   struct Gps;
   struct FeedbackPublication;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(f35cc4560bbf6ec2, 4, 8)
+    CAPNP_DECLARE_STRUCT_HEADER(f35cc4560bbf6ec2, 4, 9)
+    #if !CAPNP_LITE
+    static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
+    #endif  // !CAPNP_LITE
+  };
+};
+
+struct StarPilotCarState::Ssv3Status {
+  Ssv3Status() = delete;
+
+  class Reader;
+  class Builder;
+  class Pipeline;
+
+  struct _capnpPrivate {
+    CAPNP_DECLARE_STRUCT_HEADER(ac76960faf451bb4, 3, 0)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -3725,6 +3742,9 @@ public:
 
   inline bool getSteeringAngleLinear() const;
 
+  inline bool hasSsv3() const;
+  inline  ::cereal::StarPilotCarState::Ssv3Status::Reader getSsv3() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -3914,6 +3934,13 @@ public:
   inline bool getSteeringAngleLinear();
   inline void setSteeringAngleLinear(bool value);
 
+  inline bool hasSsv3();
+  inline  ::cereal::StarPilotCarState::Ssv3Status::Builder getSsv3();
+  inline void setSsv3( ::cereal::StarPilotCarState::Ssv3Status::Reader value);
+  inline  ::cereal::StarPilotCarState::Ssv3Status::Builder initSsv3();
+  inline void adoptSsv3(::capnp::Orphan< ::cereal::StarPilotCarState::Ssv3Status>&& value);
+  inline ::capnp::Orphan< ::cereal::StarPilotCarState::Ssv3Status> disownSsv3();
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -3939,6 +3966,178 @@ public:
   inline  ::cereal::StarPilotCarState::FeedbackPublication::Pipeline getFeedbackPublication();
   inline  ::cereal::StarPilotCarState::ToyotaCruise::Pipeline getToyotaCruise();
   inline  ::cereal::StarPilotCarControl::SteeringLimitInfo::Pipeline getSteeringLimitInfo();
+  inline  ::cereal::StarPilotCarState::Ssv3Status::Pipeline getSsv3();
+private:
+  ::capnp::AnyPointer::Pipeline _typeless;
+  friend class ::capnp::PipelineHook;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+};
+#endif  // !CAPNP_LITE
+
+class StarPilotCarState::Ssv3Status::Reader {
+public:
+  typedef Ssv3Status Reads;
+
+  Reader() = default;
+  inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
+
+  inline ::capnp::MessageSize totalSize() const {
+    return _reader.totalSize().asPublic();
+  }
+
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const {
+    return ::capnp::_::structString(_reader, *_capnpPrivate::brand());
+  }
+#endif  // !CAPNP_LITE
+
+  inline  ::uint8_t getFirmwareVersion() const;
+
+  inline  ::uint8_t getHardwareRev() const;
+
+  inline bool getEpsLkasAck() const;
+
+  inline bool getCameraFault() const;
+
+  inline  ::int16_t getMotorTorque() const;
+
+  inline bool getLkasBlocked() const;
+
+  inline  ::uint8_t getOptions() const;
+
+  inline  ::uint8_t getBlendProbeProgram() const;
+
+  inline  ::uint8_t getBlendProbeState() const;
+
+  inline  ::int8_t getBlendProbeWindow() const;
+
+  inline  ::int16_t getBlendProbeCommand() const;
+
+  inline  ::uint8_t getBlendProbeEnd() const;
+
+  inline float getBlendProbeTime() const;
+
+  inline  ::uint8_t getSteerStatus() const;
+
+  inline bool getLkasCut() const;
+
+  inline  ::uint8_t getCutReason() const;
+
+  inline  ::uint8_t getBoardMode() const;
+
+  inline bool getBoardSteerRequest() const;
+
+  inline bool getLinFatalError() const;
+
+  inline bool getDeadbandComp() const;
+
+private:
+  ::capnp::_::StructReader _reader;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::List;
+  friend class ::capnp::MessageBuilder;
+  friend class ::capnp::Orphanage;
+};
+
+class StarPilotCarState::Ssv3Status::Builder {
+public:
+  typedef Ssv3Status Builds;
+
+  Builder() = delete;  // Deleted to discourage incorrect usage.
+                       // You can explicitly initialize to nullptr instead.
+  inline Builder(decltype(nullptr)) {}
+  inline explicit Builder(::capnp::_::StructBuilder base): _builder(base) {}
+  inline operator Reader() const { return Reader(_builder.asReader()); }
+  inline Reader asReader() const { return *this; }
+
+  inline ::capnp::MessageSize totalSize() const { return asReader().totalSize(); }
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const { return asReader().toString(); }
+#endif  // !CAPNP_LITE
+
+  inline  ::uint8_t getFirmwareVersion();
+  inline void setFirmwareVersion( ::uint8_t value);
+
+  inline  ::uint8_t getHardwareRev();
+  inline void setHardwareRev( ::uint8_t value);
+
+  inline bool getEpsLkasAck();
+  inline void setEpsLkasAck(bool value);
+
+  inline bool getCameraFault();
+  inline void setCameraFault(bool value);
+
+  inline  ::int16_t getMotorTorque();
+  inline void setMotorTorque( ::int16_t value);
+
+  inline bool getLkasBlocked();
+  inline void setLkasBlocked(bool value);
+
+  inline  ::uint8_t getOptions();
+  inline void setOptions( ::uint8_t value);
+
+  inline  ::uint8_t getBlendProbeProgram();
+  inline void setBlendProbeProgram( ::uint8_t value);
+
+  inline  ::uint8_t getBlendProbeState();
+  inline void setBlendProbeState( ::uint8_t value);
+
+  inline  ::int8_t getBlendProbeWindow();
+  inline void setBlendProbeWindow( ::int8_t value);
+
+  inline  ::int16_t getBlendProbeCommand();
+  inline void setBlendProbeCommand( ::int16_t value);
+
+  inline  ::uint8_t getBlendProbeEnd();
+  inline void setBlendProbeEnd( ::uint8_t value);
+
+  inline float getBlendProbeTime();
+  inline void setBlendProbeTime(float value);
+
+  inline  ::uint8_t getSteerStatus();
+  inline void setSteerStatus( ::uint8_t value);
+
+  inline bool getLkasCut();
+  inline void setLkasCut(bool value);
+
+  inline  ::uint8_t getCutReason();
+  inline void setCutReason( ::uint8_t value);
+
+  inline  ::uint8_t getBoardMode();
+  inline void setBoardMode( ::uint8_t value);
+
+  inline bool getBoardSteerRequest();
+  inline void setBoardSteerRequest(bool value);
+
+  inline bool getLinFatalError();
+  inline void setLinFatalError(bool value);
+
+  inline bool getDeadbandComp();
+  inline void setDeadbandComp(bool value);
+
+private:
+  ::capnp::_::StructBuilder _builder;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  friend class ::capnp::Orphanage;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+};
+
+#if !CAPNP_LITE
+class StarPilotCarState::Ssv3Status::Pipeline {
+public:
+  typedef Ssv3Status Pipelines;
+
+  inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
+  inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
+      : _typeless(kj::mv(typeless)) {}
+
 private:
   ::capnp::AnyPointer::Pipeline _typeless;
   friend class ::capnp::PipelineHook;
@@ -18854,6 +19053,325 @@ inline bool StarPilotCarState::Builder::getSteeringAngleLinear() {
 inline void StarPilotCarState::Builder::setSteeringAngleLinear(bool value) {
   _builder.setDataField<bool>(
       ::capnp::bounded<70>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Reader::hasSsv3() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarState::Builder::hasSsv3() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS).isNull();
+}
+inline  ::cereal::StarPilotCarState::Ssv3Status::Reader StarPilotCarState::Reader::getSsv3() const {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotCarState::Ssv3Status>::get(_reader.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS));
+}
+inline  ::cereal::StarPilotCarState::Ssv3Status::Builder StarPilotCarState::Builder::getSsv3() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotCarState::Ssv3Status>::get(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS));
+}
+#if !CAPNP_LITE
+inline  ::cereal::StarPilotCarState::Ssv3Status::Pipeline StarPilotCarState::Pipeline::getSsv3() {
+  return  ::cereal::StarPilotCarState::Ssv3Status::Pipeline(_typeless.getPointerField(8));
+}
+#endif  // !CAPNP_LITE
+inline void StarPilotCarState::Builder::setSsv3( ::cereal::StarPilotCarState::Ssv3Status::Reader value) {
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotCarState::Ssv3Status>::set(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS), value);
+}
+inline  ::cereal::StarPilotCarState::Ssv3Status::Builder StarPilotCarState::Builder::initSsv3() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotCarState::Ssv3Status>::init(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarState::Builder::adoptSsv3(
+    ::capnp::Orphan< ::cereal::StarPilotCarState::Ssv3Status>&& value) {
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotCarState::Ssv3Status>::adopt(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::cereal::StarPilotCarState::Ssv3Status> StarPilotCarState::Builder::disownSsv3() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotCarState::Ssv3Status>::disown(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS));
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Reader::getFirmwareVersion() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Builder::getFirmwareVersion() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setFirmwareVersion( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Reader::getHardwareRev() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Builder::getHardwareRev() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setHardwareRev( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Reader::getEpsLkasAck() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Builder::getEpsLkasAck() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setEpsLkasAck(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Reader::getCameraFault() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Builder::getCameraFault() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setCameraFault(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::int16_t StarPilotCarState::Ssv3Status::Reader::getMotorTorque() const {
+  return _reader.getDataField< ::int16_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline  ::int16_t StarPilotCarState::Ssv3Status::Builder::getMotorTorque() {
+  return _builder.getDataField< ::int16_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setMotorTorque( ::int16_t value) {
+  _builder.setDataField< ::int16_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Reader::getLkasBlocked() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Builder::getLkasBlocked() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setLkasBlocked(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Reader::getOptions() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Builder::getOptions() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setOptions( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Reader::getBlendProbeProgram() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Builder::getBlendProbeProgram() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setBlendProbeProgram( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Reader::getBlendProbeState() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Builder::getBlendProbeState() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setBlendProbeState( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::int8_t StarPilotCarState::Ssv3Status::Reader::getBlendProbeWindow() const {
+  return _reader.getDataField< ::int8_t>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS);
+}
+
+inline  ::int8_t StarPilotCarState::Ssv3Status::Builder::getBlendProbeWindow() {
+  return _builder.getDataField< ::int8_t>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setBlendProbeWindow( ::int8_t value) {
+  _builder.setDataField< ::int8_t>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::int16_t StarPilotCarState::Ssv3Status::Reader::getBlendProbeCommand() const {
+  return _reader.getDataField< ::int16_t>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline  ::int16_t StarPilotCarState::Ssv3Status::Builder::getBlendProbeCommand() {
+  return _builder.getDataField< ::int16_t>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setBlendProbeCommand( ::int16_t value) {
+  _builder.setDataField< ::int16_t>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Reader::getBlendProbeEnd() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Builder::getBlendProbeEnd() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setBlendProbeEnd( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::Ssv3Status::Reader::getBlendProbeTime() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::Ssv3Status::Builder::getBlendProbeTime() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setBlendProbeTime(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Reader::getSteerStatus() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Builder::getSteerStatus() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setSteerStatus( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Reader::getLkasCut() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Builder::getLkasCut() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setLkasCut(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Reader::getCutReason() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Builder::getCutReason() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setCutReason( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Reader::getBoardMode() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Ssv3Status::Builder::getBoardMode() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setBoardMode( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Reader::getBoardSteerRequest() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Builder::getBoardSteerRequest() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setBoardSteerRequest(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<20>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Reader::getLinFatalError() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Builder::getLinFatalError() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setLinFatalError(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<21>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Reader::getDeadbandComp() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<22>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Ssv3Status::Builder::getDeadbandComp() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<22>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Ssv3Status::Builder::setDeadbandComp(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<22>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint16_t StarPilotCarState::ToyotaCruise::Reader::getVersion() const {
