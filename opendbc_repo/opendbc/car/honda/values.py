@@ -568,6 +568,9 @@ MODIFIED_EPS_FW = {
   CAR.HONDA_PILOT: (b'39990+TG7+A070\x00\x00', b'39990+TG7+A060\x00\x00'),
   CAR.HONDA_ODYSSEY: (b'39990+THR+A020\x00\x00',),
   CAR.HONDA_FIT: (b'39990+T5R+C030\x00\x00',),
+  # '+' only: the TVA (V850E2) angle build 0x15 on the stock A160 app. Not the ',' angle-loop firmware (39990-TVA,A16x /
+  # A34x, is_accord_eps_angle_loop_fw), which is a different EPS law with its own path (interface.py, EPS_ANGLE_LOOP_FW)
+  CAR.HONDA_ACCORD: (b'39990+TVA+A160\x00\x00',),
 }
 
 MANUAL_TRANS_CARS = frozenset((CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022))

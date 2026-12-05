@@ -4,7 +4,7 @@ import numpy as np
 
 from opendbc.car import structs
 from opendbc.car.can_definitions import CanData
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILE_SHIFT, angle_profile, safety_param_bits
+from opendbc.car.honda.angle_profiles import NIDEC_PROFILE_MASK, angle_profile, safety_param_bits
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
@@ -34,7 +34,7 @@ NIDEC_INTERCEPTOR_CARS = frozenset((
 # match and must be set exactly when angle mode is (without this the pedal got no commands on the 11-21 parity build)
 _ANGLE_BIT = int(HondaSafetyFlags.MEPS_ANGLE)
 # an angle-profile car (the Fit's profile 7) also carries its panda vehicle-model row in bits 15:13; panda masks them too
-_ANGLE_MASK = _ANGLE_BIT | (7 << ANGLE_PROFILE_SHIFT)
+_ANGLE_MASK = _ANGLE_BIT | NIDEC_PROFILE_MASK
 
 
 def qualified(cp):
