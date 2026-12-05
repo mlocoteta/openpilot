@@ -11,7 +11,7 @@ SPEEDS = np.linspace(5., 40., 71)
 
 def test_rows_match_panda():
   rows = re.findall(r"\{\.slip_factor = (-?[\d.]+), \.steer_ratio = ([\d.]+), \.wheelbase = ([\d.]+)\}", HONDA_H.read_text())
-  assert 1 <= len(rows) <= 7
+  assert 1 <= len(rows) <= 15
   assert sorted(PANDA_ROWS) == list(range(1, len(rows) + 1))
   for index, (slip, sr, wb) in enumerate(rows, start=1):
     row = PANDA_ROWS[index]

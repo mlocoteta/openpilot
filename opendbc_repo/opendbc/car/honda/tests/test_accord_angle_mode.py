@@ -1,6 +1,6 @@
 """Accord 10G (TVA, V850E2) angle mode on the TVA angle build 0x15 (39990+TVA+A160: the stock A160 app plus the fleet 0x15 angle
-loop, rwd-xray lab/RELEASE_TVA_0x15_20261204): panda row 1 (shared with the CR-V / RDX / Insight; the Accord's own model is
-16.40 / 2.83 / -0.0008, the EPS's clamp model, and row 1 is 0.92-0.93 of it), Bosch, and the angle-only PTM image (mode 0 is the
+loop, rwd-xray lab/RELEASE_TVA_0x15_20261204): panda row 8 (the Accord's own model,
+16.40 / 2.83 / -0.0008, the EPS's clamp model; profile bit 3 = safety param bit 8, Bosch-only), Bosch, and the angle-only PTM image (mode 0 is the
 stock A160 torque firmware).
 
 Real Accord CarParams: CarInterface.get_params on the CAN fingerprint and carFw a 2018-22 Accord fingerprinted with
@@ -9,7 +9,7 @@ Real Accord CarParams: CarInterface.get_params on the CAN fingerprint and carFw 
 
 The ',' angle-loop firmware (39990-TVA,A16x / A34x, test_accord_angle_loop.py) is a different EPS law with its own path: these
 tests also check that the two never mix. Same harness as the RDX (test_rdx_angle_mode.Car): the real CarInterface / CarController /
-packer, every 0xE4 through panda's own safety code (libsafety, hondaBosch with the angle bit and profile 1)."""
+packer, every 0xE4 through panda's own safety code (libsafety, hondaBosch with the angle bit and profile 8)."""
 import json
 from pathlib import Path
 
@@ -19,7 +19,7 @@ from opendbc.car import structs
 from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.honda import honda_meps_angle_mode as cam
 from opendbc.car.honda import stock_aol
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, own_angle_limit, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.angle_profiles import BOSCH_PROFILE_MASK, ANGLE_PROFILES, OWN_GEOMETRY, own_angle_limit, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.meps.linear_angle import SEND_FRAMES, STALE_FRAMES
@@ -90,13 +90,13 @@ def test_real_carparams_are_a_bosch_a_accord():
 # --- startup selection ---
 
 @pytest.mark.parametrize("alpha_long", [False, True])
-def test_angle_image_selects_angle_mode_with_profile_1(alpha_long):
+def test_angle_image_selects_angle_mode_with_profile_8(alpha_long):
   ci = accord(alpha_long=alpha_long)
   assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.flags & HondaFlags.EPS_MODIFIED
   assert ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
   assert not ci.CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW and not ci.CC.angle_mode   # never the angle-loop path
   param = ci.CP.safetyConfigs[-1].safetyParam
-  assert PROFILE.index == 1 and (param & 0xE000) == safety_param_bits(PROFILE) == 1 << 13
+  assert PROFILE.index == 8 and (param & BOSCH_PROFILE_MASK) == safety_param_bits(PROFILE) == 256
   assert param & HondaSafetyFlags.MEPS_ANGLE
   assert ci.CP.steerRatio == pytest.approx(OWN_GEOMETRY[CAR.HONDA_ACCORD].steer_ratio) == pytest.approx(16.40)
   assert ci.CP.maxLateralAccel == 3.0
@@ -113,7 +113,7 @@ def test_setting_off_or_stock_image_is_stock_torque_mode(fw, angle):
   stock = accord(STOCK_FW, False)
   assert ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
   assert not ci.CP.flags & (HondaFlags.MEPS_ANGLE_MODE | HondaFlags.EPS_MODIFIED | HondaFlags.EPS_ANGLE_LOOP_FW)
-  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | 0xE000)
+  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | BOSCH_PROFILE_MASK)
   assert ci.CC.angle_sender is None and not ci.CS.eps_cal_status.enabled
   # the stock tune end to end
   assert ci.CP.steerRatio == stock.CP.steerRatio and ci.CP.safetyConfigs[-1].safetyParam == stock.CP.safetyConfigs[-1].safetyParam
@@ -127,7 +127,7 @@ def test_angle_loop_firmware_keeps_its_own_path(angle):
   ci = accord(ANGLE_LOOP_FW, angle)
   assert ci.CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW and ci.CC.angle_mode
   assert not ci.CP.flags & (HondaFlags.MEPS_ANGLE_MODE | HondaFlags.EPS_MODIFIED)
-  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | 0xE000)
+  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | BOSCH_PROFILE_MASK)
   assert ci.CC.angle_sender is None and not ci.CS.eps_cal_status.enabled
   assert ci.CP.steerRatio == pytest.approx(ACCORD_ANGLE_LOOP_STEER_RATIO) and not ci.CP.dashcamOnly
 
@@ -142,17 +142,18 @@ def test_bosch_stock_aol_unchanged_by_angle_mode():
   assert results[0] == results[1]
   cp = accord().CP
   cp.alternativeExperience = 32
-  cp.safetyConfigs[-1].safetyParam = (cp.safetyConfigs[-1].safetyParam & ~0xE000) | (2 << 13)   # wrong profile
+  cp.safetyConfigs[-1].safetyParam = (cp.safetyConfigs[-1].safetyParam & ~BOSCH_PROFILE_MASK) | (2 << 13)   # wrong profile
   assert not stock_aol.qualified(cp)
 
 
-# --- geometry: row 1 for the Accord ---
+# --- geometry: the Accord's own row 8 ---
 
-def test_row_1_fits_the_accords_own_model():
+def test_row_8_is_the_accords_own_model():
+  own = OWN_GEOMETRY[CAR.HONDA_ACCORD]
+  assert (PROFILE.steer_ratio, PROFILE.wheelbase, PROFILE.slip_factor) == (own.steer_ratio, own.wheelbase, own.slip_factor)
   for v in (5., 10., 20., 30., 40.):
-    ratio = vm_angle_limit(v, PROFILE, accel=3.6) / own_angle_limit(v, OWN_GEOMETRY[CAR.HONDA_ACCORD], accel=3.6)
-    assert 0.90 <= ratio <= 1.0, (v, ratio)
-  assert vm_angle_limit(20., PROFILE) == pytest.approx(29.2, abs=0.1) and vm_angle_limit(30., PROFILE) == pytest.approx(16.9, abs=0.1)
+    assert vm_angle_limit(v, PROFILE, accel=3.6) == pytest.approx(own_angle_limit(v, own, accel=3.6))
+  assert vm_angle_limit(20., PROFILE) == pytest.approx(31.5, abs=0.1) and vm_angle_limit(30., PROFILE) == pytest.approx(18.2, abs=0.1)
 
 
 # --- the EPS frames on bus 1, every 0xE4 through panda (hondaBosch) ---

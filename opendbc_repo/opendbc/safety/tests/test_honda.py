@@ -1190,9 +1190,9 @@ class TestHondaBoschRdxLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEnabl
       self.assertFalse(self._tx(self._angle_msg(0)))
 
   def test_profile_without_a_row_never_steers(self):
-    # Bosch angle mode is always a profile: profile 0 has no row there (all of 1..7 are allocated)
-    for profile in (0,):
-      param = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | (profile << ANGLE_PROFILE_SHIFT)
+    # Bosch angle mode is always a profile: profile 0 has no row there, nor do the unallocated 9..15 (rows 1..8 exist)
+    for profile in (0, 9, 15):
+      param = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | ((profile & 7) << ANGLE_PROFILE_SHIFT) | (256 if profile & 8 else 0)
       self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
       self._start(0, 10.)
       self.assertFalse(self._tx(self._angle_msg(0)), profile)
@@ -1275,9 +1275,9 @@ class _HondaBoschSh2aLinearAngleBase(_HondaAngleStandardTests, HondaPcmEnableBas
     self.assertEqual(self._lim(2.), 5785)
 
   def test_profile_without_a_row_never_steers(self):
-    # Bosch angle mode is always a profile: profile 0 has no row there (all of 1..7 are allocated)
-    for profile in (0,):
-      self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.MEPS_ANGLE | (profile << ANGLE_PROFILE_SHIFT))
+    # Bosch angle mode is always a profile: profile 0 has no row there, nor do the unallocated 9..15 (rows 1..8 exist)
+    for profile in (0, 9, 15):
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.MEPS_ANGLE | ((profile & 7) << ANGLE_PROFILE_SHIFT) | (256 if profile & 8 else 0))
       self._start(0, 10.)
       self.assertFalse(self._tx(self._angle_msg(0)), profile)
       self.assertTrue(self._tx(self._angle_msg(0, False, False)), profile)
@@ -1308,9 +1308,10 @@ class TestHondaBoschInsightLinearAngleSafety(_HondaBoschSh2aLinearAngleBase):
 class TestHondaBoschAccordLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEnableBase, TestHondaBoschAltBrakeSafetyBase,
                                             TestHondaBoschBcanTurnSignalSafetyBase):
   """
-    Accord 10G (TVA-A160) on the TVA angle build 0x15 (39990+TVA+A160), row 1 (the CR-V's measured model; the Accord's own
-    16.40 / 2.83 / -0.0008 EPS clamp model is 0.92-0.93 of it). The real Accord word: ALT_BRAKE (0x1BE on the powertrain bus),
-    stock longitudinal, the angle bit and profile 1 = 12289 (test_accord_angle_mode.py builds it from the car's fingerprint).
+    Accord 10G (TVA-A160) on the TVA angle build 0x15 (39990+TVA+A160), row 8 (its own 16.40 / 2.83 / -0.0008 model, the EPS's
+    clamp model; the first row past bits 15:13, profile bit 3 in param bit 8). The real Accord word: ALT_BRAKE (0x1BE on the
+    powertrain bus), stock longitudinal, the angle bit and profile 8 = 4353 (test_accord_angle_mode.py builds it from the car's
+    fingerprint).
     Every EPS frame is on the Bosch powertrain bus (comma bus 1), so 0x6A2 is the RX check there. Every Bosch alt-brake test
     still runs.
   """
@@ -1325,13 +1326,32 @@ class TestHondaBoschAccordLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEn
              "test_drift_never_passes_the_limit", "test_stale_or_invalid_measured_angle",
              "test_first_target_window_is_the_recent_wheel_samples", "test_no_measured_angle_after_init",
              "test_protocol_v2_frames_are_blocked", "test_other_angle_messages_do_not_feed", "test_angle_bit_needs_the_linear_angle",
-             "test_limit_numbers", "test_jerk_step_is_the_standard_rate", "test_profile_without_a_row_never_steers"):
+             "test_profile_without_a_row_never_steers"):
     locals()[_n] = getattr(TestHondaBoschRdxLinearAngleSafety, _n)
   del _n
 
   def test_real_accord_word(self):
-    self.assertEqual(self.PROFILE.index, 1)
-    self.assertEqual(int(self.SAFETY_PARAM), 12289)
+    self.assertEqual(self.PROFILE.index, 8)
+    self.assertEqual(int(self.SAFETY_PARAM), 4353)
+    self.assertEqual(int(self.SAFETY_PARAM) & 0xE000, 0)   # profile bits 2:0 are 0, bit 3 is param bit 8
+
+  def test_limit_numbers(self):
+    # row 8 (the Accord's own model): 31.5 deg at 20 m/s, 18.2 at 30, 103.1 at 10; capped at 578.4
+    self.assertEqual(self._lim(21.), 315)
+    self.assertEqual(self._lim(31.), 183)
+    self.assertEqual(self._lim(11.), 1031)
+    self.assertEqual(self._lim(2.), 5785)
+
+  def test_jerk_step_is_the_standard_rate(self):
+    self.assertEqual(self._step(21.), 4)   # row 8: the 31.5 deg 3.6 m/s^2 angle per second at panda speed 20, 0.31 deg/frame
+    self.assertEqual(self._step(3.), 41)
+
+  def test_row_8_needs_param_bit_8(self):
+    # without bit 8 the same word is profile 0 on Bosch (no row): it never steers
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, int(self.SAFETY_PARAM) & ~256)
+    self._start(0, 10.)
+    self.assertFalse(self._tx(self._angle_msg(0)))
+    self.assertTrue(self._tx(self._angle_msg(0, False, False)))
 
   def test_linear_angle_on_bus_0_does_not_feed(self):
     # the EPS's bus is the powertrain bus (1): a 0x6A2 on bus 0 is neither the RX check nor a measured angle
@@ -1349,7 +1369,7 @@ class TestHondaBoschAccordLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEn
 
 class TestHondaBoschAccordLongLinearAngle(unittest.TestCase):
   """
-    The same Accord with openpilot longitudinal (alpha): the word gets BOSCH_LONG (12291) and 0xE4 goes to the powertrain bus
+    The same Accord with openpilot longitudinal (alpha): the word gets BOSCH_LONG (4355) and 0xE4 goes to the powertrain bus
     (radar disabled). The angle rule is the same; the Bosch longitudinal tests run in TestHondaBoschLongSafety.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_ACCORD]
@@ -1384,8 +1404,8 @@ class TestHondaBoschAccordLongLinearAngle(unittest.TestCase):
     self.safety.set_controls_allowed(True)
 
   def test_real_accord_word(self):
-    self.assertEqual(self.PROFILE.index, 1)
-    self.assertEqual(int(self.SAFETY_PARAM), 12291)
+    self.assertEqual(self.PROFILE.index, 8)
+    self.assertEqual(int(self.SAFETY_PARAM), 4355)
 
   def test_angle_frames_on_the_powertrain_bus(self):
     self._start(self.PT_BUS)

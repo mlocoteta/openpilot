@@ -136,8 +136,8 @@ static int honda_nidec_brake(const CANPacket_t *msg) {
 // does, and the limits are the same physical limits in linear units (the 3.6 m/s^2 published angle converted through the
 // firmware map at the EPS clamp table's knots, rwd-xray gen_linear_limit.py; the EPS clamp is never tighter). A build
 // without 0x6A2 (0x0B) keeps the 0x14A rule above unchanged.
-// Angle profiles (param bits 15:13, the fleet's 0x0C linear-angle EPS builds): profile 0 is the Clarity rule above.
-// Profile 1..7 is one platform's row in HONDA_ANGLE_VM_PARAMS, on Nidec or Bosch: same 0xE4 frame and rules, linear from
+// Angle profiles (param bits 15:13 = profile bits 2:0; on Bosch only, bit 8 = profile bit 3, rows 8..15: Nidec words use
+// bit 8 (260, 548, 804); the fleet's 0x0C linear-angle EPS builds): profile 0 is the Clarity rule above. Profile 1..15 is one platform's row in HONDA_ANGLE_VM_PARAMS, on Nidec or Bosch: same 0xE4 frame and rules, linear from
 // the start, 0x6A2 on the powertrain bus is the RX check and the only measured angle (0x14A and 0x156 never feed it).
 // The linear unit is steering-wheel degrees at the on-center ratio, so the 3.6 m/s^2 angle is the standard vehicle model
 // at that ratio (each EPS's own clamp is never tighter). A profile without a row never steers.
@@ -147,8 +147,17 @@ static int honda_nidec_brake(const CANPacket_t *msg) {
 #define HONDA_ANGLE_MAX_LINEAR 5784  // 0.1 deg: the 500 deg published cap in linear units
 #define HONDA_PARAM_ANGLE_PROFILE_SHIFT 13U
 #define HONDA_PARAM_ANGLE_PROFILE_MASK 0xE000U  // bits 15:13
-static uint16_t honda_angle_profile = 0U;   // 0: Clarity rule; 1..7: a vehicle-model row (linear-angle EPS)
-#define HONDA_ANGLE_PROFILE_NONE 8U  // angle mode on Bosch without a profile: no row, never steers
+#define HONDA_PARAM_ANGLE_PROFILE_HI 256U       // Bosch only: bit 8 = profile bit 3 (rows 8..15)
+static uint16_t honda_angle_profile = 0U;   // 0: Clarity rule; 1..15: a vehicle-model row (linear-angle EPS)
+#define HONDA_ANGLE_PROFILE_NONE 16U  // angle mode on Bosch without a profile: no row, never steers
+
+static uint16_t honda_angle_profile_from_param(uint16_t param_raw, bool bosch) {
+  uint16_t profile = (param_raw & HONDA_PARAM_ANGLE_PROFILE_MASK) >> HONDA_PARAM_ANGLE_PROFILE_SHIFT;
+  if (bosch && GET_FLAG(param_raw, HONDA_PARAM_ANGLE_PROFILE_HI)) {
+    profile |= 8U;
+  }
+  return profile;
+}
 static bool honda_angle_mode = false;
 static int honda_angle_last = 0;
 static bool honda_angle_from_wheel = true;   // the next target's step is measured from the wheel, not the last target
@@ -227,6 +236,7 @@ static const AngleSteeringParams HONDA_ANGLE_VM_PARAMS[] = {
   {.slip_factor = -0.00075, .steer_ratio = 18.01, .wheelbase = 3.18},   // 5: HONDA_RIDGELINE
   {.slip_factor = -0.001329, .steer_ratio = 17.47, .wheelbase = 2.82},  // 6: HONDA_PILOT
   {.slip_factor = -0.000973, .steer_ratio = 17.0, .wheelbase = 2.53},   // 7: HONDA_FIT
+  {.slip_factor = -0.0008, .steer_ratio = 16.40, .wheelbase = 2.83},    // 8: HONDA_ACCORD (TVA angle build 0x15)
 };
 #define HONDA_ANGLE_VM_PROFILES (sizeof(HONDA_ANGLE_VM_PARAMS) / sizeof(HONDA_ANGLE_VM_PARAMS[0]))
 
@@ -639,7 +649,7 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 static safety_config honda_nidec_init(uint16_t param_raw) {
   // the angle bits are independent of every other Nidec option, so the exact-value checks below see the param without them
   honda_angle_reset(GET_FLAG(param_raw, HONDA_PARAM_ANGLE));
-  honda_angle_profile = honda_angle_mode ? ((param_raw & HONDA_PARAM_ANGLE_PROFILE_MASK) >> HONDA_PARAM_ANGLE_PROFILE_SHIFT) : 0U;
+  honda_angle_profile = honda_angle_mode ? honda_angle_profile_from_param(param_raw, false) : 0U;
   const uint16_t param = param_raw & (uint16_t)~(HONDA_PARAM_ANGLE | HONDA_PARAM_ANGLE_PROFILE_MASK);
   honda_mvl_stock = false;
   honda_mvl_buttons_fresh = 0U;
@@ -731,11 +741,11 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   // the angle bits are independent of every other Bosch option, so the exact-value checks below see the param without them.
   // Bosch has no Clarity rule: angle mode on Bosch is always a profile (profile 0 there has no row and never steers)
   honda_angle_reset(GET_FLAG(param_raw, HONDA_PARAM_ANGLE));
-  honda_angle_profile = honda_angle_mode ? ((param_raw & HONDA_PARAM_ANGLE_PROFILE_MASK) >> HONDA_PARAM_ANGLE_PROFILE_SHIFT) : 0U;
+  honda_angle_profile = honda_angle_mode ? honda_angle_profile_from_param(param_raw, true) : 0U;
   if (honda_angle_mode && (honda_angle_profile == 0U)) {
     honda_angle_profile = HONDA_ANGLE_PROFILE_NONE;
   }
-  const uint16_t param = param_raw & (uint16_t)~(HONDA_PARAM_ANGLE | HONDA_PARAM_ANGLE_PROFILE_MASK);
+  const uint16_t param = param_raw & (uint16_t)~(HONDA_PARAM_ANGLE | HONDA_PARAM_ANGLE_PROFILE_MASK | HONDA_PARAM_ANGLE_PROFILE_HI);
   honda_mvl_stock = ((param == 80U) || (param == 81U)) && ((alternative_experience == 0) || (alternative_experience == 32));
   honda_mvl_buttons_fresh = 0U;
   honda_interceptor_reset(false);
