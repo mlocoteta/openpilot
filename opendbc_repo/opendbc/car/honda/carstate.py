@@ -11,6 +11,7 @@ from opendbc.car.honda.bcan_blinker import TapHold
 from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
+from opendbc.car.honda.meps.limit_diag import MSG as EPS_LIMIT_DIAG_MSG, EpsLimitDiag
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
   angle_mode_threshold, modified_eps, steering_pressed_threshold
@@ -32,6 +33,11 @@ BUTTONS_DICT = {CruiseButtons.RES_ACCEL: ButtonType.accelCruise, CruiseButtons.D
 SETTINGS_BUTTONS_DICT = {CruiseSettings.DISTANCE: ButtonType.gapAdjustCruise, CruiseSettings.LKAS: ButtonType.lkas}
 
 
+def eps_limit_diag_parsed(CP) -> bool:
+  """0x6A5 EPS_LIMIT_DIAG is parsed on an angle-interlock car whose platform DBC defines it (_meps_angle_v2.dbc)."""
+  return EpsCalStatus(CP).enabled and EPS_LIMIT_DIAG_MSG in CANDBC(DBC[CP.carFingerprint][Bus.pt]).name_to_msg
+
+
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
@@ -40,6 +46,8 @@ class CarState(CarStateBase):
     # angle mode on a switch-capable EPS; a profile car (angle_profiles.py) is linear from the start
     self.linear_angle = LinearAngle(self.eps_cal_status.angle, required=angle_profile(CP) is not None)
     self.published_angle_deg = 0.0
+    # 0x6A5 limiter telemetry (DIAG EPS firmware only): logged, never a fault, never required
+    self.eps_limit_diag = EpsLimitDiag(eps_limit_diag_parsed(CP))
 
     if CP.transmissionType != TransmissionType.manual:
       self.gearbox_msg = "GEARBOX_AUTO"
@@ -176,6 +184,7 @@ class CarState(CarStateBase):
     # Clarity mode-switch EPS: don't steer unless the EPS reports the calibration the controller is built for (0x6A4)
     if self.eps_cal_status.update(cp):
       ret.steerFaultTemporary = True
+    self.eps_limit_diag.update(cp, self.eps_cal_status.angle_out)
 
     # All Honda EPS cut off slightly above standstill, some much higher
     # Don't alert in the near-standstill range, but alert for per-vehicle configured minimums above that
@@ -378,6 +387,8 @@ class CarState(CarStateBase):
     if EpsCalStatus(CP).enabled:
       pt_messages.append((EPS_CAL_STATUS_MSG, math.nan))   # optional: only switch-capable EPS builds send it
       pt_messages.append((EPS_LINEAR_ANGLE_MSG, math.nan))  # optional: only linear-angle builds (0x0C on) send it
+    if eps_limit_diag_parsed(CP):
+      pt_messages.append((EPS_LIMIT_DIAG_MSG, math.nan))    # optional: only the DIAG EPS firmware sends it
     if ti_qualified(CP):
       pt_messages += ti_can_messages()
     parsers = {

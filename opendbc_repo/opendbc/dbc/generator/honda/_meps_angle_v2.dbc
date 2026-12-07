@@ -21,6 +21,17 @@ BO_ 1700 EPS_CAL_STATUS: 8 EPS
  SG_ COUNTER : 61|2@0+ (1,0) [0|3] "" EON
  SG_ CHECKSUM : 59|4@0+ (1,0) [0|15] "" EON
 
+BO_ 1701 EPS_LIMIT_DIAG: 8 EPS
+ SG_ DELIVERED_TORQUE : 7|16@0- (1,0) [-3840|3840] "" EON
+ SG_ IQ_PEAK : 23|16@0- (1,0) [-32768|32767] "" EON
+ SG_ LIMIT_OVERLOAD : 32|1@0+ (1,0) [0|1] "" EON
+ SG_ LIMIT_DIVERGENCE : 33|1@0+ (1,0) [0|1] "" EON
+ SG_ LIMIT_SATURATION : 34|1@0+ (1,0) [0|1] "" EON
+ SG_ LIMIT_FAULT : 35|1@0+ (1,0) [0|1] "" EON
+ SG_ FAULT_CODE : 39|4@0+ (1,0) [0|15] "" EON
+ SG_ EC2A_PEAK : 47|16@0- (1,0) [-32768|32767] "" EON
+ SG_ FRAME_COUNTER : 63|8@0+ (1,0) [0|255] "" EON
+
 CM_ BO_ 1698 "Honda linear-angle EPS builds 0x0C on (fleet contract rwd-xray lab/FLEET_0x0C_LINEAR_SPEC_20261123.md): 100 Hz. LINEAR_ANGLE = the EPS's rack-linear angle (motor/resolver raw minus reference, before any VGR map), in steering-wheel degrees at the on-center ratio; PUBLISHED_ANGLE = the car's published steering angle of the same pass; same scale and sign as STEER_ANGLE.";
 CM_ SG_ 1698 REF_LATCHED "1: the EPS reference is latched, LINEAR_ANGLE is the linear angle. 0 (an EPS whose reference is latched from an external SAS, before the latch): LINEAR_ANGLE carries the published SAS and the EPS will not steer";
 CM_ SG_ 1698 INTEGRATOR "angle-loop integrator, latch counts (I >> 16)";
@@ -28,3 +39,13 @@ CM_ BO_ 1700 "Honda modified-EPS status, protocol v3 (opendbc car/honda/meps/pro
 CM_ SG_ 1700 BUILD_ID "EPS build; implies the frame layout and the modes built in";
 CM_ SG_ 1700 ANGLE_REF "the loop reference angle, same scale and sign as STEER_ANGLE";
 CM_ SG_ 1700 ANGLE_OUT "the value the loop wrote into the 0xE4 torque latch";
+CM_ BO_ 1701 "EPS firmware limiter/fault telemetry, ~50 Hz. Build-specific; present only on the DIAG angle firmware.";
+CM_ SG_ 1701 DELIVERED_TORQUE "Final motor-torque command AFTER all clamps, current-rolloff and the output envelope (the EPS's ec2a). Compare to EPS_CAL_STATUS.ANGLE_OUT (pre-clamp request): the gap is what the firmware's limiting removed.";
+CM_ SG_ 1701 IQ_PEAK "max |motor current| since the previous frame; catches brief current spikes between frames.";
+CM_ SG_ 1701 EC2A_PEAK "max |DELIVERED_TORQUE| since the previous frame.";
+CM_ SG_ 1701 LIMIT_OVERLOAD "1 = current-overload latch set (sustained high motor current forced the output envelope down).";
+CM_ SG_ 1701 LIMIT_DIVERGENCE "1 = loop-output-vs-measured divergence latch set.";
+CM_ SG_ 1701 LIMIT_SATURATION "1 = output-saturation latch set.";
+CM_ SG_ 1701 LIMIT_FAULT "1 = sticky fault latch set.";
+CM_ SG_ 1701 FAULT_CODE "Same code space as EPS_CAL_STATUS fault reason: 1=following-error, 2=CAN-stale, 3=disengaged, higher=internal/state.";
+CM_ SG_ 1701 FRAME_COUNTER "Free-running 0-255; gaps indicate dropped frames or an ECU reset.";
