@@ -93,7 +93,7 @@ class TestGate:
     assert cbd.friction_request(-3.6 * cbd.wind_brake(V65) - 0.01, V65) > 0.0
     close = cbd.pedal_close_accel(V65)
     assert close == pytest.approx(-4.8 * 0.75 * WIND_FACTOR_HOLD * cbd.wind_brake(V65))
-    assert -1.2 < close < -0.9
+    assert -0.9 < close < -0.6  # -0.75 at 65 mph with the 1.7 hold (was -1.0 at 2.3)
     assert cbd.pedal_close_accel(8.0) == cbd.I_FLOOR_MAX  # low speed: clipped
 
 

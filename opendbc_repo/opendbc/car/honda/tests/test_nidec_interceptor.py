@@ -179,8 +179,8 @@ def test_accord_9g_wind_factor_held():
   from opendbc.car.honda import pedal_learner as PL
   owner = NidecInterceptor(factory(CAR.HONDA_ACCORD_9G))
   owner.set_factors(1.25, 3.304)
-  assert owner.bosch_wind_factor == PL.WIND_FACTOR_HOLD == 2.3
-  assert owner.learner_start == (1.25, 2.3)
+  assert owner.bosch_wind_factor == PL.WIND_FACTOR_HOLD == 1.7
+  assert owner.learner_start == (1.25, 1.7)
   wind_brake = 0.091  # stock table at 22 m/s
   cs = SimpleNamespace(out=SimpleNamespace(aEgo=0.0, gasPressed=False, brakePressed=False, vEgo=22.0))
   for accel in (0.6, -0.4):  # a minute each of under- and over-delivery: the stock law would move it ~25 %
@@ -188,7 +188,7 @@ def test_accord_9g_wind_factor_held():
     for _ in range(50 * 60):
       output = owner.update(cc, cs, max(accel, 0.0) / 4.8, max(-accel, 0.0) / 4.8, wind_brake)
     assert owner.bosch_wind_factor == PL.WIND_FACTOR_HOLD
-  assert output == pytest.approx(1.0 * (0.0 * 1.25 - 0.4 / 4.8 + wind_brake * 2.3 * 0.75))
+  assert output == pytest.approx(1.0 * (0.0 * 1.25 - 0.4 / 4.8 + wind_brake * 1.7 * 0.75))
   owner.log_learner()  # the per-drive log names the held and stored values
 
 
