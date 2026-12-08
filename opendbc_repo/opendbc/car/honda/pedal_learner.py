@@ -53,8 +53,11 @@ MAX_ERROR = 1.0                # m/s^2; larger errors are transients or disturba
 # Applied-factor cap at low speed (launches). Same closed-loop data: unbiased at <= 1.0 for 3-6 m/s
 # (1.0-1.6 gave +0.11..+0.21 and 18-25 % overshoot), at 1.0-1.2 for 6-10 m/s (1.6-1.9 gave +0.29 / 30 %),
 # and 1.0-1.4 for 0-3 m/s. The pedal gain there is ~10 m/s^2 per unit pedal vs ~2.4 on the highway.
-LOW_SPEED_CAP_BP = [6.0, 12.0]
-LOW_SPEED_CAP = 1.0
+# C4 angle build, 2026-12-07/08 routes 33-35/41/43, steady gas commands > 0.3 m/s^2 (aEgo 0.3-0.5 s later / cmd):
+# 0.5-3 m/s 1.12, 3-6 m/s 1.38 (aTarget 1.65 -> aEgo 1.99), 6-10 m/s 1.58 (I wound to -0.5 to hold it). The cap
+# below cuts the 3-10 m/s pedal ~25-33 % toward a 1.0 ratio and leaves standstill launches (< 2 m/s) at 1.0.
+LOW_SPEED_CAP_BP = [2.0, 4.0, 8.0, 14.0]
+LOW_SPEED_CAP_V = [1.0, 0.7, 0.8, GAS_FACTOR_MAX]
 
 
 def clamp_gas_factor(gas_factor: float) -> float:
@@ -65,7 +68,7 @@ def clamp_gas_factor(gas_factor: float) -> float:
 
 def applied_gas_factor(gas_factor: float, v_ego: float) -> float:
   """Factor used for the pedal command: the learned value, capped at launch speeds."""
-  cap = float(np.interp(v_ego, LOW_SPEED_CAP_BP, [LOW_SPEED_CAP, GAS_FACTOR_MAX]))
+  cap = float(np.interp(v_ego, LOW_SPEED_CAP_BP, LOW_SPEED_CAP_V))
   return min(gas_factor, cap)
 
 

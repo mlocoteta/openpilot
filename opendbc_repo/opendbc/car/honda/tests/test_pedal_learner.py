@@ -66,9 +66,12 @@ def test_brake_holdoff_and_rising_command():
 
 def test_applied_factor_low_speed_cap():
   assert applied_gas_factor(1.6, 0.0) == pytest.approx(1.0)
-  assert applied_gas_factor(1.6, 6.0) == pytest.approx(1.0)
-  assert applied_gas_factor(1.6, 9.0) == pytest.approx(1.3)
-  assert applied_gas_factor(1.6, 12.0) == pytest.approx(1.6)
+  assert applied_gas_factor(1.6, 2.0) == pytest.approx(1.0)
+  assert applied_gas_factor(1.6, 4.0) == pytest.approx(0.7)  # C4 3-6 m/s launches ran 1.38x the command at 1.0
+  assert applied_gas_factor(1.6, 6.0) == pytest.approx(0.75)
+  assert applied_gas_factor(1.6, 8.0) == pytest.approx(0.8)
+  assert applied_gas_factor(1.6, 11.0) == pytest.approx(1.2)
+  assert applied_gas_factor(1.6, 14.0) == pytest.approx(1.6)
   assert applied_gas_factor(1.25, 30.0) == pytest.approx(1.25)
   assert all(applied_gas_factor(1.6, v) <= 1.6 for v in np.linspace(0, 40, 41))
 
