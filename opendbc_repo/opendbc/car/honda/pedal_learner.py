@@ -30,7 +30,12 @@ import numpy as np
 # 7.0 drives 28/29/2b (factor 2.2-2.4) ran at PID accel -0.04..-0.10 with 0-0.3 brake pulses/min, drives 2c/2f/30
 # (2.9-3.4) at -0.22..-0.30, 0.2-0.3 m/s^2 above the stock brake onset (-(wind_brake + 0.02) * 4.8), with 2.7-15.7
 # friction-brake taps/min and the pedal hunting (route 30). The same negative bias walked the gas factor to its floor.
-WIND_FACTOR_HOLD = 2.3
+# C4 angle build, 2026-12-07/08 drives 2e/30/33/34/35 (64 min long active): at the 2.3 hold the no-lead cruise PID
+# still sat at -0.12 (8-15 m/s) .. -0.26 (25-30 m/s), growing with wind_brake(v), with 1.6-3.4 friction-brake taps per
+# minute of cruise (p10 of the PID output reaches the -3.6 * wind_brake brake onset). The pedal is
+# 0.75 * W * wind_brake + accel / 4.8 below zero accel, so PID = 3.6 * wind_brake * (W_true - W); every speed band
+# gives W_true 1.65-1.78 (31.7k cruise samples, least squares 1.63-1.71).
+WIND_FACTOR_HOLD = 1.7
 
 GAS_FACTOR_MIN = 1.2
 GAS_FACTOR_MAX = 1.6

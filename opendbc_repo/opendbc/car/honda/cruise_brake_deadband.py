@@ -7,7 +7,7 @@ brake comes on for ~0.5-1.5 s with the pedal still open, so speed ripples around
 7.0 actuator mapping on the 9G (carcontroller): brake = -accel / 3.6 (nidec_brake_scale), friction brake =
 brake - wind_brake(v) (so it starts at accel ~ -3.6 * wind_brake(v), -0.3 m/s^2 at 45 mph, -0.45 at 65), and the
 pedal (stock 4.8 brake term) closes only at accel = -4.8 * 0.75 * WIND_FACTOR_HOLD * wind_brake(v)
-(-0.7 / -1.0 m/s^2). Between the two the car brakes with the pedal open.
+(-0.5 / -0.7 m/s^2 at the 1.7 hold). Between the two the car brakes with the pedal open.
 
 While cruising at or just above the planner's cruise speed with no real decel demand, this gate holds the friction
 brake off. The pedal keeps following the accel command down to closed, so the car coasts and may drift up to
@@ -41,7 +41,7 @@ RELEASE_CLEAR_S = 1.0  # after an overspeed release, re-arm only once the stock 
 # 4.8 brake term (carcontroller passes the stock brake to the interceptor).
 BRAKE_ACCEL_PER_UNIT = ACCORD_9G_BRAKE_ACCEL_PER_UNIT
 PEDAL_ACCEL_PER_UNIT = NIDEC_ACCEL_PER_UNIT
-PEDAL_WIND_FACTOR = 2.3  # pedal_learner.WIND_FACTOR_HOLD (the 9G holds its wind factor)
+PEDAL_WIND_FACTOR = 1.7  # pedal_learner.WIND_FACTOR_HOLD (the 9G holds its wind factor)
 I_FLOOR_MIN, I_FLOOR_MAX = -1.2, -0.3
 
 
