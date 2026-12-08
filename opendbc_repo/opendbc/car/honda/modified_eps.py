@@ -29,6 +29,7 @@ ANGLE_RATE_LIMIT_MAX_DEG_S = 170.0
 class ModifiedEpsSettings:
   min_steer_speed_mph: int = 1           # HondaMinSteerSpeed, no steering below this (0 = no speed gate)
   angle_rate_limit_deg_s: float = 170.0  # HondaEpsAngleRateLimit, angle mode: cap on the target's rate in CarController (0 = off)
+  dwell_limit: bool = True               # /data/HondaEpsDwellLimit ("0" = off): T2F Accord effort dwell limit (meps/dwell_limit.py)
 
 
 DEFAULT_SETTINGS = ModifiedEpsSettings()

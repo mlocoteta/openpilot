@@ -11,6 +11,7 @@ from opendbc.car.honda.bcan_blinker import TapHold
 from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
+from opendbc.car.honda.meps.reset_watch import EpsResetWatch
 from opendbc.car.honda.meps.limit_diag import MSG as EPS_LIMIT_DIAG_MSG, EpsLimitDiag
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
@@ -46,6 +47,8 @@ class CarState(CarStateBase):
     # angle mode on a switch-capable EPS; a profile car (angle_profiles.py) is linear from the start
     self.linear_angle = LinearAngle(self.eps_cal_status.angle, required=angle_profile(CP) is not None)
     self.published_angle_deg = 0.0
+    # build 0x15: REF_LATCHED / loop fields, EPS reset count (0x6A2 gap + counter 1), carlog lines; never a fault
+    self.eps_reset_watch = EpsResetWatch(self.linear_angle.enabled)
     # 0x6A5 limiter telemetry (DIAG EPS firmware only): logged, never a fault, never required
     self.eps_limit_diag = EpsLimitDiag(eps_limit_diag_parsed(CP))
 
@@ -224,6 +227,7 @@ class CarState(CarStateBase):
       ret.steerFaultTemporary = True
     if self.linear_angle.latched:
       ret.steeringAngleDeg = self.linear_angle.angle_deg
+    self.eps_reset_watch.update(cp, self.eps_cal_status.build_id, ret.vEgo)
 
     # instantaneous stalk states, before the hold in update_blinker_from_stalk
     self.left_stalk_raw = bool(cp.vl["SCM_FEEDBACK"]["LEFT_BLINKER"])

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from opendbc.car.honda.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, DEFAULT_SETTINGS
 from openpilot.common.params import Params
-from openpilot.starpilot.car.honda.modified_eps import REFRESH_NS, ModifiedEpsPreferences, read_settings
+from openpilot.starpilot.car.honda.modified_eps import REFRESH_NS, ModifiedEpsPreferences, dwell_limit_on, read_settings
 
 
 class TestModifiedEpsPreferences(unittest.TestCase):
@@ -29,7 +29,16 @@ class TestModifiedEpsPreferences(unittest.TestCase):
     settings = read_settings(self.params)
     self.assertEqual(settings.min_steer_speed_mph, 0)
     self.assertEqual(settings.angle_rate_limit_deg_s, ANGLE_RATE_LIMIT_MAX_DEG_S)   # 5000 reads as the 170 deg/s ceiling
-    self.assertEqual(set(settings.__dataclass_fields__), {"min_steer_speed_mph", "angle_rate_limit_deg_s"})   # no override settings
+    self.assertEqual(set(settings.__dataclass_fields__), {"min_steer_speed_mph", "angle_rate_limit_deg_s", "dwell_limit"})   # no override settings
+
+  def test_dwell_limit_flag_file(self):
+    # T2F Accord dwell limit (opendbc meps/dwell_limit.py): on unless the flag file holds "0"; no Params key, no rebuild
+    flag = str(Path(self.temporary.name) / 'HondaEpsDwellLimit')
+    self.assertTrue(dwell_limit_on(flag))                            # absent: on
+    for content, expected in (('0', False), ('0\n', False), ('1', True), ('', True), ('off', True)):
+      Path(flag).write_text(content)
+      self.assertEqual(dwell_limit_on(flag), expected, content)
+      self.assertEqual(read_settings(self.params, flag).dwell_limit, expected, content)
 
   def test_refreshes_once_a_second(self):
     now = [0]

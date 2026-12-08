@@ -16,6 +16,7 @@ BO_ 1700 EPS_CAL_STATUS: 8 EPS
  SG_ ANGLE_FAULT_WHY : 18|2@0+ (1,0) [0|3] "" EON
  SG_ ANGLE_TARGET_HELD : 19|1@0+ (1,0) [0|1] "" EON
  SG_ ANGLE_LOOP_ACTIVE : 20|1@0+ (1,0) [0|1] "" EON
+ SG_ LOOP_GAIN : 23|4@0+ (1,0) [0|15] "" EON
  SG_ ANGLE_REF : 31|16@0- (-0.1,0) [-3276.8|3276.7] "deg" EON
  SG_ ANGLE_OUT : 47|16@0- (1,0) [-32768|32767] "" EON
  SG_ COUNTER : 61|2@0+ (1,0) [0|3] "" EON
@@ -37,6 +38,7 @@ CM_ SG_ 1698 REF_LATCHED "1: the EPS reference is latched, LINEAR_ANGLE is the l
 CM_ SG_ 1698 INTEGRATOR "angle-loop integrator, latch counts (I >> 16)";
 CM_ BO_ 1700 "Honda modified-EPS status, protocol v3 (opendbc car/honda/meps/protocol.py; layout 4, unchanged since v2), 50 Hz. Layout 4 (byte 0 bit 7 set) is decoded from these layout-3 signals: byte 0 = layout | FAULT | STEERING | CLAMP | stock LKAS state (3:2) | active MODE (1:0); byte 1 build ID; byte 2 gain (7:4) | REASON (3:0); bytes 3-4 reference, 5-6 output.";
 CM_ SG_ 1700 BUILD_ID "EPS build; implies the frame layout and the modes built in";
+CM_ SG_ 1700 LOOP_GAIN "protocol v3 layout 4: angle-loop gain, byte 2 bits 7:4 (overlaps the layout-3 ANGLE_LOOP_ACTIVE bit). 0 whenever 0x6A2 REF_LATCHED is 0 (build 0x15)";
 CM_ SG_ 1700 ANGLE_REF "the loop reference angle, same scale and sign as STEER_ANGLE";
 CM_ SG_ 1700 ANGLE_OUT "the value the loop wrote into the 0xE4 torque latch";
 CM_ BO_ 1701 "EPS firmware limiter/fault telemetry, ~50 Hz. Build-specific; present only on the DIAG angle firmware.";

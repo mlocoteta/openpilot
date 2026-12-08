@@ -9,6 +9,8 @@ from opendbc.car.honda import hondacan
 from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
+from opendbc.car.honda.meps.dwell_limit import LOG_EVERY_S as DWELL_LOG_EVERY_S, DwellLimiter, dwell_limit_car
+from opendbc.car.carlog import carlog
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
 from opendbc.car.honda.modified_eps import below_min_steer_speed, current_settings
@@ -157,7 +159,10 @@ class CarController(CarControllerBase):
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
     # angle mode (protocol v3, build 0x15, meps/protocol.py): a profile car (angle_profiles.py) is linear from the
     # start, with the sender's limits from panda's row for it
-    self.angle_sender = AngleModeSender(angle_profile(CP)) if angle_mode(CP) else None
+    # T2F Accord (build 0x15) only: the reset-lockout experiment's effort dwell limit (meps/dwell_limit.py)
+    self.dwell_limiter = DwellLimiter() if dwell_limit_car(CP) else None
+    self.angle_sender = AngleModeSender(angle_profile(CP), self.dwell_limiter) if angle_mode(CP) else None
+    self.dwell_episode = None   # (start frame, peak accumulator, lowest ceiling) of the limiting episode in progress
     self.apply_angle_raw = 0
     self.modified_eps_settings = None   # openpilot attaches the angle-mode settings (Min Steer Speed, rate limit)
     # Clarity with an interceptor: the PCM stays in ACC while openpilot is engaged (honda/pcm_acc.py)
@@ -190,6 +195,29 @@ class CarController(CarControllerBase):
     self.angle_mode = CP.steerControlType == SteerControlType.angle and bool(CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW)
     self.VM = VehicleModel(CP) if self.angle_mode else None
     self.apply_angle_last = None  # None until the first frame seeds the limiter from the wheel
+
+  def _log_dwell(self, CS) -> None:
+    """carlog (cloudlog -> rlog) lines for the dwell limiter: at the start of a limiting episode (the ceiling binds), every
+    DWELL_LOG_EVERY_S while it lasts, and when the ceiling lifts. Enough to re-size its thresholds from one drive."""
+    d = self.dwell_limiter
+    binding = math.isfinite(d.ceiling)
+    wheel = float(CS.out.steeringAngleDeg)
+    if binding:
+      if self.dwell_episode is None:
+        self.dwell_episode = [self.frame, d.acc_s, d.ceiling]
+        carlog.warning(f"EPS dwell limit on: acc {d.acc_s:.2f} s, ceiling {d.ceiling:.1f} deg, wheel {wheel:.1f} deg, "
+                       f"v_ego {CS.out.vEgo:.1f} m/s")
+      else:
+        ep = self.dwell_episode
+        ep[1], ep[2] = max(ep[1], d.acc_s), min(ep[2], d.ceiling)
+        if (self.frame - ep[0]) % max(1, round(DWELL_LOG_EVERY_S / DT_CTRL)) == 0:
+          carlog.warning(f"EPS dwell limit: acc {d.acc_s:.2f} s, ceiling {d.ceiling:.1f} deg, limited {int(d.limited)}, "
+                         f"wheel {wheel:.1f} deg, out {self.angle_sender.out_angle:.1f} deg")
+    elif self.dwell_episode is not None:
+      ep = self.dwell_episode
+      carlog.warning(f"EPS dwell limit off: {(self.frame - ep[0]) * DT_CTRL:.2f} s, peak acc {ep[1]:.2f} s, "
+                     f"lowest ceiling {ep[2]:.1f} deg")
+      self.dwell_episode = None
 
   def _update_angle(self, CC, CS) -> tuple[float, int]:
     """Angle setpoint (deg) and the 0xE4 STEER_TORQUE field."""
@@ -327,7 +355,10 @@ class CarController(CarControllerBase):
       self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
       self.apply_angle_raw, sent = self.angle_sender.update(
         lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
-        CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s)
+        CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s,
+        dwell_limit=settings.dwell_limit)
+      if self.dwell_limiter is not None:
+        self._log_dwell(CS)
       v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent

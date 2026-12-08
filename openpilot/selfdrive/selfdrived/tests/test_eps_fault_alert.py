@@ -55,3 +55,21 @@ def test_soft_disable_keeps_its_two_stages(monkeypatch, tmp_path):
   FaultTextPublisher(path).update(SimpleNamespace(fault="lost", build_id=0x15, enabled=True))
   assert isinstance(build(ev.ET.SOFT_DISABLE, 300), ev.SoftDisableAlert)
   assert isinstance(build(ev.ET.SOFT_DISABLE, 10), ev.ImmediateDisableAlert)
+
+
+def test_silent_warning_names_the_recentering(monkeypatch, tmp_path):
+  # build 0x15 after an EPS reset (REF_LATCHED 0): the warning the driver actually sees (steerTempUnavailableSilent, e.g.
+  # while AOL is armed) carries the recovery action as its second line; without a published fault it is the old alert
+  from opendbc.car.honda.eps_fault_text import RECENTER_TEXT
+  path = str(tmp_path / "fault")
+  monkeypatch.setattr(ev, "_eps_fault_text", lambda: read_fault_text(path))
+  warn = ev.EVENTS[EventName.steerTempUnavailableSilent][ev.ET.WARNING]
+  plain = warn(None, None, None, False, 0, None)  # ty: ignore[call-non-callable, invalid-argument-type]
+  assert (plain.alert_text_1, plain.alert_text_2, plain.alert_size) == (GENERIC[0], "", log.SelfdriveState.AlertSize.small)
+  FaultTextPublisher(path).update(SimpleNamespace(fault="inactive_mode", build_id=0x15, enabled=True),
+                                  SimpleNamespace(enabled=True, fault_reason="linear_angle_not_aligned"))
+  named = warn(None, None, None, False, 0, None)  # ty: ignore[call-non-callable, invalid-argument-type]
+  assert (named.alert_text_1, named.alert_text_2) == (GENERIC[0], RECENTER_TEXT)
+  assert named.alert_size == log.SelfdriveState.AlertSize.mid and named.priority == plain.priority
+  for kind in (ev.ET.SOFT_DISABLE, ev.ET.NO_ENTRY):
+    assert RECENTER_TEXT in texts(build(kind))

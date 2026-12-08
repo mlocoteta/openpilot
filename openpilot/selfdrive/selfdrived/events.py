@@ -247,6 +247,17 @@ def eps_fault_no_entry_alert(default_text: str) -> AlertCallbackType:
   return func
 
 
+def eps_fault_warning_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  """steerTempUnavailableSilent: the generic warning, with the modified-EPS fault as its second line when card names one (a
+  Honda build 0x15 EPS after a reset: "EPS needs recentering: straighten the wheel"). Mid size only with a second line."""
+  text = _eps_fault_text()
+  return Alert(
+    "Steering Assist Temporarily Unavailable",
+    text,
+    AlertStatus.userPrompt, AlertSize.mid if text else AlertSize.small,
+    Priority.LOW, VisualAlert.steerRequired, AudibleAlert.prompt, 1.8)
+
+
 def user_soft_disable_alert(alert_text_2: str) -> AlertCallbackType:
   def func(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
     if soft_disable_time < int(0.5 / DT_CTRL):
@@ -529,11 +540,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # ********** events only containing alerts that display while engaged **********
 
   EventName.steerTempUnavailableSilent: {
-    ET.WARNING: Alert(
-      "Steering Assist Temporarily Unavailable",
-      "",
-      AlertStatus.userPrompt, AlertSize.small,
-      Priority.LOW, VisualAlert.steerRequired, AudibleAlert.prompt, 1.8),
+    ET.WARNING: eps_fault_warning_alert,
   },
 
   EventName.driverDistracted1: {

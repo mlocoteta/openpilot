@@ -18,6 +18,13 @@ from opendbc.car.honda.meps.protocol import V3_BUILDS
 FAULT_FILE = "/dev/shm/honda_eps_fault"
 MAX_AGE_S = 2.0       # card refreshes while faulted every REFRESH_S; an older file is a dead card, not a live fault
 REFRESH_S = 0.5
+# REF_LATCHED 0 (meps/linear_angle.py "linear_angle_not_aligned"): after an EPS reset, or a start with the wheel turned, the
+# build 0x15 EPS steers nothing until the wheel is within +-5.0 deg of centre and held nearly still (a firmware constant).
+# The text names that recovery action, not a generic fault.
+RECENTER_TEXT = "EPS needs recentering: straighten the wheel"
+# interlock faults that an unlatched reference explains: the EPS reboot drops it to MODE 0 (inactive_mode) for ~0.3 s, and
+# an unlatched loop neither runs nor faults usefully. Any other interlock fault (build, lost, no status) still wins.
+_RECENTER_MASKS = ("", "inactive_mode", "loop_not_running", "angle_fault")
 
 
 def describe(fault: str, build_id: int) -> str:
@@ -46,7 +53,7 @@ def describe(fault: str, build_id: int) -> str:
   if name == "linear_angle_mismatch":
     return "EPS angle disagrees with the steering angle sensor: waiting for the EPS to re-align"
   if name == "linear_angle_not_aligned":
-    return "EPS angle reference not set yet: center the wheel, hands off"
+    return RECENTER_TEXT
   if name == "linear_angle_lost":
     return "EPS linear angle lost (no 0x6A2)"
   if name == "no_linear_angle":
@@ -75,8 +82,11 @@ class FaultTextPublisher:
 
   def update(self, eps_cal_status, linear_angle=None) -> None:
     fault = getattr(eps_cal_status, "fault", "") if getattr(eps_cal_status, "enabled", False) else ""
-    if not fault and linear_angle is not None and getattr(linear_angle, "enabled", False):
-      fault = getattr(linear_angle, "fault_reason", "")   # the interlock's fault names the root cause first
+    la_fault = getattr(linear_angle, "fault_reason", "") if linear_angle is not None and getattr(linear_angle, "enabled", False) else ""
+    if la_fault == "linear_angle_not_aligned" and fault.partition(" ")[0] in _RECENTER_MASKS:
+      fault = la_fault   # an unlatched reference is the root cause; the recovery is the driver's (straighten the wheel)
+    elif not fault:
+      fault = la_fault   # otherwise the interlock's fault names the root cause first
     text = describe(fault, int(getattr(eps_cal_status, "build_id", 0)))
     now = self.clock()
     if text == self.text and (not text or (self.written is not None and now - self.written < REFRESH_S)):

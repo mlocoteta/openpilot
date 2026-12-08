@@ -33,6 +33,8 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
   - engage: the trajectory starts at the measured angle and wheel rate, its limits ramp
     from ENGAGE_FLOOR to full and the effort fade eases the loop in over ENGAGE_FADE_S (no override setting shapes it)
   - |desired| <= panda's 3.6 m/s^2 angle; the sent angle never moves more than panda's 3.6 m/s^3 jerk step per frame
+  - T2F Accord build 0x15 only: a dwell-limited ceiling on the effort (target - wheel) after a long dwell at a large wheel
+    angle (meps/dwell_limit.py, flag file /data/HondaEpsDwellLimit "0" = off), before the per-frame step limit
   - override: nothing changes, the target stays the plan and the EPS lets go of the wheel by itself
   - not active: the target is the measured angle (the Tesla pattern), so the first target the EPS sees equals its own
     angle.
@@ -42,6 +44,7 @@ import numpy as np
 from opendbc.car import DT_CTRL
 from opendbc.car import structs
 from opendbc.car.lateral import ISO_LATERAL_ACCEL
+from opendbc.car.honda.meps.dwell_limit import DwellLimiter
 from opendbc.car.honda.angle_profiles import AngleProfile, angle_profile, own_geometry, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, is_angle_image
 
@@ -190,8 +193,10 @@ def angle_to_raw(angle_deg: float) -> int:
 class AngleModeSender:
   """Turns actuators.steeringAngleDeg into the 0xE4 angle target. update() returns (raw, steering).
   profile: a profile car's angle profile (angle_profiles.py): linear from the start, limits from panda's row for it."""
-  def __init__(self, profile: AngleProfile | None = None):
+  def __init__(self, profile: AngleProfile | None = None, dwell_limiter: DwellLimiter | None = None):
     self.profile = profile
+    # T2F Accord build 0x15 only (meps/dwell_limit.py): bounds the dwell of a large effort at a large wheel angle
+    self.dwell = dwell_limiter
     self.apply_angle = 0.0
     self.apply_rate = 0.0
     self.active_frames = 0
@@ -201,13 +206,15 @@ class AngleModeSender:
 
   def update(self, lat_active: bool, desired_deg: float, measured_deg: float, v_ego: float,
              angle_ready: bool, measured_rate_deg_s: float = 0.0, engage_s: float = ENGAGE_S,
-             rate_limit_deg_s: float = 0.0, effort_fade: bool = True) -> tuple[int, bool]:
+             rate_limit_deg_s: float = 0.0, effort_fade: bool = True, dwell_limit: bool = True) -> tuple[int, bool]:
     active = bool(lat_active and angle_ready)
     if active and not self.sent_active and abs(float(measured_deg)) > std_angle_limit(v_ego, self.linear, self.profile):
       # no engage while the wheel is beyond panda's 3.6 m/s^2 angle: the first target must be within one step of the
       # wheel and inside the limit, so panda would block every frame (the Hyundai EV9 path gates the request the same
       # way). CarController reports the dropped request to the loop-running interlock, so it does not count.
       active = False
+    if self.dwell is not None and not (active and dwell_limit):
+      self.dwell.reset()
     if not active:
       self.apply_angle, self.apply_rate = float(measured_deg), float(measured_rate_deg_s)
       self.out_angle = float(measured_deg)
@@ -246,6 +253,10 @@ class AngleModeSender:
       x = min(1.0, (self.active_frames + 1) * DT_CTRL / engage_s)
       w = x * x * (3.0 - 2.0 * x)
       out = float(measured_deg) + w * (self.apply_angle - float(measured_deg))
+    if self.dwell is not None and dwell_limit:
+      # effort ceiling (target - wheel) after a long dwell at a large angle; only shrinks it, sign kept. Before the step walk
+      # below, so the sent angle still moves at most one EPS jump / panda jerk step per frame.
+      out = self.dwell.apply(out, float(measured_deg))
     if not self.sent_active:
       self.out_angle = float(measured_deg)   # panda: the first target within one step of the measured angle
     std_lim = std_angle_limit(v_ego, self.linear, self.profile)
