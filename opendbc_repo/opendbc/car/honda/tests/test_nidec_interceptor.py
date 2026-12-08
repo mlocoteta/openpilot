@@ -144,12 +144,12 @@ def test_accord_9g_guard_clamps_start_and_bounds_runaway():
     owner.update(cc, cs, 1.0 / 4.8, 0.0, 0.05)
   assert owner.bosch_gas_factor == pytest.approx(PL.GAS_FACTOR_MAX)  # 1.5566 + 0.10 capped at 1.6
   cs.out.aEgo = 0.95
-  for _ in range(50 * 60):  # low-speed launches never learn and are capped at 1.0
+  for _ in range(50 * 60):  # low-speed launches never learn and are capped (0.85 at 3 m/s)
     cs.out.vEgo = 3.0
     output = owner.update(cc, cs, 1.0 / 4.8, 0.0, 0.002)
   assert owner.bosch_gas_factor == pytest.approx(PL.GAS_FACTOR_MAX)
   gas_mult = 0.4 + 0.6 * 3.0 / 10.0
-  assert output == pytest.approx(gas_mult * (1.0 / 4.8 * 1.0 + 0.002 * owner.bosch_wind_factor * 0.75))
+  assert output == pytest.approx(gas_mult * (1.0 / 4.8 * 0.85 + 0.002 * owner.bosch_wind_factor * 0.75))
 
 
 def test_accord_9g_guard_brake_holdoff_and_hill():
