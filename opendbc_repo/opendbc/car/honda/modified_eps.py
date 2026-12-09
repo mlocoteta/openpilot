@@ -30,8 +30,8 @@ class ModifiedEpsSettings:
   min_steer_speed_mph: int = 1           # HondaMinSteerSpeed, no steering below this (0 = no speed gate)
   angle_rate_limit_deg_s: float = 170.0  # HondaEpsAngleRateLimit, angle mode: cap on the target's rate in CarController (0 = off)
   dwell_limit: bool = True               # /data/HondaEpsDwellLimit ("0" = off): T2F Accord effort dwell limit (meps/dwell_limit.py)
-  torque_unlock: bool = False            # /data/HondaEpsTorqueUnlock ("1" = on): T2F Accord EPS torque-unlock bit (meps/torque_unlock.py)
-  unlock_lat_scale: float | None = 1.0   # /data/HondaEpsUnlockLatScale: effort scale while unlocked, [0.1, 1]; None = invalid file (unlock off)
+  torque_mult_code: int | None = None    # /data/HondaEpsTorqueMult (0-7): T2F Accord EPS torque multiplier (meps/torque_mult.py); None = file absent
+  mult_lat_scale: float | None = 1.0     # /data/HondaEpsMultLatScale: effort trim above 1x, [0.1, 1]; None = invalid file (holds 1x)
 
 
 DEFAULT_SETTINGS = ModifiedEpsSettings()

@@ -35,8 +35,8 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
   - |desired| <= panda's 3.6 m/s^2 angle; the sent angle never moves more than panda's 3.6 m/s^3 jerk step per frame
   - T2F Accord build 0x15 only: a dwell-limited ceiling on the effort (target - wheel) after a long dwell at a large wheel
     angle (meps/dwell_limit.py, flag file /data/HondaEpsDwellLimit "0" = off), before the per-frame step limit
-  - T2F Accord, EPS torque unlock active only (meps/torque_unlock.py): the effort (target - wheel) scaled by the operator's
-    trim (lat_scale in [0.1, 1]), after the dwell limit and before the per-frame step limit
+  - T2F Accord, EPS torque multiplier above 1x only (meps/torque_mult.py): the effort (target - wheel) scaled by the
+    operator's trim (lat_scale in [0.1, 1]), after the dwell limit and before the per-frame step limit
   - override: nothing changes, the target stays the plan and the EPS lets go of the wheel by itself
   - not active: the target is the measured angle (the Tesla pattern), so the first target the EPS sees equals its own
     angle.
@@ -47,7 +47,7 @@ from opendbc.car import DT_CTRL
 from opendbc.car import structs
 from opendbc.car.lateral import ISO_LATERAL_ACCEL
 from opendbc.car.honda.meps.dwell_limit import DwellLimiter
-from opendbc.car.honda.meps.torque_unlock import scale_effort
+from opendbc.car.honda.meps.torque_mult import scale_effort
 from opendbc.car.honda.angle_profiles import AngleProfile, angle_profile, own_geometry, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, is_angle_image
 
@@ -262,7 +262,7 @@ class AngleModeSender:
       # below, so the sent angle still moves at most one EPS jump / panda jerk step per frame.
       out = self.dwell.apply(out, float(measured_deg))
     if lat_scale < 1.0:
-      # EPS torque unlock active (meps/torque_unlock.py): the EPS's current per degree of effort is raised by the firmware,
+      # EPS torque multiplier above 1x (meps/torque_mult.py): the EPS's current per degree of effort is raised by the firmware,
       # so the effort is scaled down by the operator's trim; only shrinks it, sign kept, before the step walk
       out = scale_effort(out, float(measured_deg), lat_scale)
     if not self.sent_active:

@@ -4,7 +4,7 @@ import math
 import time
 
 from opendbc.car.honda.meps.dwell_limit import DWELL_LIMIT_FLAG
-from opendbc.car.honda.meps.torque_unlock import UNLOCK_FLAG, UNLOCK_LAT_SCALE_FLAG, parse_lat_scale
+from opendbc.car.honda.meps.torque_mult import MULT_FLAG, MULT_LAT_SCALE_FLAG, parse_code, parse_lat_scale
 from opendbc.car.honda.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, DEFAULT_SETTINGS, ModifiedEpsSettings
 
 REFRESH_NS = 1_000_000_000
@@ -29,40 +29,46 @@ def dwell_limit_on(path: str = DWELL_LIMIT_FLAG) -> bool:
     return True
 
 
-def torque_unlock_on(path: str = UNLOCK_FLAG) -> bool:
-  """The T2F Accord's EPS torque-unlock bit (opendbc meps/torque_unlock.py): OFF unless the flag file holds exactly "1".
-  Missing or unreadable = off. ssh `echo 1 > /data/HondaEpsTorqueUnlock` allows it within a second, `rm` it (or write 0)
-  to stop it within a second."""
+def _read_text(path: str) -> tuple[bool, str | None]:
+  """(present, text): (False, None) when the file is absent, (True, None) when it exists but cannot be read as text."""
   try:
     with open(path) as f:
-      return f.read().strip() == "1"
-  except (OSError, UnicodeDecodeError):
-    return False
-
-
-def unlock_lat_scale(path: str = UNLOCK_LAT_SCALE_FLAG) -> float | None:
-  """Effort scale while the unlock is on: absent = 1.0, a number = clamped to [0.1, 1], unreadable / not a number = None
-  (keeps the unlock off)."""
-  try:
-    with open(path) as f:
-      text = f.read()
+      return True, f.read()
   except FileNotFoundError:
-    text = None
+    return False, None
   except (OSError, UnicodeDecodeError):
+    return True, None
+
+
+def torque_mult_code(path: str = MULT_FLAG) -> int | None:
+  """The T2F Accord's EPS torque multiplier code (opendbc meps/torque_mult.py): None while the flag file is absent (0xE4
+  byte 3 stays 0x00, today's frame); "0".."7" = that code; present but unreadable or anything else = 0 (1x).
+  ssh `echo 3 > /data/HondaEpsTorqueMult` (2x) takes effect within a second; `echo 0 >` = 1x; `rm` = back to 0x00."""
+  present, text = _read_text(path)
+  if not present:
+    return None
+  return parse_code(text if text is not None else "")
+
+
+def mult_lat_scale(path: str = MULT_LAT_SCALE_FLAG) -> float | None:
+  """Effort trim while the code is above 1x: absent = 1.0, a number > 0 = clamped to [0.1, 1], unreadable / not a number /
+  <= 0 = None (holds the code at 1x)."""
+  present, text = _read_text(path)
+  if present and text is None:
     return None
   return parse_lat_scale(text)
 
 
-def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, unlock_flag: str = UNLOCK_FLAG,
-                  scale_flag: str = UNLOCK_LAT_SCALE_FLAG) -> ModifiedEpsSettings:
+def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = MULT_FLAG,
+                  scale_flag: str = MULT_LAT_SCALE_FLAG) -> ModifiedEpsSettings:
   d = DEFAULT_SETTINGS
   return ModifiedEpsSettings(
     min_steer_speed_mph=int(_number(params, "HondaMinSteerSpeed", d.min_steer_speed_mph, 0, 45)),
     angle_rate_limit_deg_s=min(_number(params, "HondaEpsAngleRateLimit", d.angle_rate_limit_deg_s, 0.0, ANGLE_RATE_LIMIT_MAX_DEG_S),
                                ANGLE_RATE_LIMIT_MAX_DEG_S),
     dwell_limit=dwell_limit_on(dwell_flag),
-    torque_unlock=torque_unlock_on(unlock_flag),
-    unlock_lat_scale=unlock_lat_scale(scale_flag),
+    torque_mult_code=torque_mult_code(mult_flag),
+    mult_lat_scale=mult_lat_scale(scale_flag),
   )
 
 

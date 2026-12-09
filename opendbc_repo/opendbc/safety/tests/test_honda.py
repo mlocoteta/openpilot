@@ -1477,6 +1477,60 @@ class TestHondaNidecFitAngleSafety(_HondaAngleStandardTests, TestHondaNidecPcmAl
     self.assertEqual(self._lim(2.), 5785)
 
 
+class TestHondaNidecAccord9gAngleSafety(TestHondaNidecFitAngleSafety):
+  """
+    Accord 9G (T2F EPS, build 0x15) on its own profile 9: the profile rule on the Nidec alt-SCM hooks, plus 0xE4 byte 3 as
+    the EPS torque multiplier (car/honda/meps/torque_mult.py): 0xA0 | code only on a DRIVE frame while lateral is
+    allowed, 0x00 / 0xA0 otherwise, anything else blocked. Every other profile keeps byte 3 == 0.
+  """
+  PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_ACCORD_9G]
+  SAFETY_PARAM = HondaSafetyFlags.NIDEC_ALT | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+
+  def test_profile_is_9(self):
+    self.assertEqual(self.PROFILE.index, 9)
+
+  def test_mult_code_on_drive_frames_with_lateral(self):
+    for b3 in [0x00] + [0xA0 | c for c in range(8)]:
+      self._start(0, 10.)
+      self.assertTrue(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))
+      self.assertTrue(self._tx(self._raw_e4(self._step(10.) - 1, 0x4C, b3)), hex(b3))
+
+  def test_mult_malformed_byte3_blocked_on_drive(self):
+    for b3 in (0x01, 0x07, 0x20, 0x80, 0xA8, 0xAF, 0xB0, 0xB3, 0xE0, 0xE3, 0xF1, 0xFF, 0x60):
+      self._start(0, 10.)
+      self.assertFalse(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))
+
+  def test_mult_only_1x_without_lateral_or_on_standby(self):
+    for allowed in (False, True):
+      self._start(0, 10.)
+      self.safety.set_controls_allowed(allowed)
+      for b3 in (0x00, 0xA0):
+        self.assertTrue(self._tx(self._raw_e4(0, 0x0D, b3)), (allowed, hex(b3)))
+      for b3 in [0xA0 | c for c in range(1, 8)] + [0x01, 0xA8, 0xF1]:
+        self.assertFalse(self._tx(self._raw_e4(0, 0x0D, b3)), (allowed, hex(b3)))
+    self.safety.set_controls_allowed(False)
+    for b3 in (0x00, 0xA0, 0xA3, 0xA7):
+      self.assertFalse(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))         # no DRIVE frame at all without lateral
+
+  def test_mult_code_does_not_relax_the_angle_rule(self):
+    self._start(0, 20.)
+    step = self._step(20.)
+    self.assertTrue(self._tx(self._raw_e4(0, 0x4C, 0xA7)))
+    self.assertFalse(self._tx(self._raw_e4(3 * step + 1, 0x4C, 0xA7)))      # over one jerk step, code or not
+    self.assertFalse(self._tx(self._raw_e4(self._lim(20.) + 10, 0x4C, 0xA7)))
+
+  def test_other_profiles_keep_byte3_zero(self):
+    for profile in (ANGLE_PROFILES[HONDA_CAR.HONDA_FIT], ANGLE_PROFILES[HONDA_CAR.ACURA_RDX_3G]):
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.NIDEC_ALT | HondaSafetyFlags.MEPS_ANGLE |
+                                   safety_param_bits(profile))
+      for b3 in (0xA0, 0xA3):
+        self._start(0, 10.)
+        self.assertFalse(self._tx(self._raw_e4(0, 0x4C, b3)), (profile.index, hex(b3)))
+        self.assertFalse(self._tx(self._raw_e4(0, 0x0D, b3)), (profile.index, hex(b3)))
+      self._start(0, 10.)
+      self.assertTrue(self._tx(self._raw_e4(0, 0x4C, 0x00)), profile.index)
+
+
 class TestHondaNidecRidgelineAngleSafety(TestHondaNidecProfileAngleSafety):
   """
     Profile 5 (HONDA_RIDGELINE, V850 T6Z-A110 angle build 0x0C): the profile rule on the Nidec hooks with the Ridgeline row

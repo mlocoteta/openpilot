@@ -124,9 +124,9 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
   return commands
 
 
-def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control, angle_arm=None, v3_byte2=None):
+def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control, angle_arm=None, v3_byte2=None, v3_byte3=0):
   if v3_byte2 is not None:
-    return _create_steering_control_v3(packer, CAN, apply_torque, v3_byte2)
+    return _create_steering_control_v3(packer, CAN, apply_torque, v3_byte2, v3_byte3)
   values = {
     "STEER_TORQUE": apply_torque if lkas_active else 0,
     "STEER_TORQUE_REQUEST": lkas_active,
@@ -140,12 +140,17 @@ def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control,
   return packer.make_can_msg("STEERING_CONTROL", CAN.lkas, values)
 
 
-def _create_steering_control_v3(packer, CAN, target, b2):
+def _create_steering_control_v3(packer, CAN, target, b2, b3=0):
   """Modified-EPS protocol v3 (meps/protocol.py): byte 2 carries the angle marker (bits 3:2 = 3, request 0) as DRIVE
-  (0x4C), or STANDBY (0x0D); bytes 0-1 the angle target (0 for STANDBY); byte 3 and the request bit stay 0. On
-  any EPS firmware without the v3 front end the request bit 0 means no steering."""
+  (0x4C), or STANDBY (0x0D); bytes 0-1 the angle target (0 for STANDBY); the request bit stays 0. On any EPS firmware
+  without the v3 front end the request bit 0 means no steering. Byte 3 is 0, or on the T2F Accord the torque multiplier
+  byte (meps/torque_mult.py, 0xA0 | code); the packer's checksum covers it."""
   values = {"STEER_TORQUE": target, "STEER_TORQUE_REQUEST": 0}
   sigs = packer.dbc.name_to_msg["STEERING_CONTROL"].sigs
+  if b3:
+    if "SET_ME_X00_2" not in sigs:             # byte 3 is SET_ME_X00_2 on the Nidec frames (the 9G's)
+      raise ValueError("STEERING_CONTROL has no byte-3 signal for the torque multiplier")
+    values["SET_ME_X00_2"] = b3
   if "SET_ME_X00" in sigs:                     # Nidec: byte 2 bits 6:0 in one signal
     values["SET_ME_X00"] = b2 & 0x7F
   else:                                        # Bosch: bits 3:2, 6, 1 and 0 have their own signals
