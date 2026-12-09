@@ -4,7 +4,8 @@ from pathlib import Path
 
 from opendbc.car.honda.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, DEFAULT_SETTINGS
 from openpilot.common.params import Params
-from openpilot.starpilot.car.honda.modified_eps import REFRESH_NS, ModifiedEpsPreferences, dwell_limit_on, read_settings
+from openpilot.starpilot.car.honda.modified_eps import (REFRESH_NS, ModifiedEpsPreferences, dwell_limit_on, read_settings,
+                                                        torque_unlock_on, unlock_lat_scale)
 
 
 class TestModifiedEpsPreferences(unittest.TestCase):
@@ -29,7 +30,8 @@ class TestModifiedEpsPreferences(unittest.TestCase):
     settings = read_settings(self.params)
     self.assertEqual(settings.min_steer_speed_mph, 0)
     self.assertEqual(settings.angle_rate_limit_deg_s, ANGLE_RATE_LIMIT_MAX_DEG_S)   # 5000 reads as the 170 deg/s ceiling
-    self.assertEqual(set(settings.__dataclass_fields__), {"min_steer_speed_mph", "angle_rate_limit_deg_s", "dwell_limit"})   # no override settings
+    self.assertEqual(set(settings.__dataclass_fields__), {"min_steer_speed_mph", "angle_rate_limit_deg_s", "dwell_limit",
+                                                         "torque_unlock", "unlock_lat_scale"})   # no override settings
 
   def test_dwell_limit_flag_file(self):
     # T2F Accord dwell limit (opendbc meps/dwell_limit.py): on unless the flag file holds "0"; no Params key, no rebuild
@@ -39,6 +41,35 @@ class TestModifiedEpsPreferences(unittest.TestCase):
       Path(flag).write_text(content)
       self.assertEqual(dwell_limit_on(flag), expected, content)
       self.assertEqual(read_settings(self.params, flag).dwell_limit, expected, content)
+
+  def test_torque_unlock_flag_file_defaults_off(self):
+    # T2F Accord EPS torque unlock (opendbc meps/torque_unlock.py): OFF unless the flag file holds exactly "1"
+    flag = str(Path(self.temporary.name) / 'HondaEpsTorqueUnlock')
+    self.assertFalse(torque_unlock_on(flag))                         # absent: off
+    self.assertFalse(DEFAULT_SETTINGS.torque_unlock)
+    for content, expected in (('1', True), ('1\n', True), (' 1 ', True), ('0', False), ('', False), ('on', False),
+                              ('true', False), ('11', False)):
+      Path(flag).write_text(content)
+      self.assertEqual(torque_unlock_on(flag), expected, content)
+      self.assertEqual(read_settings(self.params, unlock_flag=flag).torque_unlock, expected, content)
+    Path(flag).unlink()
+    Path(flag).mkdir()                                               # unreadable (a directory): off
+    self.assertFalse(torque_unlock_on(flag))
+    Path(flag).rmdir()
+    Path(flag).write_bytes(b'\xff\xfe')                              # not text: off
+    self.assertFalse(torque_unlock_on(flag))
+
+  def test_unlock_lat_scale_file(self):
+    path = str(Path(self.temporary.name) / 'HondaEpsUnlockLatScale')
+    self.assertEqual(unlock_lat_scale(path), 1.0)                    # absent: 1.0
+    for content, expected in (('0.5', 0.5), ('1', 1.0), ('2.5', 1.0), ('0.167\n', 0.167), ('0', None), ('-0.5', None),
+                              ('0.01', 0.1), ('nan', None), ('inf', None), ('', None), ('half', None)):
+      Path(path).write_text(content)
+      self.assertEqual(unlock_lat_scale(path), expected, content)
+      self.assertEqual(read_settings(self.params, scale_flag=path).unlock_lat_scale, expected, content)
+    Path(path).unlink()
+    Path(path).mkdir()
+    self.assertIsNone(unlock_lat_scale(path))                        # unreadable: invalid (unlock stays off)
 
   def test_refreshes_once_a_second(self):
     now = [0]

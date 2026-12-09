@@ -10,6 +10,7 @@ from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.meps.dwell_limit import LOG_EVERY_S as DWELL_LOG_EVERY_S, DwellLimiter, dwell_limit_car
+from opendbc.car.honda.meps.torque_unlock import LOG_EVERY_S as UNLOCK_LOG_EVERY_S, TorqueUnlock
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -163,6 +164,11 @@ class CarController(CarControllerBase):
     self.dwell_limiter = DwellLimiter() if dwell_limit_car(CP) else None
     self.angle_sender = AngleModeSender(angle_profile(CP), self.dwell_limiter) if angle_mode(CP) else None
     self.dwell_episode = None   # (start frame, peak accumulator, lowest ceiling) of the limiting episode in progress
+    # same car (T2F Accord, angle mode): the EPS torque-unlock bit (meps/torque_unlock.py), off unless the location is filled
+    # in and the operator flag file says "1"
+    self.torque_unlock = TorqueUnlock() if self.dwell_limiter is not None else None
+    self.unlock_config = None   # (flag, scale) last logged
+    self.unlock_log_frame = 0
     self.apply_angle_raw = 0
     self.modified_eps_settings = None   # openpilot attaches the angle-mode settings (Min Steer Speed, rate limit)
     # Clarity with an interceptor: the PCM stays in ACC while openpilot is engaged (honda/pcm_acc.py)
@@ -218,6 +224,25 @@ class CarController(CarControllerBase):
       carlog.warning(f"EPS dwell limit off: {(self.frame - ep[0]) * DT_CTRL:.2f} s, peak acc {ep[1]:.2f} s, "
                      f"lowest ceiling {ep[2]:.1f} deg")
       self.dwell_episode = None
+
+  def _log_unlock(self, CS, was_active: bool, flag_on: bool, scale) -> None:
+    """carlog lines for the torque unlock: its operator config when it changes, each on / off (with the clear reason), and
+    every UNLOCK_LOG_EVERY_S while on. tools/lateral/eps_reset_watch.py sums the active time from these."""
+    u = self.torque_unlock
+    if (flag_on, scale) != self.unlock_config:
+      self.unlock_config = (flag_on, scale)
+      carlog.warning(f"EPS torque unlock config: flag {int(flag_on)}, lat scale {scale if scale is not None else 'invalid'}, "
+                     f"bit {u.loc if u.loc is not None else 'none'}")
+    if u.active and not was_active:
+      u.episode_s = DT_CTRL
+      self.unlock_log_frame = self.frame
+      carlog.warning(f"EPS torque unlock on: scale {u.scale:.3f}, wheel {float(CS.out.steeringAngleDeg):.1f} deg")
+    elif u.active and (self.frame - self.unlock_log_frame) * DT_CTRL >= UNLOCK_LOG_EVERY_S - 1e-6:
+      self.unlock_log_frame = self.frame
+      carlog.warning(f"EPS torque unlock: scale {u.scale:.3f}, {u.episode_s:.2f} s, wheel {float(CS.out.steeringAngleDeg):.1f} deg, "
+                     f"out {self.angle_sender.out_angle:.1f} deg")
+    elif was_active and not u.active:
+      carlog.warning(f"EPS torque unlock off: reason {u.reason}, {u.episode_s:.2f} s, total {u.active_s:.2f} s")
 
   def _update_angle(self, CC, CS) -> tuple[float, int]:
     """Angle setpoint (deg) and the 0xE4 STEER_TORQUE field."""
@@ -353,12 +378,23 @@ class CarController(CarControllerBase):
       # (request 0) and eps_cal_status faults it, so nothing steers.
       settings = current_settings(self.modified_eps_settings)
       self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
+      lat_scale = 1.0
+      unlock_was_active = False
+      if self.torque_unlock is not None:
+        # decided before the sender (it sets the effort scale), committed once the frame is known to be DRIVE
+        unlock_was_active = self.torque_unlock.active
+        lat_scale = self.torque_unlock.decide(
+          settings.torque_unlock, settings.unlock_lat_scale, bool(lkas_active and angle_ready),
+          bool(CS.out.steerFaultTemporary or CS.out.steerFaultPermanent), CS.eps_reset_watch.ref_latched)
       self.apply_angle_raw, sent = self.angle_sender.update(
         lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
         CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s,
-        dwell_limit=settings.dwell_limit)
+        dwell_limit=settings.dwell_limit, lat_scale=lat_scale)
       if self.dwell_limiter is not None:
         self._log_dwell(CS)
+      if self.torque_unlock is not None:
+        self.torque_unlock.commit(sent)
+        self._log_unlock(CS, unlock_was_active, settings.torque_unlock, settings.unlock_lat_scale)
       v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent
@@ -374,6 +410,11 @@ class CarController(CarControllerBase):
                                                         v3_byte2=v3_byte2))
     if self.ssv3 is not None:
       self.ssv3.apply(can_sends, CS, self.CAN.lkas)
+    if self.torque_unlock is not None and self.torque_unlock.loc is not None:
+      # the unlock bit (meps/torque_unlock.py UNLOCK_BIT): set on this frame's DRIVE frame only, cleared otherwise
+      loc = self.torque_unlock.loc
+      bus = getattr(self.CAN, loc.bus)
+      can_sends = [(a, self.torque_unlock.apply(d), b) if (a == loc.addr and b == bus) else (a, d, b) for a, d, b in can_sends]
     if _projection is not None:
       _projection.emit('honda.STEERING_CONTROL', apply_torque, lkas_active, can_sends[-1])
 
