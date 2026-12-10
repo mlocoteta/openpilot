@@ -285,7 +285,7 @@ class TestMonitoring(OpenpilotTestCase):
   def test_sleep_l1_lockout_until_restart(self):
     sleep = make_msg(True)
     sleep.leftDriverData.sleepProb = .9
-    dm = DriverMonitoring()
+    dm = DriverMonitoring(settings=dm_settings)
     for count in range(1, 16):
       for msg in [sleep] * 120 + [msg_ATTENTIVE] * 400:
         dm._update_states(msg, [0, 0, 0], 30, True, False)
@@ -306,7 +306,7 @@ class TestMonitoring(OpenpilotTestCase):
       assert packet.lockoutMinutesRemaining == 0
       assert dm.sleep_alert_1_cnt == 15
 
-    restarted = DriverMonitoring()
+    restarted = DriverMonitoring(settings=dm_settings)
     assert restarted.sleep_alert_1_cnt == 0
     assert restarted.get_state_packet().driverMonitoringState.sleepAlert1Count == 0
     assert not restarted.get_state_packet().driverMonitoringState.lockoutUntilRestart

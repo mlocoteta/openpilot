@@ -17,7 +17,6 @@ from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.honda.steer_ratio import vgr_physical_to_linear
-from opendbc.car.honda.values import CAR as HONDA_CAR, accord_angle_steer_ratio
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from opendbc.car.toyota import radar_filter
 from opendbc.car.toyota.values import CAR as TOYOTA_CAR, ToyotaFlags

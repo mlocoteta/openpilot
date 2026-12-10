@@ -8,7 +8,7 @@ from openpilot.starpilot.aol.transport_pause_conditions import (
 from openpilot.starpilot.aol.transport_pause_session import (
   AvailabilityPause as AvailabilityPause, TransportPause as TransportPause, cp_identity as cp_identity,
 )
-from openpilot.starpilot.aol.panda_faults import blocking_fault_mask, blocking_fault_list
+from openpilot.starpilot.aol.panda_faults import blocking_fault_list
 from openpilot.starpilot.aol.stale_grace_hold import (grace_prior_signature, grace_refuses_occurrence, in_stale_grace,
   lateral_only_prior, silent_pause, stale_grace_hold_current)
 from openpilot.starpilot.aol.transport_lag import temporary_lag_intent_current
