@@ -17,8 +17,8 @@
         "discriminantOffset": 0
       },
       "new_storage": {
-        "dataWordCount": 4,
-        "pointerCount": 8,
+        "dataWordCount": 3,
+        "pointerCount": 7,
         "preferredListEncoding": "inlineComposite",
         "isGroup": false,
         "discriminantCount": 0,
@@ -87,22 +87,16 @@
         },
         {
           "slot": {
-            "offset": 7,
+            "offset": 70,
             "type": {
-              "list": {
-                "elementType": {
-                  "struct": {
-                    "typeId": 10798184186878151150
-                  }
-                }
-              }
+              "bool": null
             },
             "defaultValue": {
-              "schemaValueHex": "000000000400000000000000020001000e0000000000000000000000000000000000000000000000"
+              "bool": false
             },
             "hadExplicitDefault": false
           },
-          "name": "radarPointStatus",
+          "name": "gmRegenGear",
           "codeOrder": 40,
           "discriminantValue": 65535,
           "ordinal": {
@@ -111,20 +105,38 @@
         },
         {
           "slot": {
-            "offset": 3,
+            "offset": 9,
             "type": {
-              "uint64": null
+              "uint8": null
             },
             "defaultValue": {
-              "uint64": 0
+              "uint8": 0
             },
             "hadExplicitDefault": false
           },
-          "name": "radarTracksMonoTime",
+          "name": "toyotaDashGap",
           "codeOrder": 41,
           "discriminantValue": 65535,
           "ordinal": {
             "explicit": 41
+          }
+        },
+        {
+          "slot": {
+            "offset": 71,
+            "type": {
+              "bool": null
+            },
+            "defaultValue": {
+              "bool": false
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "toyotaRadarBrakeHold",
+          "codeOrder": 42,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 42
           }
         }
       ]
@@ -485,7 +497,7 @@
         "discriminantOffset": 0
       },
       "new_storage": {
-        "dataWordCount": 7,
+        "dataWordCount": 4,
         "pointerCount": 6,
         "preferredListEncoding": "inlineComposite",
         "isGroup": false,
@@ -535,164 +547,22 @@
         },
         {
           "slot": {
-            "offset": 2,
+            "offset": 5,
             "type": {
-              "bool": null
+              "struct": {
+                "typeId": 12190420819089146754
+              }
             },
             "defaultValue": {
-              "bool": false
+              "schemaValueHex": "00000000040000000000000002000100100000000000000000000000000000000000000000000000"
             },
             "hadExplicitDefault": false
           },
-          "name": "epsFfActive",
+          "name": "torqueTuning",
           "codeOrder": 13,
           "discriminantValue": 65535,
           "ordinal": {
             "explicit": 13
-          }
-        },
-        {
-          "slot": {
-            "offset": 7,
-            "type": {
-              "float32": null
-            },
-            "defaultValue": {
-              "float32": 0.0
-            },
-            "hadExplicitDefault": false
-          },
-          "name": "epsFfFeedforward",
-          "codeOrder": 14,
-          "discriminantValue": 65535,
-          "ordinal": {
-            "explicit": 14
-          }
-        },
-        {
-          "slot": {
-            "offset": 8,
-            "type": {
-              "float32": null
-            },
-            "defaultValue": {
-              "float32": 0.0
-            },
-            "hadExplicitDefault": false
-          },
-          "name": "epsFfR5",
-          "codeOrder": 15,
-          "discriminantValue": 65535,
-          "ordinal": {
-            "explicit": 15
-          }
-        },
-        {
-          "slot": {
-            "offset": 9,
-            "type": {
-              "float32": null
-            },
-            "defaultValue": {
-              "float32": 0.0
-            },
-            "hadExplicitDefault": false
-          },
-          "name": "epsFfLoad",
-          "codeOrder": 16,
-          "discriminantValue": 65535,
-          "ordinal": {
-            "explicit": 16
-          }
-        },
-        {
-          "slot": {
-            "offset": 10,
-            "type": {
-              "float32": null
-            },
-            "defaultValue": {
-              "float32": 0.0
-            },
-            "hadExplicitDefault": false
-          },
-          "name": "epsFfDesiredRate",
-          "codeOrder": 17,
-          "discriminantValue": 65535,
-          "ordinal": {
-            "explicit": 17
-          }
-        },
-        {
-          "slot": {
-            "offset": 11,
-            "type": {
-              "float32": null
-            },
-            "defaultValue": {
-              "float32": 0.0
-            },
-            "hadExplicitDefault": false
-          },
-          "name": "epsFfWeight",
-          "codeOrder": 18,
-          "discriminantValue": 65535,
-          "ordinal": {
-            "explicit": 18
-          }
-        },
-        {
-          "slot": {
-            "offset": 5,
-            "type": {
-              "text": null
-            },
-            "defaultValue": {
-              "text": ""
-            },
-            "hadExplicitDefault": false
-          },
-          "name": "epsCalibration",
-          "codeOrder": 19,
-          "discriminantValue": 65535,
-          "ordinal": {
-            "explicit": 19
-          }
-        },
-        {
-          "slot": {
-            "offset": 12,
-            "type": {
-              "float32": null
-            },
-            "defaultValue": {
-              "float32": 0.0
-            },
-            "hadExplicitDefault": false
-          },
-          "name": "epsCommandDelay",
-          "codeOrder": 20,
-          "discriminantValue": 65535,
-          "ordinal": {
-            "explicit": 20
-          }
-        },
-        {
-          "slot": {
-            "offset": 13,
-            "type": {
-              "float32": null
-            },
-            "defaultValue": {
-              "float32": 0.0
-            },
-            "hadExplicitDefault": false
-          },
-          "name": "epsModelDelay",
-          "codeOrder": 21,
-          "discriminantValue": 65535,
-          "ordinal": {
-            "explicit": 21
           }
         }
       ]
@@ -948,50 +818,6 @@
           "codeOrder": 12
         }
       ]
-    },
-    "0xa042ddb70aba3ea9": {
-      "after_name": "AolAxisState.LaneChangeStatusWire",
-      "kind": "struct",
-      "old_field_count": 12,
-      "old_storage": {
-        "dataWordCount": 6,
-        "pointerCount": 1,
-        "preferredListEncoding": "inlineComposite",
-        "isGroup": false,
-        "discriminantCount": 0,
-        "discriminantOffset": 0
-      },
-      "new_storage": {
-        "dataWordCount": 6,
-        "pointerCount": 1,
-        "preferredListEncoding": "inlineComposite",
-        "isGroup": false,
-        "discriminantCount": 0,
-        "discriminantOffset": 0
-      },
-      "added_fields": [
-        {
-          "slot": {
-            "offset": 22,
-            "type": {
-              "enum": {
-                "typeId": 10271713016511566991
-              }
-            },
-            "defaultValue": {
-              "enum": 0
-            },
-            "hadExplicitDefault": false
-          },
-          "name": "turnDirection",
-          "codeOrder": 12,
-          "discriminantValue": 65535,
-          "ordinal": {
-            "explicit": 12
-          }
-        }
-      ],
-      "night_star_note": "Night Star port: turnDirection @12, the turn desire modeld gave the model frame"
     },
     "0x9e04a179bcb4ab72": {
       "kind": "struct",
@@ -1262,6 +1088,24 @@
           "ordinal": {
             "explicit": 8
           }
+        },
+        {
+          "slot": {
+            "offset": 1,
+            "type": {
+              "float32": null
+            },
+            "defaultValue": {
+              "float32": 0.0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "extraBoostMps2",
+          "codeOrder": 9,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 9
+          }
         }
       ]
     },
@@ -1391,7 +1235,8 @@
     "vision_stop_signs": "0571890b8e6d023050ae0ec1e0c5fa9163422568",
     "navigation_lanes": "0cc9ddddfe89ba679a96e6947e2cc3f9aaf58130",
     "applied_torque_tuning": "22dc5f1681129b81802361635a145d66ae9d2ee0",
-    "bolt_regen_gear": "791e9ee4adbe99e74b14e6e0187f7fe61b470310"
+    "bolt_regen_gear": "791e9ee4adbe99e74b14e6e0187f7fe61b470310",
+    "prius_radar_brake_hold": "2303f0310603c016368179aa4db6a509eb8c710a"
   },
-  "review_basis": "Published SLC, FLM, and Tesla cooperative-steering additions. Every incumbent wire field descriptor and enum prefix was independently checked unchanged; only the exact typed deltas listed here are permitted. Tesla adds steeringLimitInfo @39 at pointer slot 6 using the existing SteeringLimitInfo type. ToyotaCruise @38 retains pointer slot 5, type, and default; only its declaration codeOrder changes from 38 to 39. Published vision stop-sign addition appends VisionObservation.stopSigns @12 at pointer slot 2 with StopObservation type 0xb41e843c9023fcf8 and a null struct default. All 12 incumbent descriptors and nested Status/Stream types remain unchanged; data words stay 6 and pointers grow from 2 to 3. Old-reader relay preserves the populated stop observation and incumbent fields. Published navigation lane guidance appends Instruction.lanes @6 at pointer slot 3 as List(Navigation.Lane), type 0xee74a80b1d309a72, with a null list default. All six incumbent descriptors remain unchanged; data words stay 2 and pointers grow from 3 to 4. The new Lane type has one data word and two pointers, with active @0 :Bool, directions @1 :List(Text), and activeDirection @2 :Text; its compiled ID and layout are pinned separately. Old-reader relay preserves empty and populated lane lists on both instruction and nextManeuver, along with all incumbent parent fields. Published applied-torque telemetry appends StarPilotLateralState.torqueTuning @13 at pointer slot 5 as TorqueTuning type 0xa92d1325b855c382 with a null struct default. All thirteen incumbent field descriptors remain unchanged; data words stay 4 and pointers grow from 5 to 6. The new type has three data words and no pointers, with version @0 :UInt16, factor @1 :Float64, friction @2 :Float64, manualFactor @3 :Bool, manualFriction @4 :Bool, and learned @5 :Bool. Its compiled ID and exact layout are pinned separately. Historical messages retain absent/version-zero telemetry; incumbent-reader relay preserves both populated telemetry and incumbent fields. This addition reports applied controller values and grants no tuning or actuation authority. Bolt regen-gear display adds gmRegenGear @40 as a Bool at bit offset 70 with false default. Incumbent fields and storage remain unchanged."
+  "review_basis": "Published SLC, FLM, and Tesla cooperative-steering additions. Every incumbent wire field descriptor and enum prefix was independently checked unchanged; only the exact typed deltas listed here are permitted. Tesla adds steeringLimitInfo @39 at pointer slot 6 using the existing SteeringLimitInfo type. ToyotaCruise @38 retains pointer slot 5, type, and default; only its declaration codeOrder changes from 38 to 39. Published vision stop-sign addition appends VisionObservation.stopSigns @12 at pointer slot 2 with StopObservation type 0xb41e843c9023fcf8 and a null struct default. All 12 incumbent descriptors and nested Status/Stream types remain unchanged; data words stay 6 and pointers grow from 2 to 3. Old-reader relay preserves the populated stop observation and incumbent fields. Published navigation lane guidance appends Instruction.lanes @6 at pointer slot 3 as List(Navigation.Lane), type 0xee74a80b1d309a72, with a null list default. All six incumbent descriptors remain unchanged; data words stay 2 and pointers grow from 3 to 4. The new Lane type has one data word and two pointers, with active @0 :Bool, directions @1 :List(Text), and activeDirection @2 :Text; its compiled ID and layout are pinned separately. Old-reader relay preserves empty and populated lane lists on both instruction and nextManeuver, along with all incumbent parent fields. Published applied-torque telemetry appends StarPilotLateralState.torqueTuning @13 at pointer slot 5 as TorqueTuning type 0xa92d1325b855c382 with a null struct default. All thirteen incumbent field descriptors remain unchanged; data words stay 4 and pointers grow from 5 to 6. The new type has three data words and no pointers, with version @0 :UInt16, factor @1 :Float64, friction @2 :Float64, manualFactor @3 :Bool, manualFriction @4 :Bool, and learned @5 :Bool. Its compiled ID and exact layout are pinned separately. Historical messages retain absent/version-zero telemetry; incumbent-reader relay preserves both populated telemetry and incumbent fields. This addition reports applied controller values and grants no tuning or actuation authority. Bolt regen-gear display adds gmRegenGear @40 as a Bool at bit offset 70 with false default. Incumbent fields and storage remain unchanged. Prius radar stop hold appends toyotaRadarBrakeHold @42 as a Bool at bit offset 71 with false default. All incumbent descriptors and section sizes stay unchanged."
 }

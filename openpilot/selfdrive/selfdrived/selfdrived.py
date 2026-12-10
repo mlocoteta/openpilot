@@ -13,6 +13,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
 from opendbc.car.hyundai.ev6_aol import qualified as ev6_aol_qualified
+from opendbc.car.hyundai.non_scc_aol import early_kona_ev_label_profile
 from opendbc.car.hyundai.values import HyundaiFlags
 from opendbc.car.honda.stock_aol import qualified as honda_aol_qualified, temporary_restriction as honda_temporary_restriction
 from opendbc.car.honda.values import HondaFlags
@@ -31,7 +32,7 @@ from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.events import Events, ET, Alert, EngagementAlert, Priority as AlertPriority
 from openpilot.selfdrive.selfdrived.bookmarks import BookmarkCounter
 from openpilot.starpilot.bookmark_state import BookmarkCheckpoint
-from openpilot.starpilot.longitudinal.force_stop_alert import HoldAlertState, EVENT_TYPE as FORCE_STOP_HOLD
+from openpilot.starpilot.longitudinal.enhanced_stop_alert import HoldAlertState, EVENT_TYPE as FORCE_STOP_HOLD
 TURNING_EVENT = 'turning'
 from openpilot.selfdrive.selfdrived.helpers import (ExcessiveActuationCheck, jetlink_in_control, jetlink_lost_alert, throttled_param,
                                                     update_big_model_status, update_jetlink_swaps)
@@ -45,7 +46,9 @@ from opendbc.car.gm.steering_authority import monitored_profile
 from openpilot.starpilot.car.gm.steering_companion import SteeringCompanion
 from openpilot.starpilot.car.hyundai.aol import qualified_ioniq6
 from opendbc.car.gm.values import CAR as GM_CAR
-from opendbc.car.gm.values import (GMFlags, bolt_pedal_in_drive_requires_low, is_bolt_euv_longitudinal, is_ordinary_ascm_profile,
+from opendbc.car.subaru.values import CAR as SUBARU_CAR, FROGGER_ANGLE_SIBLINGS
+from opendbc.car.gm.values import (GMFlags, NO_ACC_BOLT_CAR, bolt_pedal_in_drive_requires_low, is_bolt_euv_longitudinal,
+                                  is_bolt_pedal_profile, is_ordinary_ascm_profile,
                                   is_ordinary_camera_profile, is_ordinary_sdgm_profile, is_volt_ascm_longitudinal, malibu_hybrid_profile)
 from openpilot.starpilot.aol.intent import read_settings, vehicle_settings
 from openpilot.starpilot.aol.intent_companion import IntentCompanion
@@ -74,6 +77,7 @@ from openpilot.starpilot.lateral.lane_change_status_wire import alert_wording, d
   turn_alert_direction
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
+from openpilot.starpilot.car.toyota.gap_personality import admitted_personality, enabled as dashboard_gap_enabled
 from openpilot.common.version import get_build_metadata
 from openpilot.common.hardware import HARDWARE
 
@@ -105,7 +109,6 @@ def suppress_steer_saturated_alert(CP) -> bool:
   # an angle-mode Honda reaches full authority routinely, so "steer saturated" is noise there. Stock torque mode keeps the alert.
   return CP.brand == "honda" and bool(CP.flags & HondaFlags.MEPS_ANGLE_MODE)
 
-
 class SelfdriveD:
   def __init__(self, CP=None):
     self.params = Params()
@@ -119,6 +122,9 @@ class SelfdriveD:
       cloudlog.info("selfdrived got CarParams")
     else:
       self.CP = CP
+    # The Params reader owns its immutable bytes. Injected CarParams can change.
+    self._startup_cp = self.CP if CP is None else None
+    self._startup_cp_identity = cp_identity(self.CP) if self._startup_cp is not None else None
 
     self.aol_replay = feature_enabled(self.params, self.CP, 'aol', os.environ)
     self.ordinary_axis_ack_required = axis_policy_for(self.CP).ordinary_axis_ack_required
@@ -136,8 +142,11 @@ class SelfdriveD:
     self.aol_transport_pause = TransportPause(self.CP, self.aol_session_id)
     self.aol_fault_reason = 'none'
     self.steering_authority_unavailable = False
+    from openpilot.starpilot.car.gm.aol import steering_raw_projection_owner
+    self._startup_steering_monitored = self.CP.brand == 'gm' and monitored_profile(self.CP)
+    self._startup_raw_projection = steering_raw_projection_owner(self.CP, monitored=self._startup_steering_monitored)
     self.steering_companion = (SteeringCompanion(messaging.sub_sock('starpilotCarState', conflate=False))
-                               if monitored_profile(self.CP) else None)
+                               if self._startup_steering_monitored else None)
     self.force_stop_hold_alert = HoldAlertState()
     self.aol_car_state_log_ns = 0
     self.aol_last_intent = None
@@ -171,6 +180,7 @@ class SelfdriveD:
     self.calibrated_pose: Pose | None = None
     self.excessive_actuation_check = ExcessiveActuationCheck()
     self.excessive_actuation = self.params.get("Offroad_ExcessiveActuation") is not None
+    self._refresh_chestnut_status()
     self.big_model_loading = False
     self.big_model_active = False
     self.big_model_chestnut = False
@@ -248,13 +258,29 @@ class SelfdriveD:
     self.AM = AlertManager()
     from openpilot.starpilot.car.events import event_rules
     self.bookmarks = BookmarkCounter(BookmarkCheckpoint())
+    from opendbc.car.toyota.prius_radar_stop import supported as prius_radar_stop_supported
+    self.prius_radar_stop_supported = prius_radar_stop_supported(self.CP)
     self.events = Events(event_rules(self.CP) | self.bookmarks.event_rules())
+    if self.prius_radar_stop_supported:
+      from openpilot.starpilot.car.toyota.radar_stop_companion import RadarStopCompanion
+      self.radar_stop_companion = RadarStopCompanion(messaging.sub_sock('starpilotCarState', conflate=False))
+      self.events.event_rules = self.events.event_rules.copy()
+      self.radar_fault_rules = self.events.event_rules[EventName.radarTempUnavailable]
+      self.radar_brake_hold_rules = {
+        ET.NO_ENTRY: self.radar_fault_rules[ET.NO_ENTRY],
+        ET.WARNING: Alert('Radar Temporarily Unavailable', 'Brake hold active. Take over with the brake.',
+                          log.SelfdriveState.AlertStatus.userPrompt, log.SelfdriveState.AlertSize.mid,
+                          AlertPriority.MID, car.CarControl.HUDControl.VisualAlert.none,
+                          log.SelfdriveState.AudibleAlert.none, .2),
+      }
 
     self.initialized = False
     self.enabled = False
     self.active = False
     self.mismatch_counter = 0
     self.cruise_mismatch_counter = 0
+    self.kona_label_pedal_guard = early_kona_ev_label_profile(self.CP)
+    self.kona_factory_pedal_override = False
     self.last_steering_pressed_frame = 0
     self.hkg_angle_steering = bool(self.CP.brand == 'hyundai' and not self.CP.notCar and
       self.CP.steerControlType == car.CarParams.SteerControlType.angle and
@@ -267,7 +293,9 @@ class SelfdriveD:
     self.not_running_prev = None
     self.experimental_mode = False
     self.requested_experimental_mode = False
-    self.personality = self.params.get("LongitudinalPersonality", return_default=True)
+    self.personality = self._personality_param = self.params.get("LongitudinalPersonality", return_default=True)
+    self.toyota_dashboard_gap = dashboard_gap_enabled(self.CP, self.params)
+    self.toyota_dashboard_personality = None
     self.recalibrating_seen = False
     self.dm_lockout_set = False
     self.dm_uncertain_alerted = False
@@ -287,9 +315,9 @@ class SelfdriveD:
     elif self.CP.secOcRequired and not self.CP.secOcKeyAvailable:
       self.startup_event = EventName.startupNoSecOcKey
 
-    if not car_recognized:
+    set_offroad_alert("Offroad_CarUnrecognized", not car_recognized)
+    if not car_recognized and self.params.get_bool("OpenpilotEnabledToggle"):
       self.events.add(EventName.carUnrecognized, static=True)
-      set_offroad_alert("Offroad_CarUnrecognized", True)
     elif self.CP.passive:
       self.events.add(EventName.dashcamMode, static=True)
 
@@ -307,7 +335,8 @@ class SelfdriveD:
     return update_big_model_status(self)
 
   def _update_steering_authority(self, CS):
-    if self.CP.brand != 'gm' or not monitored_profile(self.CP):
+    fixed_cp = self.CP is getattr(self, '_startup_cp', None)
+    if self.CP.brand != 'gm' or not (self._startup_steering_monitored if fixed_cp else monitored_profile(self.CP)):
       self.steering_authority_unavailable = False
       return
     companion = getattr(self, 'steering_companion', None)
@@ -321,15 +350,17 @@ class SelfdriveD:
     source_current = bool(getattr(self, 'conditional_car_state_valid', False) and CS.canValid and not CS.canTimeout and
                           0 < source_ns <= now_ns and now_ns - source_ns <= INTENT_MAX_AGE_NS)
     from openpilot.starpilot.car.gm.aol import steering_raw_projection_owner, steering_source_gap_intent_only
+    raw_projection = drained and (self._startup_raw_projection if fixed_cp else
+                                   steering_raw_projection_owner(self.CP, monitored=True))
     pair = companion.current(self.sm, source_ns=source_ns, now_ns=now_ns, drain=False,
-                             allow_raw_projection=steering_raw_projection_owner(self.CP)) if drained else None
+                             allow_raw_projection=raw_projection) if drained else None
     if not source_current:
       pair = None
     previous_axes = self.aol_axis_decision
     expected_active = self.active or previous_axes.lateral_active or previous_axes.longitudinal_active
     if pair is not None:
       self.steering_authority_unavailable = pair
-    elif expected_active and not (drained and steering_source_gap_intent_only(self, CS, companion, now_ns)):
+    elif expected_active and not (drained and steering_source_gap_intent_only(self, CS, companion, now_ns, raw_projection=raw_projection)):
       self.steering_authority_unavailable = True
     if getattr(self, 'steering_authority_unavailable', False):
       self.events.add(EventName.controlsMismatch)
@@ -365,6 +396,12 @@ class SelfdriveD:
     if not self.CP.pcmCruise and CS.vCruise > 250 and resume_pressed:
       self.events.add(EventName.resumeBlocked)
 
+    kona_pedal_guard = getattr(self, 'kona_label_pedal_guard', False)
+    if kona_pedal_guard:
+      self.kona_factory_pedal_override = bool(CS.canValid and not CS.canTimeout and CS.cruiseState.enabled and (
+        self.kona_factory_pedal_override or
+        (self.enabled or not previous.cruiseState.enabled) and (CS.gasPressed or CS.brakePressed)))
+
     # Add car events, ignore if CAN isn't valid
     if CS.canValid:
       car_events = self.car_events.update(CS, previous, self.sm['carControl']).to_msg()
@@ -391,11 +428,19 @@ class SelfdriveD:
           self.events.add(EventName.pcmEnable)
 
       # Disable on rising edge of accelerator or brake. Also disable on brake when speed > 0
-      if (CS.gasPressed and not previous.gasPressed and self.disengage_on_accelerator) or \
+      disengage_on_gas = self.disengage_on_accelerator or (kona_pedal_guard and CS.cruiseState.enabled)
+      if (CS.gasPressed and not previous.gasPressed and disengage_on_gas) or \
         (CS.brakePressed and (not previous.brakePressed or not CS.standstill)) or \
         (CS.regenBraking and (not previous.regenBraking or not CS.standstill)):
         self.events.add(EventName.pedalPressed)
 
+  def _update_cruise_mismatch_event(self, CS):
+    # Check for mismatch between openpilot and car's PCM
+    cruise_mismatch = (CS.cruiseState.enabled and (not self.enabled or not self.CP.pcmCruise) and
+                       not getattr(self, 'kona_factory_pedal_override', False))
+    self.cruise_mismatch_counter = self.cruise_mismatch_counter + 1 if cruise_mismatch else 0
+    if self.cruise_mismatch_counter > int(6. / DT_CTRL):
+      self.events.add(EventName.cruiseMismatch)
 
   def _update_bookmarks(self):
     # Run before initialization/dashcam early returns and independently of UI rendering.
@@ -438,7 +483,7 @@ class SelfdriveD:
       self.events.add(EventName.joystickDebug)
       self.startup_event = None
 
-    loading = throttled_param(self, "ChestnutLoading", self.params.get_bool)
+    loading = self.chestnut_loading
     if self.big_model_loading and not loading:
       self.big_model_ready_t = time.monotonic()
     self.big_model_loading = loading
@@ -488,6 +533,10 @@ class SelfdriveD:
       if self.sm['driverMonitoringState'].lockout or self.sm['driverMonitoringState'].alwaysOnLockout:
         self.events.add(EventName.tooDistracted)
       # Alerts
+      if self.sm.updated['driverMonitoringState'] and self.sm.valid['driverMonitoringState'] and \
+         self.sm['driverMonitoringState'].visionPolicyState.alwaysOnSleep.warning and \
+         self.sm['driverMonitoringState'].alertLevel == AlertLevel.none:
+        self.events.add(EventName.sleepWarning)
       vision_dm = self.sm['driverMonitoringState'].activePolicy == MonitoringPolicy.vision
       if self.sm['driverMonitoringState'].alertLevel == AlertLevel.one:
         self.events.add(EventName.driverDistracted1 if vision_dm else EventName.driverUnresponsive1)
@@ -579,17 +628,33 @@ class SelfdriveD:
     if not REPLAY and self.rk.lagging:
       self.events.add(EventName.selfdrivedLagging)
     if self.CP.openpilotLongitudinalControl:
-      if self.sm['radarState'].radarErrors.canError:
+      errors = self.sm['radarState'].radarErrors
+      if getattr(self, 'prius_radar_stop_supported', False):
+        source_ns = self.aol_car_state_log_ns
+        now_ns = source_ns if REPLAY else time.monotonic_ns()
+        radar_hold = (self.enabled and self.active and self.conditional_car_state_valid and
+                      CS.canValid and not CS.canTimeout and self.radar_stop_companion.current(source_ns, now_ns))
+        rules = self.radar_brake_hold_rules if radar_hold else self.radar_fault_rules
+        if self.events.event_rules[EventName.radarTempUnavailable] is not rules:
+          self.events.event_rules[EventName.radarTempUnavailable] = rules
+          self.events_prev = []
+      else:
+        radar_hold = False
+      if errors.canError or radar_hold and (errors.radarFault or errors.wrongConfig):
         self.events.add(EventName.radarFault)
-      elif self.sm['radarState'].radarErrors.radarUnavailableTemporary:
+      elif errors.radarUnavailableTemporary or radar_hold:
         self.events.add(EventName.radarTempUnavailable)
-      elif any(self.sm['radarState'].radarErrors.to_dict().values()):
+      elif errors.radarFault or errors.wrongConfig:
         self.events.add(EventName.radarFault)
     hardware_events_added = len(self.events) - num_events
 
     from openpilot.starpilot.car.hyundai.aol import source_deadline_supported
     input_proof = getattr(self, 'aol_step_input_proof', None)
     from opendbc.car.mazda.stock_aol import qualified as qualified_mazda
+    from openpilot.starpilot.car.volkswagen.aol import manual_mqb_cancel_join
+    mqb_cancel_join = (input_proof is not None and input_proof[8] and not REPLAY and self.aol_replay and self.axis_transport_required and
+      self.CP.brand == 'volkswagen' and manual_mqb_cancel_join(self.CP) and self.aol_settings is not None and
+      self.aol_settings.enabled and not any(self.aol_settings.cancel_actions))
     reconcile_input = bool(input_proof is not None and not REPLAY and self.aol_replay and self.axis_transport_required and
                            (source_deadline_supported(self.CP) or self.ford_source_deadline_supported() or
                             qualified_mazda(self.CP, marked_only=True) or getattr(self, 'hybrid_input_reconcile', False)) and
@@ -597,6 +662,9 @@ class SelfdriveD:
                            (input_proof[8] or input_proof[9]))
     self.aol_event_input_reconcile = reconcile_input
     CS = self.refresh_event_car_state(CS)
+    if mqb_cancel_join and input_proof[0] == self.aol_session_id and any(
+        valid and physical_cancel(sample, self.CP) for sample, valid in getattr(self, 'car_state_samples', ())):
+      self.aol_event_input_reconcile = reconcile_input = True
     if not reconcile_input:
       # Other vehicle owners retain their original ordering. In particular,
       # GM's exact steering companion must not lose an earlier source's fault
@@ -733,11 +801,7 @@ class SelfdriveD:
       self.events.add(EventName.sensorDataInvalid)
 
     if not REPLAY:
-      # Check for mismatch between openpilot and car's PCM
-      cruise_mismatch = CS.cruiseState.enabled and (not self.enabled or not self.CP.pcmCruise)
-      self.cruise_mismatch_counter = self.cruise_mismatch_counter + 1 if cruise_mismatch else 0
-      if self.cruise_mismatch_counter > int(6. / DT_CTRL):
-        self.events.add(EventName.cruiseMismatch)
+      self._update_cruise_mismatch_event(CS)
 
     # Send a "steering required alert" if saturation count has reached the limit
     if CS.steeringPressed:
@@ -778,14 +842,24 @@ class SelfdriveD:
       if self.sm['modelV2'].frameDropPerc > 1 and not big_model_settling:
         self.events.add(EventName.modeldLagging)
 
-    # Decrement personality on distance button press
-    if self.CP.openpilotLongitudinalControl:
+    if getattr(self, 'toyota_dashboard_gap', False):
+      self.update_toyota_dash_personality()
+    elif self.CP.openpilotLongitudinalControl:
       for sample, _ in samples:
         if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in sample.buttonEvents):
           self.personality = (self.personality - 1) % 3
           self.params.put('LongitudinalPersonality', self.personality)
           self.events.add(EventName.personalityChanged)
 
+
+  def update_toyota_dash_personality(self):
+    now_ns = self.aol_car_state_log_ns if REPLAY else time.monotonic_ns()
+    personality = admitted_personality(self.sm, self.aol_car_state_log_ns, now_ns)
+    if personality is not None and personality != self.toyota_dashboard_personality:
+      if self.toyota_dashboard_personality is not None:
+        self.events.add(EventName.personalityChanged)
+      self.personality = self.toyota_dashboard_personality = personality
+      self.params.put('LongitudinalPersonality', personality)
 
   def data_sample(self):
     self.car_state_retained_source_ns = self.aol_car_state_log_ns
@@ -860,12 +934,14 @@ class SelfdriveD:
       timed_out = self.sm.frame * DT_CTRL > 6.
       if all_valid or timed_out or (SIMULATION and not REPLAY):
         available_streams = VisionIpcClient.available_streams("camerad", block=False)
-        if VisionStreamType.VISION_STREAM_NARROW_ROAD not in available_streams:
-          self.sm.ignore_alive.add('narrowRoadCameraState')
-          self.sm.ignore_valid.add('narrowRoadCameraState')
-        if VisionStreamType.VISION_STREAM_WIDE_ROAD not in available_streams:
-          self.sm.ignore_alive.add('wideRoadCameraState')
-          self.sm.ignore_valid.add('wideRoadCameraState')
+        for stream, service in ((VisionStreamType.VISION_STREAM_NARROW_ROAD, 'narrowRoadCameraState'),
+                                (VisionStreamType.VISION_STREAM_WIDE_ROAD, 'wideRoadCameraState')):
+          if stream not in available_streams:
+            for ignored in (self.sm.ignore_alive, self.sm.ignore_valid):
+              if isinstance(ignored, set):
+                ignored.add(service)
+              elif service not in ignored:
+                ignored.append(service)
 
         if REPLAY and any(ps.controlsAllowed for ps in self.sm['pandaStates']):
           self.state_machine.state = State.enabled
@@ -914,6 +990,12 @@ class SelfdriveD:
             qualified_toyota(self.CP, marked_only=True) or qualified_mazda(self.CP, marked_only=True) or
             self.ford_source_deadline_supported())
 
+  def held_bolt_paddle(self, CS):
+    previous = self.CS_prev
+    return (CS.regenBraking and previous.regenBraking and not CS.brakePressed and not previous.brakePressed and
+            not CS.gasPressed and not previous.gasPressed and not CS.buttonEvents and not previous.buttonEvents and
+            self.CP.carFingerprint in NO_ACC_BOLT_CAR and is_bolt_pedal_profile(self.CP))
+
   def held_axis_override_wait(self, CS, proof, now_ns, *, fresh_successor=False, fresh_mqb_brake=False):
     """Recognize an already applied override; never admit a new physical edge."""
     if (proof is None or not (fresh_mqb_brake or qualified_ioniq6(self.CP) or qualified_gm(self.CP) or
@@ -926,7 +1008,7 @@ class SelfdriveD:
     previous = self.CS_prev
     # A missed socket read may retain only the original healthy receipt. This
     # recognizes an already-held override; the caller still checks its expiry.
-    retained_valid = bool((self.CP.brand == 'hyundai' or self.ford_source_deadline_supported()) and
+    retained_valid = bool((self.CP.brand == 'hyundai' or self.ford_source_deadline_supported() or self.held_bolt_paddle(CS)) and
       getattr(self, 'aol_expired_healthy_source', False) and not getattr(self, 'car_state_queue_invalid', False) and
       getattr(self, 'car_state_retained_valid', False) and getattr(self, 'car_state_retained_source_ns', 0) == proof[1])
     samples = getattr(self, 'car_state_samples', ()) or ((CS, self.conditional_car_state_valid or retained_valid),)
@@ -959,6 +1041,21 @@ class SelfdriveD:
     self.aol_step_intent_drain_ok = bool(getattr(self, 'aol_step_intent_drain_ok', True) and drained)
     return drained
 
+  def factory_non_scc_cruise_already_off(self, CS, proof):
+    from openpilot.starpilot.car.hyundai.aol import factory_non_scc_lateral
+
+    if (proof is None or not proof[6] or proof[7] or not proof[8] or proof[9] or
+        self.enabled or self.active or not factory_non_scc_lateral(self.CP) or
+        getattr(self, 'car_state_queue_invalid', False)):
+      return False
+    samples = ((self.CS_prev, True), (CS, True), *getattr(self, 'car_state_samples', ()))
+    return all(valid and sample.canValid and not sample.canTimeout and
+               sample.cruiseState.available and not sample.cruiseState.enabled and not sample.buttonEvents and
+               not sample.steerFaultPermanent and not sample.steerFaultTemporary and
+               not sample.doorOpen and not sample.seatbeltUnlatched and not sample.accFaulted and
+               sample.gearShifter == car.CarState.GearShifter.drive
+               for sample, valid in samples)
+
   def event_input_wait_ns(self, CS, now_ns, *, final_held_override=False):
     """Bound an input wait by an original published lease; grant no new output."""
     proof = getattr(self, 'aol_published_input_proof', None)
@@ -972,7 +1069,8 @@ class SelfdriveD:
       not self.enabled and not self.active and not CS.cruiseState.enabled and
       (qualified_stock_hkg(self.CP, marked_only=True) or
        (self.ford_source_deadline_supported() and (held_brake or held_gas)) or
-       qualified_angle_aol(self.CP, marked_only=True) and self.CP.pcmCruise and not self.CP.openpilotLongitudinalControl) and
+       qualified_angle_aol(self.CP, marked_only=True) and self.CP.pcmCruise and not self.CP.openpilotLongitudinalControl or
+       self.factory_non_scc_cruise_already_off(CS, proof)) and
       EventName.pcmDisable in self.events_prev and self.events.names == self.events_prev)
     user_disable = any(event.userDisable and
       not (held_brake and event.name == EventName.pedalPressed) and
@@ -1031,7 +1129,8 @@ class SelfdriveD:
            qualified_gm(self.CP) and not sample.cruiseState.available or
            (sample.gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.sport,
                                        car.CarState.GearShifter.low, car.CarState.GearShifter.brake) and
-            not (self.CP.carFingerprint == "SUBARU_LEGACY_2025" and sample.gearShifter == car.CarState.GearShifter.manumatic))
+            not (self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {SUBARU_CAR.SUBARU_LEGACY_2025} and
+                 sample.gearShifter == car.CarState.GearShifter.manumatic))
            for sample, valid in samples):
       return 0
     native = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=session)
@@ -1070,7 +1169,7 @@ class SelfdriveD:
         now_ns - selected_stamp > INTENT_MAX_AGE_NS and
         not (getattr(self, 'aol_event_input_reconcile', False) and getattr(self, 'aol_event_input_wait_attempted', False))):
       self.aol_event_input_wait_attempted = True
-      wait_until_ns = now_ns + self.event_input_wait_ns(CS, now_ns)
+      wait_until_ns = now_ns + self.event_input_wait_ns(CS, now_ns, final_held_override=self.held_bolt_paddle(CS))
       poller = getattr(self, 'car_state_poller', None)
       # Validation itself can consume the remaining lease. Never poll from its
       # earlier clock; the original absolute deadline still bounds this wait.
@@ -1111,8 +1210,14 @@ class SelfdriveD:
     source_valid = self.conditional_car_state_valid
     from openpilot.starpilot.car.hyundai.aol import source_deadline_supported
     from openpilot.starpilot.car.toyota.aol import qualified as qualified_toyota
+    held_bolt_paddle = self.held_bolt_paddle(CS)
+    events_changed = self.events.names != self.events_prev
+    if events_changed and held_bolt_paddle:
+      # Lane-change prompts are advisory and do not change steering authority.
+      prompts = (EventName.preLaneChangeLeft, EventName.preLaneChangeRight)
+      events_changed = [e for e in self.events.names if e not in prompts] != [e for e in self.events_prev if e not in prompts]
     if ((source_deadline_supported(self.CP) or qualified_toyota(self.CP, marked_only=True) or
-         self.ford_source_deadline_supported()) and
+         self.ford_source_deadline_supported() or held_bolt_paddle) and
         source == 0 and not source_valid and
         getattr(self, 'aol_expired_healthy_source', False) and
         not getattr(self, 'car_state_samples', ()) and not getattr(self, 'car_state_queue_invalid', False) and
@@ -1131,7 +1236,7 @@ class SelfdriveD:
         (self.state_machine.soft_disable_timer != 0 and not (
           self.state_machine.state == log.SelfdriveState.OpenpilotState.disabled and
           not self.enabled and not self.active and getattr(self, 'aol_availability_long_inhibit', False) and
-          proof[6] and not proof[7] and proof[8] and not proof[9])) or self.events.names != self.events_prev or
+          proof[6] and not proof[7] and proof[8] and not proof[9])) or events_changed or
         CS.buttonEvents or any(sample.buttonEvents for sample, _ in getattr(self, 'car_state_samples', ())) or
         any(self.events.contains(kind) for kind in (ET.ENABLE, ET.SOFT_DISABLE, ET.IMMEDIATE_DISABLE)) or
         (self.aol_axis_decision.lateral_active, self.aol_axis_decision.longitudinal_active) != (proof[8], proof[9])):
@@ -1228,7 +1333,11 @@ class SelfdriveD:
     drive = int(self.sm['deviceState'].startedMonoTime) if self.sm['deviceState'].started else 0
     from openpilot.starpilot.audio.blindspot_alert import ALERT_TYPE as BSM_ALERT, blindspot_alert
     loud, without_lateral, mute_at_standstill = getattr(self, 'blindspot_alert_settings', (False, False, False))
-    blindspot = blindspot_alert(CS, self.sm, loud=loud, without_lateral=without_lateral,
+    side_detector_only = False
+    if loud and self.CP.carFingerprint == 'KIA_NIRO_EV_2ND_GEN':
+      from opendbc.car.hyundai.values import niro_hda2_alpha_disables_bsm
+      side_detector_only = niro_hda2_alpha_disables_bsm(self.CP)
+    blindspot = blindspot_alert(CS, self.sm, loud=loud, without_lateral=without_lateral, side_detector_only=side_detector_only,
                                 lane_change_blocked=EventName.laneChangeBlocked in self.events.names, now_ns=now_ns,
                                 car_ns=getattr(self, 'aol_car_state_log_ns', 0),
                                 car_valid=getattr(self, 'conditional_car_state_valid', False),
@@ -1377,7 +1486,7 @@ class SelfdriveD:
       # Saturation is already ignored during override; retire its held presentation too.
       alerts = [alert for alert in alerts if alert.alert_type != 'steerSaturated/warning']
       self.AM.alerts.pop('steerSaturated/warning', None)
-    if self.CP.carFingerprint == "SUBARU_LEGACY_2025":
+    if self.CP.carFingerprint in FROGGER_ANGLE_SIBLINGS | {SUBARU_CAR.SUBARU_LEGACY_2025}:
       alerts = [alert for alert in alerts if alert.alert_type not in ("pcmEnable/enable", "pcmDisable/userDisable")]
       self.AM.alerts.pop("pcmEnable/enable", None)
       self.AM.alerts.pop("pcmDisable/userDisable", None)
@@ -1408,6 +1517,11 @@ class SelfdriveD:
     for alert_type in DEPARTURE_ALERTS:
       if alert_type not in retained_types:
         self.AM.alerts.pop(alert_type, None)
+    shutdown_popup = 'accFaulted/permanent'
+    if any(alert.alert_type == shutdown_popup for alert in alerts):
+      from openpilot.selfdrive.selfdrived.events import parked_cruise_shutdown
+      if parked_cruise_shutdown(CS, self.sm, time.monotonic(), enabled=self.enabled, active=self.active):
+        alerts = [alert for alert in alerts if alert.alert_type != shutdown_popup]
     self.AM.add_many(self.sm.frame, alerts)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
     if self.CP.brand == 'gm' and self.AM.current_alert.alert_type.startswith('wrongGear/') and CS.canValid and not CS.canTimeout:
@@ -1452,7 +1566,7 @@ class SelfdriveD:
   def ordinary_source_withdrawal(self):
     accepted = self.aol_ordinary_source_anchor[2]
     native = self.aol_ordinary_source_native
-    lateral_grant = bool(accepted.allowedLatch and accepted.lateralArmed and not accepted.pauseLateral and
+    lateral_grant = bool(accepted is not None and native is not None and accepted.allowedLatch and accepted.lateralArmed and not accepted.pauseLateral and
                          not getattr(self, 'aol_dm_lateral_inhibit', False) and
                          native.requestedLateral and native.lateralAllowed)
     # Both commands remain inactive. This ACK describes only an actual native
@@ -1732,8 +1846,39 @@ class SelfdriveD:
           previous=decision, source_ns=source_ns, now_ns=now_ns, axis_session_id=self.aol_session_id,
           cancel_samples=getattr(self, 'car_state_envelopes', ())):
         user_disable = any(event.userDisable and event.name != EventName.buttonCancel for event in self.events.to_msg())
+      elif self.CP.carFingerprint == 'HONDA_CIVIC_2022' and self.CP.pcmCruise and not self.CP.openpilotLongitudinalControl:
+        from opendbc.car.honda.stock_aol import qualified
+
+        if (qualified(self.CP, marked_only=True) and proof[6] and not proof[7] and proof[8] and not proof[9] and
+            decision.desired_lateral and decision.lateral_active and not decision.desired_longitudinal and
+            not decision.longitudinal_active and not self.enabled and not self.active and
+            intent.allowedLatch and intent.lateralArmed and not intent.pauseLateral and
+            all(valid and sample.canValid and not sample.canTimeout and sample.standstill and sample.brakePressed and
+                not sample.gasPressed and not sample.regenBraking and not sample.steerFaultTemporary and
+                not sample.steerFaultPermanent and not sample.accFaulted and not sample.doorOpen and
+                not sample.vehicleSensorsInvalid and not sample.steeringDisengage and not sample.buttonEvents and
+                sample.gearShifter == car.CarState.GearShifter.drive and
+                sample.cruiseState.available and not sample.cruiseState.enabled
+                for sample, valid in ((self.CS_prev, True), (CS, True), *getattr(self, 'car_state_samples', ())))):
+          # The stock cruise minimum speed doesn't revoke a fresh LAT-only successor.
+          user_disable = any(event.userDisable and event.name != EventName.speedTooLow for event in self.events.to_msg())
     if user_disable and fresh_successor and decision.lateral_active and not decision.longitudinal_active and self.CP.brand == 'mazda':
       from openpilot.starpilot.car.mazda.aol import physical_cancel_lateral_allowed
+      native = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_session_id)
+      if physical_cancel_lateral_allowed(self.CP, CS, intent, native, settings=self.aol_settings,
+          previous=decision, source_ns=source_ns, now_ns=now_ns, axis_session_id=self.aol_session_id):
+        user_disable = any(event.userDisable and event.name != EventName.buttonCancel for event in self.events.to_msg())
+    if (user_disable and fresh_successor and proof[8] and self.CP.brand == 'volkswagen' and
+        decision.lateral_active and not decision.longitudinal_active):
+      from openpilot.starpilot.car.volkswagen.aol import physical_cancel_lateral_allowed
+      native = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_session_id)
+      if physical_cancel_lateral_allowed(self.CP, CS, intent, native, settings=self.aol_settings,
+          previous=decision, source_ns=source_ns, now_ns=now_ns, axis_session_id=self.aol_session_id,
+          cancel_samples=getattr(self, 'car_state_envelopes', ())):
+        user_disable = any(event.userDisable and event.name != EventName.buttonCancel for event in self.events.to_msg())
+    if (user_disable and fresh_successor and self.CP.brand == 'chrysler' and
+        decision.lateral_active and not decision.longitudinal_active):
+      from openpilot.starpilot.car.chrysler.aol import physical_cancel_lateral_allowed
       native = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_session_id)
       if physical_cancel_lateral_allowed(self.CP, CS, intent, native, settings=self.aol_settings,
           previous=decision, source_ns=source_ns, now_ns=now_ns, axis_session_id=self.aol_session_id):
@@ -1752,10 +1897,16 @@ class SelfdriveD:
       from opendbc.car.volkswagen.long_aol import qualified as mqb_long_qualified
       from opendbc.car.volkswagen.stock_aol import qualified as mqb_stock_qualified
       fresh_mqb_brake = mqb_long_qualified(self.CP, marked_only=True) or mqb_stock_qualified(self.CP, marked_only=True)
+    non_scc_already_off = bool(user_disable and fresh_successor and decision.desired_lateral and
+      not decision.desired_longitudinal and not decision.longitudinal_active and intent.allowedLatch and intent.lateralArmed and
+      not intent.pauseLateral and self.factory_non_scc_cruise_already_off(CS, proof))
     held_brake, held_gas = self.held_axis_override_wait(CS, proof, now_ns,
-      fresh_successor=fresh_successor and (qualified_gm(self.CP) or self.ford_source_deadline_supported()),
+      fresh_successor=fresh_successor and (qualified_gm(self.CP) or self.ford_source_deadline_supported() or non_scc_already_off),
       fresh_mqb_brake=fresh_mqb_brake)
-    if user_disable and (held_brake or self.ford_source_deadline_supported() and held_gas):
+    if non_scc_already_off:
+      user_disable = any(event.userDisable and event.name != EventName.pcmDisable and
+        not (held_brake and event.name == EventName.pedalPressed) for event in self.events.to_msg())
+    elif user_disable and (held_brake or self.ford_source_deadline_supported() and held_gas):
       # A fresh same-owner source can establish its own LAT permission after
       # an old output expires. Held-brake continuity does not renew that output;
       # the current native proof below still has to grant the new decision.
@@ -2067,6 +2218,7 @@ class SelfdriveD:
     from openpilot.starpilot.car.honda.aol import (below_engage_lateral_allowed as honda_below_engage_lateral_allowed,
                                                    physical_cancel_lateral_allowed as honda_cancel_lateral_allowed)
     from openpilot.starpilot.car.ford.aol import physical_cancel_lateral_allowed as ford_cancel_lateral_allowed
+    from openpilot.starpilot.car.chrysler.aol import physical_cancel_lateral_allowed as chrysler_cancel_lateral_allowed
     from openpilot.starpilot.car.subaru.aol import known_paddle_pause, sng_standstill_lateral_inhibit
     from openpilot.starpilot.car.volkswagen.aol import (lateral_output_inhibited as volkswagen_lateral_output_inhibited,
                                                          below_engage_lateral_allowed as volkswagen_below_engage_lateral_allowed,
@@ -2132,6 +2284,11 @@ class SelfdriveD:
                                source_ns=getattr(self, 'aol_car_state_log_ns', 0), now_ns=now_ns,
                                axis_session_id=getattr(self, 'aol_session_id', '')) or
                              volkswagen_cancel_lateral_allowed(self.CP, CS, intent, native,
+                               settings=self.aol_settings, previous=getattr(self, 'aol_axis_decision', None),
+                               source_ns=getattr(self, 'aol_car_state_log_ns', 0), now_ns=now_ns,
+                               axis_session_id=getattr(self, 'aol_session_id', ''),
+                               cancel_samples=getattr(self, 'car_state_envelopes', ())) or
+                             chrysler_cancel_lateral_allowed(self.CP, CS, intent, native,
                                settings=self.aol_settings, previous=getattr(self, 'aol_axis_decision', None),
                                source_ns=getattr(self, 'aol_car_state_log_ns', 0), now_ns=now_ns,
                                axis_session_id=getattr(self, 'aol_session_id', '')),
@@ -2322,7 +2479,7 @@ class SelfdriveD:
     """An established host LAT request lost its native grant, not a cold wait."""
     pause = getattr(self, 'aol_transport_pause', None)
     prior = getattr(pause, 'observed_native', None)
-    if (not honda_aol_qualified(self.CP, marked_only=True) or not source_current or
+    if (pause is None or not honda_aol_qualified(self.CP, marked_only=True) or not source_current or
         not self.initialized or not previous.lateral_active or not requested.desired_lateral or
         native is None or previous_intent is None or intent is None or not previous_intent.producerSessionId or
         previous_intent.producerSessionId != intent.producerSessionId or
@@ -2350,6 +2507,9 @@ class SelfdriveD:
                 current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_session_id) == native and
                 healthy_transport(self.sm, self.CP, CS, self.aol_session_id, now_ns, native))
 
+
+  def _reconciled_input_pairs(self, companion):
+    return dict(companion.samples) if companion is not None and self.aol_reconciled_sources else {}
 
   def step(self):
     self.aol_lag_takeover_alert = False
@@ -2409,7 +2569,7 @@ class SelfdriveD:
     self.aol_decision_native = native
     if self.aol_replay:
       previous_intent = getattr(self, 'aol_last_intent', None)
-      reconciled_pairs = dict(intent_companion.samples) if intent_companion is not None and self.aol_reconciled_sources else {}
+      reconciled_pairs = self._reconciled_input_pairs(intent_companion)
       reconciled_epoch = intent_companion.integrity_epoch if intent_companion is not None else -1
       source_pair = intent_companion.samples.get(self.aol_car_state_log_ns) if intent_companion is not None else None
       verified = intent_companion.verified_sm_projection if intent_companion is not None else None
@@ -2468,15 +2628,18 @@ class SelfdriveD:
         not self.events.contains(ET.OVERRIDE_LONGITUDINAL)))
       if not hasattr(self, 'aol_transport_pause'):
         self.aol_transport_pause = TransportPause(self.CP, self.aol_session_id)
+      current_cp_identity = (self._startup_cp_identity if self.CP is getattr(self, '_startup_cp', None) else cp_identity(self.CP))
+      model_ready = bool(self.sm.all_checks(['modelV2', 'extrinsicsCalibration']) and
+                         self.sm['extrinsicsCalibration'].calStatus == log.ExtrinsicsCalibration.Status.calibrated)
       pause, upgraded = self.aol_transport_pause.observe(
+        current_cp_identity=current_cp_identity,
         cp=self.CP, session=self.aol_session_id, sm=self.sm, cs=CS, native=native, now_ns=now_ns,
         companion=getattr(self, 'aol_intent_companion', None), previous_intent=previous_intent, intent=intent,
         expired_healthy_source=getattr(self, 'aol_expired_healthy_source', False),
         previously_active=previous.lateral_active, hard_fault=bool(
           self.aol_selected_pair_future or self.aol_authority_lost or lost_active_aol or lost_permission or aol_immediate_disable or
           any(event.softDisable and event.name not in LONGITUDINAL_ONLY_EVENTS for event in self.events.to_msg())),
-        model_ready=bool(self.sm.all_checks(['modelV2', 'extrinsicsCalibration']) and
-          self.sm['extrinsicsCalibration'].calStatus == log.ExtrinsicsCalibration.Status.calibrated),
+        model_ready=model_ready,
         user_disable=self.events.contains(ET.USER_DISABLE))
       if source_current:
         self.observe_ordinary_source_metadata(CS, intent, self.aol_transport_pause.observed_native, now_ns)
@@ -2502,10 +2665,10 @@ class SelfdriveD:
         source_expiry_events.add(EventName.commIssue)
         availability_events += source_expiry_events.to_msg()
       availability = self.aol_availability_pause.observe(
+        current_cp_identity=current_cp_identity,
         cp=self.CP, session=self.aol_session_id, sm=self.sm, cs=CS, native=native, now_ns=now_ns,
         companion=intent_companion, intent=intent if intent is not None else retained_intent, events=availability_events,
-        model_ready=bool(self.sm.all_checks(['modelV2', 'extrinsicsCalibration']) and
-          self.sm['extrinsicsCalibration'].calStatus == log.ExtrinsicsCalibration.Status.calibrated),
+        model_ready=model_ready,
         source_current=source_current, source_expired=publication_expiry, prior_lateral_active=previous.lateral_active,
         hard_fault=bool(self.aol_selected_pair_future or self.aol_authority_lost or lost_active_aol or
           lost_companion and not publication_expiry or lost_permission or upgraded),
@@ -2711,8 +2874,13 @@ class SelfdriveD:
       _, (baseline, readable), (safe, safe_readable) = read_mode_sources(self.params, wait=True)
       self.requested_experimental_mode = experimental_requested(baseline, readable, safe, safe_readable, self.CP)
 
+  def _refresh_chestnut_status(self) -> None:
+    self.chestnut_loading = self.params.get_bool("ChestnutLoading")
+    self.chestnut_active = self.params.get("ChestnutActive")
+
   def params_thread(self, evt):
     while not evt.is_set():
+      self._refresh_chestnut_status()
       self.is_metric = self.params.get_bool("IsMetric")
       if self.aol_replay:
         self.aol_settings = vehicle_settings(read_settings(self.params), getattr(self, 'aol_vehicle_policy', None))
@@ -2725,7 +2893,9 @@ class SelfdriveD:
       self.departure_alert_settings = (self.params.get_bool("GreenLightAlert"), self.params.get_bool("LeadDepartingAlert"))
       self.nostalgia_enabled = nostalgia_saved_enabled(self.params)
       self.refresh_saved_driving_mode(time.monotonic_ns())
-      self.personality = self.params.get("LongitudinalPersonality", return_default=True)
+      personality = self.params.get("LongitudinalPersonality", return_default=True)
+      if not self.toyota_dashboard_gap and personality != self._personality_param:
+        self.personality = self._personality_param = personality
       time.sleep(0.1)
 
   def run(self):

@@ -11,8 +11,9 @@ from openpilot.starpilot.flm import producer_clock_equivalence as clock
 APPROVED = {
   # Night Star port: our modeld.py (camera source, lateral source, Blendful, lane change abort, prediction time; lagd's delay
   # since the HondaEPS delay schedule was removed); same frame clock path
-  'selfdrive/modeld/modeld.py': '776d40effc8774e29981d0a49599caa006a7ff19d6a6cf27f2d4c0b52f605559',
-  'starpilot/car/volkswagen/model_smoothing.py': 'f26a0db1992a99d41b2b63626bc24ed6538cc89d9cfd4e96008e8c86126d7540',
+  'selfdrive/modeld/modeld.py': '5608ed7a6de6cac971c41a88e6837022847fe8717eecb2e9c888d05f6ddb4349',
+  'starpilot/car/volkswagen/model_smoothing.py': '50bd49cc18ceef6b044ce71a4ab6e31a4ba6f1ecb9b4a6a521ff9c50f05e438d',
+  'starpilot/car/gm/model_smoothing.py': '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f',
   'starpilot/car/hyundai/model_smoothing.py': '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243',
   'visionipc/visionipc_py.cc': '6c131c4f5eccb9f822f1aaae63733f26b1427c52340b61c9cdaf6cd4aee2f89d',
   'visionipc/visionipc_server.cc': 'a4325a5171eacb931eb271d06a992d2f27216040df113d92099f62cdfa67d81a',
@@ -22,7 +23,7 @@ APPROVED = {
 
 def test_exact_installed_upstream_closure_is_checked_before_contract():
   contract = clock.pinned_default_contract()
-  assert len(clock.PRODUCER_SOURCE_HASHES) == 21
+  assert len(clock.PRODUCER_SOURCE_HASHES) == 22
   assert {relative: expected for _, relative, expected in clock.PRODUCER_SOURCE_HASHES if relative in APPROVED} == APPROVED
   assert contract.producer_revision == clock.CLOSURE_SHA256
   assert contract.proof_sha256 == clock.CLOSURE_SHA256

@@ -260,6 +260,8 @@ struct StarPilotCarState @0xf35cc4560bbf6ec2 {
     linFatalError @18 :Bool;  # 400 LIN_INTERFACE_FATAL_ERROR (frame after an EPS serial gap)
     deadbandComp @19 :Bool;  # retired SSV3DeadbandComp (removed 2026-11-23; kept for old logs, always false)
   }
+  toyotaDashGap @45 :UInt8;  # upstream StarPilot @41 (fleet's radarTracksMonoTime): 0 unavailable, 1 far, 2 medium, 3 close
+  toyotaRadarBrakeHold @46 :Bool;  # upstream StarPilot @42 (fleet's steeringAngleLinear): paired carState is in the brake-only Prius radar hold
 
   struct ToyotaCruise {
     version @0 :UInt16;
@@ -330,6 +332,7 @@ struct StarPilotLongitudinalPlan @0xda96579883444c35 {
   forceStopEpisodeMonoTime @6 :UInt64;
   departureAlertKind @7 :UInt8; # 0: none, 1: green-light advisory, 2: lead departing
   departureAlertMonoTime @8 :UInt64; # Original advisory model-source timestamp, ns
+  extraBoostMps2 @9 :Float32;
 }
 
 struct SlcState @0xa1680744031fdb2d {
