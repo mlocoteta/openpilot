@@ -17,8 +17,8 @@
         "discriminantOffset": 0
       },
       "new_storage": {
-        "dataWordCount": 3,
-        "pointerCount": 7,
+        "dataWordCount": 4,
+        "pointerCount": 9,
         "preferredListEncoding": "inlineComposite",
         "isGroup": false,
         "discriminantCount": 0,
@@ -87,7 +87,87 @@
         },
         {
           "slot": {
+            "offset": 7,
+            "type": {
+              "list": {
+                "elementType": {
+                  "struct": {
+                    "typeId": 10798184186878151150
+                  }
+                }
+              }
+            },
+            "defaultValue": {
+              "schemaValueHex": "000000000400000000000000020001000e0000000000000000000000000000000000000000000000"
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "radarPointStatus",
+          "codeOrder": 44,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 40
+          }
+        },
+        {
+          "slot": {
+            "offset": 3,
+            "type": {
+              "uint64": null
+            },
+            "defaultValue": {
+              "uint64": 0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "radarTracksMonoTime",
+          "codeOrder": 45,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 41
+          }
+        },
+        {
+          "slot": {
             "offset": 70,
+            "type": {
+              "bool": null
+            },
+            "defaultValue": {
+              "bool": false
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "steeringAngleLinear",
+          "codeOrder": 46,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 42
+          }
+        },
+        {
+          "slot": {
+            "offset": 8,
+            "type": {
+              "struct": {
+                "typeId": 12427285215884680116
+              }
+            },
+            "defaultValue": {
+              "schemaValueHex": "00000000040000000000000002000100100000000000000000000000000000000000000000000000"
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "ssv3",
+          "codeOrder": 41,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 43
+          }
+        },
+        {
+          "slot": {
+            "offset": 71,
             "type": {
               "bool": null
             },
@@ -100,7 +180,7 @@
           "codeOrder": 40,
           "discriminantValue": 65535,
           "ordinal": {
-            "explicit": 40
+            "explicit": 44
           }
         },
         {
@@ -115,15 +195,15 @@
             "hadExplicitDefault": false
           },
           "name": "toyotaDashGap",
-          "codeOrder": 41,
+          "codeOrder": 42,
           "discriminantValue": 65535,
           "ordinal": {
-            "explicit": 41
+            "explicit": 45
           }
         },
         {
           "slot": {
-            "offset": 71,
+            "offset": 80,
             "type": {
               "bool": null
             },
@@ -133,10 +213,10 @@
             "hadExplicitDefault": false
           },
           "name": "toyotaRadarBrakeHold",
-          "codeOrder": 42,
+          "codeOrder": 43,
           "discriminantValue": 65535,
           "ordinal": {
-            "explicit": 42
+            "explicit": 46
           }
         }
       ]
@@ -497,7 +577,7 @@
         "discriminantOffset": 0
       },
       "new_storage": {
-        "dataWordCount": 4,
+        "dataWordCount": 7,
         "pointerCount": 6,
         "preferredListEncoding": "inlineComposite",
         "isGroup": false,
@@ -547,22 +627,164 @@
         },
         {
           "slot": {
-            "offset": 5,
+            "offset": 2,
             "type": {
-              "struct": {
-                "typeId": 12190420819089146754
-              }
+              "bool": null
             },
             "defaultValue": {
-              "schemaValueHex": "00000000040000000000000002000100100000000000000000000000000000000000000000000000"
+              "bool": false
             },
             "hadExplicitDefault": false
           },
-          "name": "torqueTuning",
+          "name": "epsFfActive",
           "codeOrder": 13,
           "discriminantValue": 65535,
           "ordinal": {
             "explicit": 13
+          }
+        },
+        {
+          "slot": {
+            "offset": 7,
+            "type": {
+              "float32": null
+            },
+            "defaultValue": {
+              "float32": 0.0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "epsFfFeedforward",
+          "codeOrder": 14,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 14
+          }
+        },
+        {
+          "slot": {
+            "offset": 8,
+            "type": {
+              "float32": null
+            },
+            "defaultValue": {
+              "float32": 0.0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "epsFfR5",
+          "codeOrder": 15,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 15
+          }
+        },
+        {
+          "slot": {
+            "offset": 9,
+            "type": {
+              "float32": null
+            },
+            "defaultValue": {
+              "float32": 0.0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "epsFfLoad",
+          "codeOrder": 16,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 16
+          }
+        },
+        {
+          "slot": {
+            "offset": 10,
+            "type": {
+              "float32": null
+            },
+            "defaultValue": {
+              "float32": 0.0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "epsFfDesiredRate",
+          "codeOrder": 17,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 17
+          }
+        },
+        {
+          "slot": {
+            "offset": 11,
+            "type": {
+              "float32": null
+            },
+            "defaultValue": {
+              "float32": 0.0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "epsFfWeight",
+          "codeOrder": 18,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 18
+          }
+        },
+        {
+          "slot": {
+            "offset": 5,
+            "type": {
+              "text": null
+            },
+            "defaultValue": {
+              "text": ""
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "epsCalibration",
+          "codeOrder": 19,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 19
+          }
+        },
+        {
+          "slot": {
+            "offset": 12,
+            "type": {
+              "float32": null
+            },
+            "defaultValue": {
+              "float32": 0.0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "epsCommandDelay",
+          "codeOrder": 20,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 20
+          }
+        },
+        {
+          "slot": {
+            "offset": 13,
+            "type": {
+              "float32": null
+            },
+            "defaultValue": {
+              "float32": 0.0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "epsModelDelay",
+          "codeOrder": 21,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 21
           }
         }
       ]
@@ -1226,6 +1448,50 @@
           "codeOrder": 13
         }
       ]
+    },
+    "0xa042ddb70aba3ea9": {
+      "after_name": "AolAxisState.LaneChangeStatusWire",
+      "kind": "struct",
+      "old_field_count": 12,
+      "old_storage": {
+        "dataWordCount": 6,
+        "pointerCount": 1,
+        "preferredListEncoding": "inlineComposite",
+        "isGroup": false,
+        "discriminantCount": 0,
+        "discriminantOffset": 0
+      },
+      "new_storage": {
+        "dataWordCount": 6,
+        "pointerCount": 1,
+        "preferredListEncoding": "inlineComposite",
+        "isGroup": false,
+        "discriminantCount": 0,
+        "discriminantOffset": 0
+      },
+      "added_fields": [
+        {
+          "slot": {
+            "offset": 22,
+            "type": {
+              "enum": {
+                "typeId": 10271713016511566991
+              }
+            },
+            "defaultValue": {
+              "enum": 0
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "turnDirection",
+          "codeOrder": 12,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 12
+          }
+        }
+      ],
+      "night_star_note": "Night Star port: turnDirection @12, the turn desire modeld gave the model frame"
     }
   },
   "published_addition_commits": {
