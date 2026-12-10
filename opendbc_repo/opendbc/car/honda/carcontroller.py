@@ -236,16 +236,21 @@ class CarController(CarControllerBase):
       self.lowpass_config = (on, hz)
       carlog.warning(f"EPS cmd lowpass config: {'on' if on else 'off'}, cutoff {hz:g} Hz")
 
-  def _log_mult(self, CS, was_code: int, requested, scale) -> None:
+  def _log_mult(self, CS, was_code: int, requested, scale, min_speed=None, gate_was=None) -> None:
     """carlog lines for the torque multiplier: the operator config when it changes, each change of the sent code (with
     the reason it is 0), and every MULT_LOG_EVERY_S while a code is sent. tools/lateral/eps_reset_watch.py sums from these
     and from the sent byte 3."""
     u = self.torque_mult
-    if (requested, scale) != self.mult_config:
-      self.mult_config = (requested, scale)
+    if (requested, scale, min_speed) != self.mult_config:
+      self.mult_config = (requested, scale, min_speed)
       req = "absent" if requested is None else f"{requested} ({CODE_FACTOR[requested]:g}x)"
-      carlog.warning(f"EPS torque mult config: code {req}, lat scale {scale if scale is not None else 'invalid'}")
+      carlog.warning(f"EPS torque mult config: code {req}, lat scale {scale if scale is not None else 'invalid'}, "
+                     f"min speed {min_speed if min_speed is not None else 0:g} m/s")
     wheel = float(CS.out.steeringAngleDeg)
+    if requested is not None and gate_was is not None and u.gate.open != gate_was:
+      # speed gate transition (opens after the hold, closes below v_min - hyst); "low_speed" is the off reason below it
+      carlog.warning(f"EPS torque mult speed gate {'open' if u.gate.open else 'closed'}: v {float(CS.out.vEgo):.2f} m/s, "
+                     f"min {u.gate.v_min:g} m/s, wheel {wheel:.1f} deg")
     if u.code and u.code != was_code:
       if not was_code:
         u.episode_s = DT_CTRL
@@ -398,9 +403,11 @@ class CarController(CarControllerBase):
       if self.torque_mult is not None:
         # decided before the sender (it sets the effort scale), committed once the frame is known to be DRIVE
         mult_was = self.torque_mult.code
+        gate_was = self.torque_mult.gate.open
         lat_scale = self.torque_mult.decide(
           settings.torque_mult_code, settings.mult_lat_scale, bool(lkas_active and angle_ready),
-          bool(CS.out.steerFaultTemporary or CS.out.steerFaultPermanent), CS.eps_reset_watch.ref_latched)
+          bool(CS.out.steerFaultTemporary or CS.out.steerFaultPermanent), CS.eps_reset_watch.ref_latched,
+          v_ego=CS.out.vEgo, min_speed=settings.mult_min_speed)
       desired_angle = actuators.steeringAngleDeg
       if self.cmd_lowpass is not None:
         # before the sender, so its clamp and step limits still bound what is sent; restarts at the wheel on each engage
@@ -415,7 +422,7 @@ class CarController(CarControllerBase):
         self._log_dwell(CS)
       if self.torque_mult is not None:
         self.torque_mult.commit(sent)
-        self._log_mult(CS, mult_was, settings.torque_mult_code, settings.mult_lat_scale)
+        self._log_mult(CS, mult_was, settings.torque_mult_code, settings.mult_lat_scale, settings.mult_min_speed, gate_was)
         v3_byte3 = self.torque_mult.byte3
       v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0

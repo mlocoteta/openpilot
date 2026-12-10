@@ -307,3 +307,16 @@ def test_only_the_declared_t2f_accord_has_it():
   assert ci.CC.angle_sender.dwell is ci.CC.dwell_limiter
   assert not dwell_limit_car(accord(angle=False).CP) and accord(angle=False).CC.dwell_limiter is None
   assert rdx().CC.dwell_limiter is None and rdx().CC.angle_sender.dwell is None
+
+
+def test_decode_6a5_layout():
+  """0x6A5 (V11 current status): B0:B1 cap u16, B2:B3 iq_ref s16, B4/B5/B6 s8 high bytes, B7 code | arm<<3 | engage<<4 |
+  mixen<<5 | fresh<<6."""
+  from opendbc.car.honda.meps.reset_watch import IQ_CLAMP, decode_6a5
+  dat = bytes([0x7F, 0xFF]) + (-22016).to_bytes(2, "big", signed=True) + bytes([0xF6, 0x05, 0x80, 0x03 | 0x08 | 0x10 | 0x40])
+  d = decode_6a5(dat)
+  assert d == dict(cap=32767, iq_ref=-22016, iq_meas_hi=-10, mix_out_hi=5, driver_hi=-128, code=3, arm=True, engage=True,
+                   mixen=False, fresh=True)
+  assert abs(d["iq_ref"]) >= IQ_CLAMP == 22016
+  d = decode_6a5(bytes([0, 0x10, 0x56, 0x00, 0x7F, 0, 0, 0x20]))
+  assert d["cap"] == 16 and d["iq_ref"] == 22016 and d["iq_meas_hi"] == 127 and d["code"] == 0 and d["mixen"] and not d["engage"]

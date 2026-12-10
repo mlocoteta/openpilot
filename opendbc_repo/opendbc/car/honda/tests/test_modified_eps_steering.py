@@ -53,7 +53,7 @@ def test_angle_mode_levels_are_the_old_levels_near_centre_and_not_settings():
   assert not hasattr(DEFAULT_SETTINGS, "override_start_torque") and not hasattr(DEFAULT_SETTINGS, "fade_up_s")
   assert set(DEFAULT_SETTINGS.__dataclass_fields__) == {"min_steer_speed_mph", "angle_rate_limit_deg_s", "dwell_limit",
                                                                 "torque_mult_code", "mult_lat_scale", "cmd_lowpass",
-                                                         "cmd_lowpass_hz"}
+                                                         "cmd_lowpass_hz", "mult_min_speed"}
 
 
 def test_the_hold_restarts_when_the_torque_comes_back():

@@ -42,6 +42,22 @@ def decode_6a2(dat: bytes) -> dict:
               counter=(dat[7] >> 4) & 0x3, checksum=dat[7] & 0xF)
 
 
+IQ_CLAMP = 22016   # V11 current clamp on 0x6A5 iq_ref
+
+
+def decode_6a5(dat: bytes) -> dict:
+  """Hand decoder for an 8-byte 0x6A5 frame (EPS firmware V11 current status, bus 0 at ~98.6 Hz; it is relayed on src 0 /
+  2 / 130, use src 0). B0:B1 current cap u16 (32767 = slack), B2:B3 iq_ref s16 (clamped at +-IQ_CLAMP), B4 iq_meas high
+  byte s8, B5 mix_out high byte s8, B6 driver-demand high byte s8, B7 = code (bits 2:0, the multiplier code the EPS is
+  applying) | arm << 3 | engage << 4 | mixen << 5 | fresh << 6."""
+  def s8(i):
+    return dat[i] - 256 if dat[i] >= 128 else dat[i]
+  b7 = dat[7]
+  return dict(cap=int.from_bytes(dat[0:2], "big"), iq_ref=int.from_bytes(dat[2:4], "big", signed=True),
+              iq_meas_hi=s8(4), mix_out_hi=s8(5), driver_hi=s8(6), code=b7 & 0x7, arm=bool(b7 & 0x08),
+              engage=bool(b7 & 0x10), mixen=bool(b7 & 0x20), fresh=bool(b7 & 0x40))
+
+
 class ResetDetector:
   """Counts EPS reboots from the 0x6A2 stream. update() takes one frame (its time and COUNTER) and returns True when that
   frame is the first after a reset."""

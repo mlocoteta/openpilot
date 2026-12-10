@@ -25,14 +25,15 @@ from opendbc.safety.tests.libsafety import libsafety_py
 
 class MultCar(Car):
   """The Accord harness with the operator files and carState faults scriptable and the 0xE4 frame returned raw."""
-  def __init__(self, ci, code=None, scale=1.0, **kw):
+  def __init__(self, ci, code=None, scale=1.0, min_speed=0.0, **kw):
     super().__init__(ci, **kw)
     self.fault_temp = self.fault_perm = False
-    self.set(code, scale)
+    self.set(code, scale, min_speed=min_speed)
 
-  def set(self, code, scale, dwell=True):
+  def set(self, code, scale, dwell=True, min_speed=0.0):
+    # min_speed 0 = no speed gate (the tests below the speed gate section check the code logic on its own)
     self.ci.CC.modified_eps_settings = SimpleNamespace(current=lambda: ModifiedEpsSettings(
-      dwell_limit=dwell, torque_mult_code=code, mult_lat_scale=scale))
+      dwell_limit=dwell, torque_mult_code=code, mult_lat_scale=scale, mult_min_speed=min_speed))
 
   def step(self, lat, desired):
     self.k += 1
@@ -276,7 +277,146 @@ def test_carlog_lines_config_on_periodic_off_with_reason():
   finally:
     carlog.removeHandler(h)
   ml = [x for x in lines if x.startswith("EPS torque mult")]
-  assert ml[0] == "EPS torque mult config: code 7 (6x), lat scale 0.5"
+  assert ml[0] == "EPS torque mult config: code 7 (6x), lat scale 0.5, min speed 0 m/s"
   assert sum(x.startswith("EPS torque mult on: code 7 (6x), scale 0.500") for x in ml) == 1
   assert sum(x.startswith("EPS torque mult: code 7 (6x)") for x in ml) >= 1      # periodic while on
   assert ml[-1].startswith("EPS torque mult off: reason steer_fault")
+
+
+# --- speed gate (12-10): codes above 1x only above /data/HondaEpsMultMinSpeed (default 6 m/s) ---
+
+def test_speed_gate_defaults_and_parse():
+  assert M.MIN_SPEED_FLAG == "/data/HondaEpsMultMinSpeed" and M.DEFAULT_MIN_SPEED == 6.0
+  assert ModifiedEpsSettings().mult_min_speed == M.DEFAULT_MIN_SPEED
+  assert M.parse_min_speed(None) == M.DEFAULT_MIN_SPEED
+  for text, v in (("7", 7.0), ("5.5\n", 5.5), ("0", 0.0), ("99", M.MIN_SPEED_MAX), ("-1", M.DEFAULT_MIN_SPEED),
+                  ("nan", M.DEFAULT_MIN_SPEED), ("inf", M.DEFAULT_MIN_SPEED), ("x", M.DEFAULT_MIN_SPEED), ("", M.DEFAULT_MIN_SPEED)):
+    assert M.parse_min_speed(text) == v, text
+
+
+def test_speed_gate_hysteresis_hold_and_ramp():
+  g = M.SpeedGate()
+  assert g.update(10.0, 6.0) == pytest.approx(0.0) and not g.open   # the hold has to pass first, even when fast at start
+  for _ in range(48):
+    g.update(10.0, 6.0)
+  assert not g.open
+  g.update(10.0, 6.0)
+  assert g.open                                                        # 50 frames = 0.5 s at >= 6.5
+  lv = [g.update(10.0, 6.0) for _ in range(60)]
+  assert lv[-1] == 1.0 and all(b >= a for a, b in zip(lv, lv[1:], strict=False))
+  assert max(b - a for a, b in zip(lv, lv[1:], strict=False)) <= M.DT_CTRL / M.RAMP_UP_S + 1e-9
+  for v in (6.0, 5.6, 5.5):                                            # inside the band: stays open
+    assert g.update(v, 6.0) == 1.0 and g.open
+  g.update(5.49, 6.0)
+  assert not g.open                                                    # closes at once below 5.5
+  n = 0
+  while g.update(5.0, 6.0) > 0.0:
+    n += 1
+  assert n <= M.RAMP_DOWN_S / M.DT_CTRL
+  # dips back above 6.5 shorter than the hold do not reopen it
+  for _ in range(5):
+    for _ in range(40):
+      assert g.update(7.0, 6.0) == 0.0
+    g.update(6.2, 6.0)
+  assert not g.open
+
+
+def test_speed_gate_off_at_zero():
+  g = M.SpeedGate()
+  assert g.update(0.0, 0.0) == 1.0 and g.open
+
+
+def test_low_speed_holds_1x_with_reason():
+  u = TorqueMult()
+  for _ in range(200):
+    assert u.decide(3, 1.0, True, False, True, v_ego=4.3, min_speed=6.0) == 1.0
+    assert u.commit(True) == 0 and u.reason == M.LOW_SPEED and u.byte3 == 0xA0
+
+
+def test_low_speed_reason_priority():
+  u = TorqueMult()
+  u.decide(3, 1.0, False, True, False, v_ego=1.0, min_speed=6.0)
+  assert u.pending_reason == M.NOT_STEERING                            # disengaged reads as lat_inactive, not low_speed
+  u.decide(3, 1.0, True, True, False, v_ego=1.0, min_speed=6.0)
+  assert u.pending_reason == M.LOW_SPEED
+
+
+def test_codes_below_1x_are_not_gated():
+  for code in (1, 2):
+    u = TorqueMult()
+    u.decide(code, 1.0, True, False, True, v_ego=1.0, min_speed=6.0)
+    assert u.commit(True) == code
+
+
+@pytest.mark.parametrize("code,scale", [(3, 1.0), (3, 0.6), (7, 1.0), (4, 0.5)])
+def test_net_gain_is_continuous_through_the_gate(code, scale):
+  """factor * trim goes 1x -> factor * scale over the ramp, and back, with no step above one ramp increment."""
+  u = TorqueMult()
+  f = CODE_FACTOR[code]
+  speeds = [4.0] * 50 + [8.0] * 150 + [5.0] * 60 + [8.0] * 150
+  gains = []
+  for v in speeds:
+    s = u.decide(code, scale, True, False, True, v_ego=v, min_speed=6.0)
+    u.commit(True)
+    gains.append(CODE_FACTOR[u.code] * (s if u.code else 1.0))
+    assert s <= 1.0 and s >= M.LAT_SCALE_MIN
+  full = f * scale
+  assert gains[0] == 1.0 and gains[199] == pytest.approx(full) and gains[-1] == pytest.approx(full)
+  assert min(gains[200:260]) == 1.0
+  up = abs(full - 1.0) * M.DT_CTRL / M.RAMP_UP_S
+  down = abs(full - 1.0) * M.DT_CTRL / M.RAMP_DOWN_S
+  steps = [abs(b - a) for a, b in zip(gains, gains[1:], strict=False)]
+  assert max(steps) <= max(up, down) + 1e-9
+
+
+def test_no_angle_scheduling_in_the_gate():
+  """Same speeds, any wheel angle / effort: the same codes and trims (speed alone decides)."""
+  def run(wheel):
+    car = MultCar(accord(), code=3, scale=1.0, min_speed=6.0, v=4.0, wheel=wheel)
+    out = []
+    for i in range(300):
+      car.v = 4.0 if i < 60 else 9.0
+      car.step(True, wheel + 5.0)
+      out.append((car.mult.code, round(car.mult.scale, 9)))
+    return out
+  assert run(0.0) == run(90.0) == run(-200.0)
+
+
+def test_gate_frames_pass_panda_through_a_speed_sweep():
+  car = MultCar(accord(), code=3, scale=1.0, min_speed=6.0, v=3.0)
+  rng = random.Random(11)
+  codes = set()
+  for i in range(1500):
+    car.v = 6.0 + 3.0 * math.sin(i / 120.0)
+    dat, ok = car.step(True, 10.0 * math.sin(i / 50.0) + rng.uniform(-1, 1))
+    assert ok, (i, dat.hex())
+    assert dat[3] in (0xA0, 0xA3)
+    codes.add(dat[3])
+    car.wheel = target_deg(dat) if drive(dat) else car.wheel
+  assert codes == {0xA0, 0xA3}
+
+
+def test_carlog_speed_gate_lines():
+  lines = []
+
+  class Grab(logging.Handler):
+    def emit(self, record):
+      lines.append(record.getMessage())
+  h = Grab()
+  carlog.addHandler(h)
+  try:
+    car = MultCar(accord(), code=3, scale=1.0, min_speed=6.0, v=4.0)
+    for i in range(400):
+      car.v = 4.0 if i < 50 or i >= 250 else 8.0
+      car.step(True, 3.0)
+  finally:
+    carlog.removeHandler(h)
+  ml = [x for x in lines if x.startswith("EPS torque mult")]
+  assert ml[0] == "EPS torque mult config: code 3 (2x), lat scale 1.0, min speed 6 m/s"
+  assert sum(x.startswith("EPS torque mult speed gate open: v 8.00 m/s, min 6 m/s") for x in ml) == 1
+  assert sum(x.startswith("EPS torque mult speed gate closed: v 4.00 m/s, min 6 m/s") for x in ml) == 1
+  assert sum(x.startswith("EPS torque mult on: code 3 (2x)") for x in ml) == 1
+  assert ml[-1].startswith("EPS torque mult off: reason low_speed")
+  i_open = next(i for i, x in enumerate(ml) if "speed gate open" in x)
+  i_on = next(i for i, x in enumerate(ml) if x.startswith("EPS torque mult on"))
+  assert i_open < i_on

@@ -38,7 +38,7 @@ def response(lp, f_hz, hz=L.DEFAULT_HZ, n=3000):
 
 def test_defaults_and_flags():
   assert L.LOWPASS_FLAG == "/data/HondaEpsCmdLowpass" and L.LOWPASS_HZ_FLAG == "/data/HondaEpsCmdLowpassHz"
-  assert L.DEFAULT_HZ == 3.0
+  assert L.DEFAULT_HZ == 4.0
   assert DEFAULT_SETTINGS.cmd_lowpass is True and DEFAULT_SETTINGS.cmd_lowpass_hz == L.DEFAULT_HZ
 
 
@@ -72,13 +72,24 @@ def test_default_coefficients_pinned():
 
 
 def test_frequency_response_at_default():
-  """3 Hz: control band passes with ~75 ms delay; the ripple band (6.8 Hz) and the 20 Hz model staircase are cut."""
+  """4 Hz (default since 12-10): control band passes with ~56 ms delay; the ripple band (6.8 Hz) and the 20 Hz model
+  staircase are cut."""
   lp = CmdLowpass()
-  for f, gmin, lag_max in ((0.5, 0.999, 0.080), (1.0, 0.99, 0.080)):
+  for f, gmin in ((0.5, 0.999), (1.0, 0.995)):
     g, lag = response(lp, f)
-    assert g > gmin and 0.06 < lag < lag_max, (f, g, lag)
-  assert response(lp, 6.8)[0] < 0.2
-  assert response(lp, 20.0)[0] < 0.02
+    assert g > gmin and 0.045 < lag < 0.065, (f, g, lag)
+  assert response(lp, 6.8)[0] < 0.35
+  assert response(lp, 20.0)[0] < 0.035
+
+
+def test_frequency_response_at_3hz():
+  """3 Hz (the previous default, /data/HondaEpsCmdLowpassHz = 3): ~75 ms delay, deeper cut."""
+  lp = CmdLowpass()
+  for f, gmin in ((0.5, 0.999), (1.0, 0.99)):
+    g, lag = response(lp, f, hz=3.0)
+    assert g > gmin and 0.06 < lag < 0.080, (f, g, lag)
+  assert response(lp, 6.8, hz=3.0)[0] < 0.2
+  assert response(lp, 20.0, hz=3.0)[0] < 0.02
 
 
 def test_step_overshoot_bounded():
@@ -95,7 +106,7 @@ def test_engage_starts_at_wheel_without_step():
   y0 = lp.update(40.0, -12.0, False)          # previous frame not steering: restart at the wheel
   b0 = butter2(L.DEFAULT_HZ)[0][0]
   assert y0 == pytest.approx(-12.0 + b0 * (40.0 + 12.0))
-  assert abs(y0 + 12.0) < 0.5
+  assert b0 < 0.015 and abs(y0 + 12.0) < 0.75          # a 52 deg plan jump moves the first target < 1 deg
 
 
 def test_off_passes_raw_and_switching_on_does_not_step():
@@ -141,9 +152,10 @@ def test_no_angle_or_speed_scheduling():
 # --- CarController ---
 
 class LpCar(MultCar):
-  def set(self, code, scale, dwell=True, on=True, hz=L.DEFAULT_HZ):
+  def set(self, code, scale, dwell=True, on=True, hz=L.DEFAULT_HZ, min_speed=0.0):
     self.ci.CC.modified_eps_settings = SimpleNamespace(current=lambda: ModifiedEpsSettings(
-      dwell_limit=dwell, torque_mult_code=code, mult_lat_scale=scale, cmd_lowpass=on, cmd_lowpass_hz=hz))
+      dwell_limit=dwell, torque_mult_code=code, mult_lat_scale=scale, cmd_lowpass=on, cmd_lowpass_hz=hz,
+      mult_min_speed=min_speed))
 
 
 def test_only_the_declared_t2f_accord_has_it():
@@ -183,7 +195,7 @@ def test_filter_on_cuts_chatter_in_the_sent_target_and_panda_allows_every_frame(
   _, raw = run_car(False, code, sweep=False)
   car, filt = run_car(True, code, sweep=False)
   assert len(raw) == len(filt) > 800
-  assert hf(filt) < 0.6 * hf(raw), (hf(filt), hf(raw))   # 0.22 vs 0.43: the 6.8 Hz part at -14 dB is what is left
+  assert hf(filt) < 0.75 * hf(raw), (hf(filt), hf(raw))  # 4 Hz: 0.30 vs 0.43 (3 Hz: 0.22); the 6.8 Hz part at -10 dB is left
   assert abs(np.mean(filt[300:]) - np.mean(raw[300:])) < 0.3                  # same plan underneath
   _, raw = run_car(False, code)                                                 # slow sweep: still tracks it
   _, filt = run_car(True, code)
@@ -244,9 +256,9 @@ def test_carlog_config_line():
     car.set(None, 1.0, on=False)
     for _ in range(5):
       car.step(True, 1.0)
-    car.set(None, 1.0, on=True, hz=4.0)
+    car.set(None, 1.0, on=True, hz=3.0)
     car.step(True, 1.0)
   finally:
     carlog.removeHandler(h)
   assert [x for x in lines if "EPS cmd lowpass" in x] == [
-    "EPS cmd lowpass config: on, cutoff 3 Hz", "EPS cmd lowpass config: off, cutoff 3 Hz", "EPS cmd lowpass config: on, cutoff 4 Hz"]
+    "EPS cmd lowpass config: on, cutoff 4 Hz", "EPS cmd lowpass config: off, cutoff 4 Hz", "EPS cmd lowpass config: on, cutoff 3 Hz"]

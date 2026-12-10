@@ -7,8 +7,8 @@ current ripple, which the torque multiplier amplifies. The wheel itself carries 
 control bandwidth is not tracked anyway.
 
 Design: 2nd-order Butterworth low-pass, bilinear transform with the cutoff prewarped, direct form I (state in degrees, so a
-cutoff change keeps the state and never steps the output). Default cutoff DEFAULT_HZ: -14 dB at 6.8 Hz, -28 dB at the 20 Hz
-staircase, ~75 ms group delay at 0.5-1 Hz (lagd's learned lateral delay absorbs a constant delay). No gain scheduling by
+cutoff change keeps the state and never steps the output). Default cutoff DEFAULT_HZ (4 Hz; 3 Hz until 12-10): -10 dB at 6.8 Hz, -30 dB at
+the 20 Hz staircase, ~56 ms group delay at 0.5-1 Hz (lagd's learned lateral delay absorbs a constant delay). No gain scheduling by
 steering angle or speed: one fixed linear filter.
 
 State: reset to the measured wheel angle (steady state: x1 = x2 = y1 = y2 = wheel) on every frame the sender did not steer
@@ -30,7 +30,7 @@ from opendbc.car import DT_CTRL
 
 LOWPASS_FLAG = "/data/HondaEpsCmdLowpass"
 LOWPASS_HZ_FLAG = "/data/HondaEpsCmdLowpassHz"
-DEFAULT_HZ = 3.0
+DEFAULT_HZ = 4.0
 HZ_MIN, HZ_MAX = 1.0, 10.0
 
 

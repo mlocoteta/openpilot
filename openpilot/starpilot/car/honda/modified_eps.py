@@ -5,7 +5,8 @@ import time
 
 from opendbc.car.honda.meps.cmd_lowpass import LOWPASS_FLAG, LOWPASS_HZ_FLAG, parse_hz, parse_on
 from opendbc.car.honda.meps.dwell_limit import DWELL_LIMIT_FLAG
-from opendbc.car.honda.meps.torque_mult import MULT_FLAG, MULT_LAT_SCALE_FLAG, parse_code, parse_lat_scale
+from opendbc.car.honda.meps.torque_mult import (MIN_SPEED_FLAG, MULT_FLAG, MULT_LAT_SCALE_FLAG, parse_code, parse_lat_scale,
+                                                 parse_min_speed)
 from opendbc.car.honda.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, DEFAULT_SETTINGS, ModifiedEpsSettings
 
 REFRESH_NS = 1_000_000_000
@@ -60,6 +61,14 @@ def mult_lat_scale(path: str = MULT_LAT_SCALE_FLAG) -> float | None:
   return parse_lat_scale(text)
 
 
+def mult_min_speed(path: str = MIN_SPEED_FLAG) -> float:
+  """The torque multiplier's speed gate (m/s): codes above 1x go out only above it. Absent / unreadable / invalid = the
+  default (6 m/s); a number >= 0 is clamped to [0, 30]; 0 = no gate. ssh `echo 7 > /data/HondaEpsMultMinSpeed` takes effect
+  within a second."""
+  present, text = _read_text(path)
+  return parse_min_speed(text if present else None)
+
+
 def cmd_lowpass_on(path: str = LOWPASS_FLAG) -> bool:
   """The T2F Accord's steering command low-pass (opendbc meps/cmd_lowpass.py): on unless the file holds "0".
   ssh `echo 0 > /data/HondaEpsCmdLowpass` turns it off within a second; `rm` it (or `echo 1 >`) turns it back on."""
@@ -68,14 +77,14 @@ def cmd_lowpass_on(path: str = LOWPASS_FLAG) -> bool:
 
 
 def cmd_lowpass_hz(path: str = LOWPASS_HZ_FLAG) -> float:
-  """Its cutoff (Hz): absent / invalid = the default (3 Hz), a number is clamped to [1, 10]."""
+  """Its cutoff (Hz): absent / invalid = the default (4 Hz), a number is clamped to [1, 10]."""
   present, text = _read_text(path)
   return parse_hz(text if present else None)
 
 
 def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = MULT_FLAG,
                   scale_flag: str = MULT_LAT_SCALE_FLAG, lowpass_flag: str = LOWPASS_FLAG,
-                  lowpass_hz_flag: str = LOWPASS_HZ_FLAG) -> ModifiedEpsSettings:
+                  lowpass_hz_flag: str = LOWPASS_HZ_FLAG, min_speed_flag: str = MIN_SPEED_FLAG) -> ModifiedEpsSettings:
   d = DEFAULT_SETTINGS
   return ModifiedEpsSettings(
     min_steer_speed_mph=int(_number(params, "HondaMinSteerSpeed", d.min_steer_speed_mph, 0, 45)),
@@ -84,6 +93,7 @@ def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = M
     dwell_limit=dwell_limit_on(dwell_flag),
     torque_mult_code=torque_mult_code(mult_flag),
     mult_lat_scale=mult_lat_scale(scale_flag),
+    mult_min_speed=mult_min_speed(min_speed_flag),
     cmd_lowpass=cmd_lowpass_on(lowpass_flag),
     cmd_lowpass_hz=cmd_lowpass_hz(lowpass_hz_flag),
   )

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Build 0x15 EPS reset watch, offline: EPS resets, REF_LATCHED, resets per engaged minute, and the dwell limiter, from rlogs.
 
-  eps_reset_watch.py <rlog> [<rlog> ...]          (segments of one route, in order)
+  eps_reset_watch.py [--hz F] [--min-speed V] <rlog> [<rlog> ...]   (segments of one route, in order)
+
+  --hz F          what-if cutoff for the offline low-pass replay (default: the build default, meps/cmd_lowpass.DEFAULT_HZ)
+  --min-speed V   what-if torque multiplier speed gate threshold, m/s (default meps/torque_mult.DEFAULT_MIN_SPEED)
 
 Two independent reset counts:
   raw:    the hand decoder (meps/reset_watch.decode_6a2) + ResetDetector on every bus-0 0x6A2 frame at its log time
@@ -25,8 +28,11 @@ on latActive frames of
 Two numbers each: "route" high-passes the whole route and keeps the latActive frames (it includes the jumps at each
 engage / disengage, where the command snaps between the plan and the wheel), "steady" high-passes each latActive run of
 >= 0.15 s on its own (the content while steering).
-0x6A5 iq_ref (EPS firmware V11): bytes 2-3, int16 (IQ_PEAK in the DIAG layout, meps/limit_diag.py); the V11 current clamp
-is +-22016, so frames at |iq_ref| >= 22016 count as clamp hits. Empirical decode from route 0000004e (no V11 spec yet).
+0x6A5 (EPS firmware V11 current status, src 0 only; meps/reset_watch.decode_6a5): iq_ref (B2:B3 s16) frames at
+|iq_ref| >= 22016 (the V11 clamp) count as clamp hits, split by vEgo band, with the code the EPS reports applying (B7 bits
+2:0) and its engage bit. Speed gate what-if (meps/torque_mult.SpeedGate, offline on carState vEgo): for every clamp hit and
+reset, whether the gate would have held 1x there, and the 2x time the gate removes. The 2x current is not modelled; a hit
+under a closed gate means that frame would have gone out at 1x (half the multiplied current).
 
 0xE4 on the T2F Accord is a 5-byte frame: never guard it with len >= 8.
 """
@@ -40,8 +46,9 @@ from opendbc.can import CANParser
 from opendbc.car import Bus
 from opendbc.car.honda.meps.cmd_lowpass import CmdLowpass
 from opendbc.car.honda.meps.dwell_limit import TRIGGER_ANGLE_DEG, DwellLimiter
-from opendbc.car.honda.meps.reset_watch import EpsResetWatch, ResetDetector, decode_6a2
-from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, GUARD, GUARD_MASK
+from opendbc.car.honda.meps.cmd_lowpass import DEFAULT_HZ as LOWPASS_DEFAULT_HZ
+from opendbc.car.honda.meps.reset_watch import IQ_CLAMP, EpsResetWatch, ResetDetector, decode_6a2, decode_6a5
+from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, DEFAULT_MIN_SPEED, GUARD, GUARD_MASK, SpeedGate
 from opendbc.car.honda.values import CAR, DBC
 from openpilot.tools.lib.logreader import LogReader
 
@@ -54,7 +61,7 @@ def which(m):
 
 
 LOWPASS_LINE = re.compile(r"EPS cmd lowpass config: (on|off), cutoff ([0-9.]+) Hz")
-IQ_CLAMP = 22016
+SPEED_BANDS = (0.0, 4.0, 6.0, 10.0, 20.0, math.inf)   # m/s; the gate splits at 6
 HF_HZ = 4.0
 STEADY_MIN_FRAMES = 15
 
@@ -94,31 +101,35 @@ class CmdStats:
   """carControl command, carState wheel, the 0xE4 DRIVE target and 0x6A5 iq_ref, for the >4 Hz report."""
   def __init__(self):
     self.cc = []          # (t, cmd, latActive)
-    self.cs = []          # (t, wheel)
+    self.cs = []          # (t, wheel, vEgo)
     self.sent = []        # (t, target or nan when not DRIVE)
-    self.iq = []          # (t, iq_ref)
+    self.iq = []          # (t, iq_ref, code, engage) from 0x6A5 src 0
     self.lowpass = []     # (t, on, hz) from the carlog
+    self.what_if_hz = LOWPASS_DEFAULT_HZ
+    self.what_if_min_speed = DEFAULT_MIN_SPEED
 
   def line(self, t, text):
     mm = LOWPASS_LINE.search(text)
     if mm:
       self.lowpass.append((t, mm.group(1) == "on", float(mm.group(2))))
 
-  def replay(self, t, cmd, wheel, lat):
+  def replay(self, t, cmd, wheel, lat, fixed_hz=None):
+    """The command after the low-pass: with the car's logged config, or (fixed_hz) on at that cutoff throughout."""
     import numpy as np
-    if not self.lowpass:
+    if not self.lowpass and fixed_hz is None:
       return np.array(cmd, dtype=float)
     lp, out, k, prev = CmdLowpass(), np.empty(len(cmd)), 0, False
-    on, hz = self.lowpass[0][1], self.lowpass[0][2]
+    sched = [] if fixed_hz is not None else self.lowpass
+    on, hz = (True, fixed_hz) if fixed_hz is not None else (self.lowpass[0][1], self.lowpass[0][2])
     for i in range(len(cmd)):
-      while k < len(self.lowpass) and self.lowpass[k][0] <= t[i]:
-        on, hz = self.lowpass[k][1], self.lowpass[k][2]
+      while k < len(sched) and sched[k][0] <= t[i]:
+        on, hz = sched[k][1], sched[k][2]
         k += 1
       out[i] = lp.update(cmd[i], wheel[i], prev, on, hz) if lat[i] else wheel[i]
       prev = bool(lat[i])
     return out
 
-  def report(self):
+  def report(self, resets=()):
     import numpy as np
     if len(self.cc) < 64 or len(self.cs) < 2:
       print("command >4 Hz: no carControl / carState")
@@ -126,7 +137,8 @@ class CmdStats:
     cc, cs = np.array(self.cc), np.array(self.cs)
     t, cmd, lat = cc[:, 0], cc[:, 1], cc[:, 2] > 0
     wheel = np.interp(t, cs[:, 0], cs[:, 1])
-    series = [("cmd", cmd), ("filtered", self.replay(t, cmd, wheel, lat))]
+    series = [("cmd", cmd), ("filtered", self.replay(t, cmd, wheel, lat)),
+              (f"lp {self.what_if_hz:g}Hz", self.replay(t, cmd, wheel, lat, fixed_hz=self.what_if_hz))]
     if self.sent:
       se = np.array(self.sent)
       idx = np.clip(np.searchsorted(se[:, 0], t, "right") - 1, 0, len(se) - 1)   # the last 0xE4 sent by then
@@ -141,11 +153,52 @@ class CmdStats:
       print(f"  {name:<9} route {fmt(route)} deg, steady {fmt(steady)} deg")
     if self.iq:
       iq = np.array(self.iq)
-      hits = iq[np.abs(iq[:, 1]) >= IQ_CLAMP, 0]
+      hit = np.abs(iq[:, 1]) >= IQ_CLAMP
+      hits = iq[hit, 0]
       print(f"0x6A5 iq_ref: {len(iq)} frames, rms {np.std(iq[:, 1]):.0f}, max |iq| {np.abs(iq[:, 1]).max():.0f}, "
             f"clamp hits (|iq| >= {IQ_CLAMP}): {len(hits)}" + (f" at {', '.join(f'{x:.2f}' for x in hits[:20])} s" if len(hits) else ""))
+      self.report_bands(iq, hit, cs, np.asarray(resets, dtype=float))
     else:
       print("0x6A5 iq_ref: no frames")
+
+  def gate_level(self, cs, v_min):
+    """The speed gate level (0 closed .. 1 open) at each carState time, replayed offline (100 Hz, as in CarController)."""
+    import numpy as np
+    g, out = SpeedGate(), np.empty(len(cs))
+    for i in range(len(cs)):
+      out[i] = g.update(cs[i, 2], v_min)
+    return out
+
+  def report_bands(self, iq, hit, cs, resets):
+    import numpy as np
+    v_iq = np.interp(iq[:, 0], cs[:, 0], cs[:, 2])
+    print(f"0x6A5 clamp hits by vEgo band (frames; EPS-reported code at the hit; engage bit):")
+    for lo, hi in zip(SPEED_BANDS[:-1], SPEED_BANDS[1:], strict=True):
+      band = (v_iq >= lo) & (v_iq < hi)
+      sel = hit & band
+      codes = Counter(int(c) for c in iq[sel, 2])
+      eng = int(iq[sel, 3].sum())
+      print(f"  {lo:4.0f}-{hi:<4.0f} m/s: {int(sel.sum()):3d} hits / {int(band.sum()):6d} frames" +
+            (f", codes {dict(sorted(codes.items()))}, engage {eng}" if sel.any() else ""))
+    below = hit & (v_iq < 6.0)
+    print(f"  < 6 m/s: {int(below.sum())}, >= 6 m/s: {int((hit & (v_iq >= 6.0)).sum())}")
+    # speed gate what-if
+    v_min = self.what_if_min_speed
+    lvl = self.gate_level(cs, v_min)
+    at = lambda x: lvl[np.clip(np.searchsorted(cs[:, 0], x, "right") - 1, 0, len(cs) - 1)]
+    hl = at(iq[hit, 0]) if hit.any() else np.array([])
+    rl = at(resets) if len(resets) else np.array([])
+    eng = iq[:, 3] > 0
+    two_x = eng & (iq[:, 2] >= 3)
+    gated = two_x & (at(iq[:, 0]) <= 0.0)
+    print(f"speed gate what-if (v_min {v_min:g} m/s, open >= {v_min + 0.5:g} held 0.5 s, close < {max(v_min - 0.5, 0):g}):")
+    print(f"  clamp hits under a closed gate (would be 1x): {int((hl <= 0).sum())}, ramping: "
+          f"{int(((hl > 0) & (hl < 1)).sum())}, open (2x as sent): {int((hl >= 1).sum())}")
+    print(f"  resets under a closed gate: {int((rl <= 0).sum())} of {len(rl)}" +
+          (f" (v {', '.join(f'{x:.1f}' for x in np.interp(resets, cs[:, 0], cs[:, 2]))} m/s)" if len(rl) else ""))
+    print(f"  EPS at a code >= 3 with engage: {two_x.sum() / 98.6:.1f} s, of which the gate would hold 1x: {gated.sum() / 98.6:.1f} s")
+    trans = np.flatnonzero(np.diff((lvl > 0).astype(int)))
+    print(f"  gate transitions (open/close edges on this drive): {len(trans)}")
 
 
 MULT_LINE = re.compile(r"EPS torque mult (config|on|off)?:?\s*(.*)")
@@ -243,6 +296,11 @@ def main(argv):
   paths = list(argv)
   mult = MultStats()
   cmdst = CmdStats()
+  for opt, attr in (("--hz", "what_if_hz"), ("--min-speed", "what_if_min_speed")):
+    if opt in paths:
+      i = paths.index(opt)
+      setattr(cmdst, attr, float(paths[i + 1]))
+      del paths[i:i + 2]
   cp = CANParser(DBC[CAR.HONDA_ACCORD_9G][Bus.pt], [("EPS_LINEAR_ANGLE", math.nan), ("EPS_CAL_STATUS", math.nan)], 0)
   watch = EpsResetWatch(True)
   raw = ResetDetector()
@@ -274,7 +332,7 @@ def main(argv):
         cmdst.cc.append((t, m.carControl.actuators.steeringAngleDeg, bool(m.carControl.latActive)))
         continue
       if w == "carState":
-        cmdst.cs.append((t, m.carState.steeringAngleDeg))
+        cmdst.cs.append((t, m.carState.steeringAngleDeg, m.carState.vEgo))
         continue
       if w == "can":
         frames = [(c.address, bytes(c.dat), c.src) for c in m.can if c.src == 0]
@@ -288,7 +346,8 @@ def main(argv):
               latch_events.append((t, d["ref_latched"], d["published_angle"]))
               last_latched = d["ref_latched"]
           elif addr == 0x6A5 and len(dat) == 8:
-            cmdst.iq.append((t, int.from_bytes(dat[2:4], "big", signed=True)))
+            d5 = decode_6a5(dat)
+            cmdst.iq.append((t, d5["iq_ref"], d5["code"], d5["engage"]))
           elif addr == 0x6A3 and len(dat) >= 2:
             moff = (dat[1] >> 6) & 1
             if moff and not last_moff:
@@ -336,7 +395,7 @@ def main(argv):
   print("dwell limiter (open loop) binding: " + ("; ".join(f"{a:.2f}-{b:.2f} s peak acc {pa:.2f} s ceiling {c:.1f} deg"
                                                           for a, b, pa, c in bind) or "never"))
   mult.report(engaged_s)
-  cmdst.report()
+  cmdst.report(resets)
   return 0
 
 
