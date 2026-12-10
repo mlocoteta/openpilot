@@ -14,6 +14,7 @@ import numpy as np
 
 from opendbc.car import DT_CTRL
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.honda.meps.cmd_lowpass import DEFAULT_HZ as CMD_LOWPASS_DEFAULT_HZ
 from opendbc.car.honda.values import HondaFlags, STEER_THRESHOLD
 
 STOCK_STEER_THRESHOLD = 1200
@@ -32,6 +33,8 @@ class ModifiedEpsSettings:
   dwell_limit: bool = True               # /data/HondaEpsDwellLimit ("0" = off): T2F Accord effort dwell limit (meps/dwell_limit.py)
   torque_mult_code: int | None = None    # /data/HondaEpsTorqueMult (0-7): T2F Accord EPS torque multiplier (meps/torque_mult.py); None = file absent
   mult_lat_scale: float | None = 1.0     # /data/HondaEpsMultLatScale: effort trim above 1x, [0.1, 1]; None = invalid file (holds 1x)
+  cmd_lowpass: bool = True               # /data/HondaEpsCmdLowpass ("0" = off): T2F Accord steering command low-pass (meps/cmd_lowpass.py)
+  cmd_lowpass_hz: float = CMD_LOWPASS_DEFAULT_HZ            # /data/HondaEpsCmdLowpassHz: its cutoff, [1, 10] Hz
 
 
 DEFAULT_SETTINGS = ModifiedEpsSettings()

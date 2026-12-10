@@ -4,8 +4,8 @@ from pathlib import Path
 
 from opendbc.car.honda.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, DEFAULT_SETTINGS
 from openpilot.common.params import Params
-from openpilot.starpilot.car.honda.modified_eps import (REFRESH_NS, ModifiedEpsPreferences, dwell_limit_on, read_settings,
-                                                        mult_lat_scale, torque_mult_code)
+from openpilot.starpilot.car.honda.modified_eps import (REFRESH_NS, ModifiedEpsPreferences, cmd_lowpass_hz, cmd_lowpass_on,
+                                                        dwell_limit_on, read_settings, mult_lat_scale, torque_mult_code)
 
 
 class TestModifiedEpsPreferences(unittest.TestCase):
@@ -31,7 +31,26 @@ class TestModifiedEpsPreferences(unittest.TestCase):
     self.assertEqual(settings.min_steer_speed_mph, 0)
     self.assertEqual(settings.angle_rate_limit_deg_s, ANGLE_RATE_LIMIT_MAX_DEG_S)   # 5000 reads as the 170 deg/s ceiling
     self.assertEqual(set(settings.__dataclass_fields__), {"min_steer_speed_mph", "angle_rate_limit_deg_s", "dwell_limit",
-                                                         "torque_mult_code", "mult_lat_scale"})   # no override settings
+                                                         "torque_mult_code", "mult_lat_scale", "cmd_lowpass",
+                                                         "cmd_lowpass_hz"})   # no override settings
+
+  def test_cmd_lowpass_files(self):
+    # T2F Accord steering command low-pass (opendbc meps/cmd_lowpass.py): on unless the kill switch holds "0"; cutoff file
+    flag = str(Path(self.temporary.name) / 'HondaEpsCmdLowpass')
+    hz = str(Path(self.temporary.name) / 'HondaEpsCmdLowpassHz')
+    self.assertTrue(cmd_lowpass_on(flag))                            # absent: on
+    self.assertEqual(cmd_lowpass_hz(hz), 3.0)                        # absent: 3 Hz
+    for content, expected in (('0', False), ('0\n', False), ('1', True), ('', True), ('off', True)):
+      Path(flag).write_text(content)
+      self.assertEqual(cmd_lowpass_on(flag), expected, content)
+      self.assertEqual(read_settings(self.params, lowpass_flag=flag).cmd_lowpass, expected, content)
+    for content, expected in (('4', 4.0), ('2.5\n', 2.5), ('0.1', 1.0), ('99', 10.0), ('x', 3.0), ('nan', 3.0), ('-1', 3.0)):
+      Path(hz).write_text(content)
+      self.assertEqual(cmd_lowpass_hz(hz), expected, content)
+      self.assertEqual(read_settings(self.params, lowpass_hz_flag=hz).cmd_lowpass_hz, expected, content)
+    Path(flag).unlink()
+    Path(flag).mkdir()                                               # unreadable: stays on
+    self.assertTrue(cmd_lowpass_on(flag))
 
   def test_dwell_limit_flag_file(self):
     # T2F Accord dwell limit (opendbc meps/dwell_limit.py): on unless the flag file holds "0"; no Params key, no rebuild

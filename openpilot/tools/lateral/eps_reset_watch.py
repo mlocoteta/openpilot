@@ -15,6 +15,19 @@ EPS torque multiplier (meps/torque_mult.py): time per code from the sent 0xE4 by
 the carlog lines ("EPS torque mult config / on / off: reason ...") with the clear reasons and the effort trim. Both are
 printed so they can be cross-checked.
 
+Steering command >4 Hz content (meps/cmd_lowpass.py): RMS of the >4 Hz part (4th-order Butterworth high-pass, zero phase)
+on latActive frames of
+  cmd      carControl.actuators.steeringAngleDeg (controls' command, before the low-pass)
+  filtered the command after the low-pass, replayed offline with the car's config from the carlog line
+           "EPS cmd lowpass config: on|off, cutoff F Hz" (no line: a build without the low-pass, so = cmd)
+  sent     the 0xE4 DRIVE target (what the EPS gets: after the low-pass and the sender's limits)
+  wheel    carState.steeringAngleDeg
+Two numbers each: "route" high-passes the whole route and keeps the latActive frames (it includes the jumps at each
+engage / disengage, where the command snaps between the plan and the wheel), "steady" high-passes each latActive run of
+>= 0.15 s on its own (the content while steering).
+0x6A5 iq_ref (EPS firmware V11): bytes 2-3, int16 (IQ_PEAK in the DIAG layout, meps/limit_diag.py); the V11 current clamp
+is +-22016, so frames at |iq_ref| >= 22016 count as clamp hits. Empirical decode from route 0000004e (no V11 spec yet).
+
 0xE4 on the T2F Accord is a 5-byte frame: never guard it with len >= 8.
 """
 import json
@@ -25,6 +38,7 @@ from collections import Counter
 
 from opendbc.can import CANParser
 from opendbc.car import Bus
+from opendbc.car.honda.meps.cmd_lowpass import CmdLowpass
 from opendbc.car.honda.meps.dwell_limit import TRIGGER_ANGLE_DEG, DwellLimiter
 from opendbc.car.honda.meps.reset_watch import EpsResetWatch, ResetDetector, decode_6a2
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, GUARD, GUARD_MASK
@@ -37,6 +51,101 @@ def which(m):
     return m.which()
   except Exception:   # event types newer than this schema
     return None
+
+
+LOWPASS_LINE = re.compile(r"EPS cmd lowpass config: (on|off), cutoff ([0-9.]+) Hz")
+IQ_CLAMP = 22016
+HF_HZ = 4.0
+STEADY_MIN_FRAMES = 15
+
+
+def _runs(mask, minlen):
+  out, i, n = [], 0, len(mask)
+  while i < n:
+    if mask[i]:
+      j = i
+      while j < n and mask[j]:
+        j += 1
+      if j - i >= minlen:
+        out.append((i, j))
+      i = j
+    else:
+      i += 1
+  return out
+
+
+def hf_rms(x, mask, fs=100.0):
+  """(route, steady) RMS of the > HF_HZ part of x on the mask frames; None when there is not enough data."""
+  import numpy as np
+  from scipy import signal
+  x = np.asarray(x, dtype=float)
+  mask = np.asarray(mask, dtype=bool)
+  if len(x) < 64 or not mask.any():
+    return None, None
+  sos = signal.butter(4, HF_HZ, "highpass", fs=fs, output="sos")
+  route = float(np.sqrt(np.mean(signal.sosfiltfilt(sos, x)[mask] ** 2)))
+  parts = [signal.sosfiltfilt(sos, x[a:b], padtype="odd", padlen=min(24, b - a - 1))
+           for a, b in _runs(mask, STEADY_MIN_FRAMES)]
+  steady = float(np.sqrt(np.mean(np.concatenate(parts) ** 2))) if parts else None
+  return route, steady
+
+
+class CmdStats:
+  """carControl command, carState wheel, the 0xE4 DRIVE target and 0x6A5 iq_ref, for the >4 Hz report."""
+  def __init__(self):
+    self.cc = []          # (t, cmd, latActive)
+    self.cs = []          # (t, wheel)
+    self.sent = []        # (t, target or nan when not DRIVE)
+    self.iq = []          # (t, iq_ref)
+    self.lowpass = []     # (t, on, hz) from the carlog
+
+  def line(self, t, text):
+    mm = LOWPASS_LINE.search(text)
+    if mm:
+      self.lowpass.append((t, mm.group(1) == "on", float(mm.group(2))))
+
+  def replay(self, t, cmd, wheel, lat):
+    import numpy as np
+    if not self.lowpass:
+      return np.array(cmd, dtype=float)
+    lp, out, k, prev = CmdLowpass(), np.empty(len(cmd)), 0, False
+    on, hz = self.lowpass[0][1], self.lowpass[0][2]
+    for i in range(len(cmd)):
+      while k < len(self.lowpass) and self.lowpass[k][0] <= t[i]:
+        on, hz = self.lowpass[k][1], self.lowpass[k][2]
+        k += 1
+      out[i] = lp.update(cmd[i], wheel[i], prev, on, hz) if lat[i] else wheel[i]
+      prev = bool(lat[i])
+    return out
+
+  def report(self):
+    import numpy as np
+    if len(self.cc) < 64 or len(self.cs) < 2:
+      print("command >4 Hz: no carControl / carState")
+      return
+    cc, cs = np.array(self.cc), np.array(self.cs)
+    t, cmd, lat = cc[:, 0], cc[:, 1], cc[:, 2] > 0
+    wheel = np.interp(t, cs[:, 0], cs[:, 1])
+    series = [("cmd", cmd), ("filtered", self.replay(t, cmd, wheel, lat))]
+    if self.sent:
+      se = np.array(self.sent)
+      idx = np.clip(np.searchsorted(se[:, 0], t, "right") - 1, 0, len(se) - 1)   # the last 0xE4 sent by then
+      tgt = se[idx, 1]
+      series.append(("sent", np.where(np.isfinite(tgt), tgt, wheel)))
+    series.append(("wheel", wheel))
+    cfg = "; ".join(f"{'on' if on else 'off'} {hz:g} Hz at {x:.1f} s" for x, on, hz in self.lowpass) or "no config line (build without it)"
+    print(f"command >4 Hz RMS on latActive ({lat.sum() / 100:.1f} s), low-pass: {cfg}")
+    for name, x in series:
+      route, steady = hf_rms(x, lat)
+      fmt = lambda v: "-" if v is None else f"{v:.3f}"
+      print(f"  {name:<9} route {fmt(route)} deg, steady {fmt(steady)} deg")
+    if self.iq:
+      iq = np.array(self.iq)
+      hits = iq[np.abs(iq[:, 1]) >= IQ_CLAMP, 0]
+      print(f"0x6A5 iq_ref: {len(iq)} frames, rms {np.std(iq[:, 1]):.0f}, max |iq| {np.abs(iq[:, 1]).max():.0f}, "
+            f"clamp hits (|iq| >= {IQ_CLAMP}): {len(hits)}" + (f" at {', '.join(f'{x:.2f}' for x in hits[:20])} s" if len(hits) else ""))
+    else:
+      print("0x6A5 iq_ref: no frames")
 
 
 MULT_LINE = re.compile(r"EPS torque mult (config|on|off)?:?\s*(.*)")
@@ -133,6 +242,7 @@ class MultStats:
 def main(argv):
   paths = list(argv)
   mult = MultStats()
+  cmdst = CmdStats()
   cp = CANParser(DBC[CAR.HONDA_ACCORD_9G][Bus.pt], [("EPS_LINEAR_ANGLE", math.nan), ("EPS_CAL_STATUS", math.nan)], 0)
   watch = EpsResetWatch(True)
   raw = ResetDetector()
@@ -157,6 +267,14 @@ def main(argv):
         text = log_text(m, w)
         if "EPS torque mult" in text:
           mult.line(t, text)
+        elif "EPS cmd lowpass" in text:
+          cmdst.line(t, text)
+        continue
+      if w == "carControl":
+        cmdst.cc.append((t, m.carControl.actuators.steeringAngleDeg, bool(m.carControl.latActive)))
+        continue
+      if w == "carState":
+        cmdst.cs.append((t, m.carState.steeringAngleDeg))
         continue
       if w == "can":
         frames = [(c.address, bytes(c.dat), c.src) for c in m.can if c.src == 0]
@@ -169,6 +287,8 @@ def main(argv):
             if d["ref_latched"] != last_latched:
               latch_events.append((t, d["ref_latched"], d["published_angle"]))
               last_latched = d["ref_latched"]
+          elif addr == 0x6A5 and len(dat) == 8:
+            cmdst.iq.append((t, int.from_bytes(dat[2:4], "big", signed=True)))
           elif addr == 0x6A3 and len(dat) >= 2:
             moff = (dat[1] >> 6) & 1
             if moff and not last_moff:
@@ -185,6 +305,7 @@ def main(argv):
           mult.frame(t, dat, dat[2] == 0x4C)
           if dat[2] == 0x4C:   # DRIVE: an angle target
             target = -0.1 * int.from_bytes(dat[0:2], "big", signed=True)
+            cmdst.sent.append((t, target))
             if last_drive_t is not None and t - last_drive_t < 0.05:
               dt = t - last_drive_t
               engaged_s += dt
@@ -200,6 +321,7 @@ def main(argv):
               ep = None
           else:
             dl.reset()
+            cmdst.sent.append((t, math.nan))
   if ep is not None:
     bind.append(tuple(ep))
   mult.finish(t if t0 is not None else 0.0)
@@ -214,6 +336,7 @@ def main(argv):
   print("dwell limiter (open loop) binding: " + ("; ".join(f"{a:.2f}-{b:.2f} s peak acc {pa:.2f} s ceiling {c:.1f} deg"
                                                           for a, b, pa, c in bind) or "never"))
   mult.report(engaged_s)
+  cmdst.report()
   return 0
 
 

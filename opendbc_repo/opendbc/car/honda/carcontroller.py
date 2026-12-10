@@ -9,6 +9,7 @@ from opendbc.car.honda import hondacan
 from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
+from opendbc.car.honda.meps.cmd_lowpass import CmdLowpass
 from opendbc.car.honda.meps.dwell_limit import LOG_EVERY_S as DWELL_LOG_EVERY_S, DwellLimiter, dwell_limit_car
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, LOG_EVERY_S as MULT_LOG_EVERY_S, TorqueMult
 from opendbc.car.carlog import carlog
@@ -168,6 +169,9 @@ class CarController(CarControllerBase):
     # 0x00 (today's frame) unless the operator flag file exists
     self.torque_mult = TorqueMult() if self.dwell_limiter is not None else None
     self.mult_config = None     # (requested code, trim) last logged
+    # same car: the steering command low-pass before the sender (meps/cmd_lowpass.py), on unless /data/HondaEpsCmdLowpass is "0"
+    self.cmd_lowpass = CmdLowpass() if self.dwell_limiter is not None else None
+    self.lowpass_config = None  # (on, cutoff Hz) last logged
     self.mult_log_frame = 0
     self.apply_angle_raw = 0
     self.modified_eps_settings = None   # openpilot attaches the angle-mode settings (Min Steer Speed, rate limit)
@@ -224,6 +228,13 @@ class CarController(CarControllerBase):
       carlog.warning(f"EPS dwell limit off: {(self.frame - ep[0]) * DT_CTRL:.2f} s, peak acc {ep[1]:.2f} s, "
                      f"lowest ceiling {ep[2]:.1f} deg")
       self.dwell_episode = None
+
+  def _log_lowpass(self, on: bool, hz: float) -> None:
+    """carlog line for the command low-pass config at start and whenever it changes (tools/lateral/eps_reset_watch.py
+    replays the filter offline from it)."""
+    if (on, hz) != self.lowpass_config:
+      self.lowpass_config = (on, hz)
+      carlog.warning(f"EPS cmd lowpass config: {'on' if on else 'off'}, cutoff {hz:g} Hz")
 
   def _log_mult(self, CS, was_code: int, requested, scale) -> None:
     """carlog lines for the torque multiplier: the operator config when it changes, each change of the sent code (with
@@ -390,8 +401,14 @@ class CarController(CarControllerBase):
         lat_scale = self.torque_mult.decide(
           settings.torque_mult_code, settings.mult_lat_scale, bool(lkas_active and angle_ready),
           bool(CS.out.steerFaultTemporary or CS.out.steerFaultPermanent), CS.eps_reset_watch.ref_latched)
+      desired_angle = actuators.steeringAngleDeg
+      if self.cmd_lowpass is not None:
+        # before the sender, so its clamp and step limits still bound what is sent; restarts at the wheel on each engage
+        desired_angle = self.cmd_lowpass.update(actuators.steeringAngleDeg, CS.out.steeringAngleDeg,
+                                                self.angle_sender.sent_active, settings.cmd_lowpass, settings.cmd_lowpass_hz)
+        self._log_lowpass(settings.cmd_lowpass, self.cmd_lowpass.hz)
       self.apply_angle_raw, sent = self.angle_sender.update(
-        lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
+        lkas_active, desired_angle, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
         CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s,
         dwell_limit=settings.dwell_limit, lat_scale=lat_scale)
       if self.dwell_limiter is not None:
