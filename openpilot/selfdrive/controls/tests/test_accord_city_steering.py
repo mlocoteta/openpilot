@@ -22,7 +22,7 @@ from openpilot.starpilot.lateral.controller_selection import ControllerMode
   (28., 2., True, False, 0, 1.),
   (28., 2., False, True, 0, 1.),
   (28., 2., False, False, HondaFlags.EPS_MODIFIED, 1.),
-  (28., 2., False, False, HondaFlags.EPS_FW_UNREAD, 1.),
+  (28., 2., False, False, HondaFlags.EPS_DECLARED, 1.),
 ])
 def test_accord_city_pid_damps_only_small_stock_steering_requests(mph, desired, pressed, long_active, flags, gain_scale):
   eps = structs.CarParams.CarFw.new_message(ecu="eps", address=0x18DA30F1, fwVersion=b"39990-TVA-A160\x00\x00", brand="honda")

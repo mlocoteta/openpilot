@@ -20,7 +20,7 @@ class LatControlPID(LatControl):
     self.fit_pid_reset = CP.carFingerprint == "HONDA_FIT"
     self.accord_city_damping = (
       CP.carFingerprint == HONDA_CAR.HONDA_ACCORD and not CP.openpilotLongitudinalControl and
-      not (CP.flags & (HondaFlags.EPS_MODIFIED | HondaFlags.EPS_ANGLE_LOOP_FW | HondaFlags.EPS_FW_UNREAD))
+      not (CP.flags & (HondaFlags.EPS_MODIFIED | HondaFlags.EPS_ANGLE_LOOP_FW | HondaFlags.EPS_DECLARED))
     )
     self.ff_factor = CP.lateralTuning.pid.kf
     self.get_steer_feedforward = CI.get_steer_feedforward_function()

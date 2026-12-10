@@ -434,7 +434,7 @@ class DataloggerModeTest(unittest.TestCase):
     src = inspect.getsource(card)
     self.assertIn('controller_available = self.CI.CC is not None and openpilot_enabled_toggle', src)
     self.assertIn('safety_config.safetyModel = structs.CarParams.SafetyModel.noOutput', src)
-    self.assertIn('if not self.CP.passive and initialized:\n      self.controls_update(', src)
+    self.assertRegex(src, r'if not self\.CP\.passive and initialized:\n\s+self\.controls_update\(')
 
 
 if __name__ == '__main__':

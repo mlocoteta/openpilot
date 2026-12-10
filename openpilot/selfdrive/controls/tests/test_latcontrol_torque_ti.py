@@ -654,7 +654,10 @@ def _ssv3_controller(monkeypatch):
 def test_ssv3_path_builds_the_plain_torque_controller(monkeypatch):
   _, controller = _ssv3_controller(monkeypatch)
   assert type(controller) is LatControlTorque
-  assert controller.starpilot_extension is None
+  # StarPilot 7.1 selects STARPILOT mode for every non-Ford car with a policy, so the SSV3 path
+  # carries upstream's GenericTorquePolicy extension; no TI controller or TI params either way.
+  ext = controller.starpilot_extension
+  assert ext is None or type(ext.policy).__name__ == 'GenericTorquePolicy'
   assert controller.torque_params.latAccelFactor == pytest.approx(1.9)
   assert controller.torque_params.friction == pytest.approx(0.15)
   assert not hasattr(controller, "sigmoid_params")

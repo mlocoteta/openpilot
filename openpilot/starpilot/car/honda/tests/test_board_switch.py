@@ -367,7 +367,7 @@ class CardWiringTest(unittest.TestCase):
   def test_card_hooks(self):
     import inspect
     from openpilot.selfdrive.car import card
-    init, step = inspect.getsource(card.Car.__init__), inspect.getsource(card.Car.step)
+    init, step = inspect.getsource(card.Car.__init__), inspect.getsource(card.Car._step)
     # staged board applied before the startup preferences (and so CarParams) are read
     self.assertLess(init.index('consume_honda_board_at_start(self.params)'), init.index('VehicleStartupPreferences.read('))
     self.assertIn('install_honda_board_switch(self.CP, self.params)', init)
