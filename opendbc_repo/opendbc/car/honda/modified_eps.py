@@ -37,6 +37,9 @@ class ModifiedEpsSettings:
   mult_min_speed: float = MULT_DEFAULT_MIN_SPEED  # /data/HondaEpsMultMinSpeed (m/s): codes above 1x only above this speed; 0 = no gate
   cmd_lowpass: bool = True               # /data/HondaEpsCmdLowpass ("0" = off): T2F Accord steering command low-pass (meps/cmd_lowpass.py)
   cmd_lowpass_hz: float = CMD_LOWPASS_DEFAULT_HZ            # /data/HondaEpsCmdLowpassHz: its cutoff, [1, 10] Hz
+  tele_mode: int = 0                     # EPS V12 0x6A5 telemetry mode for this drive (meps/telemetry.py), 0-7
+  tele_source: str = "default"           # "fixed" (/data/HondaEpsTeleMode), "cycle" (/data/HondaEpsTeleCycle) or "default"
+  tele_next: int | None = None           # cycle only: the mode the next drive will use
 
 
 DEFAULT_SETTINGS = ModifiedEpsSettings()

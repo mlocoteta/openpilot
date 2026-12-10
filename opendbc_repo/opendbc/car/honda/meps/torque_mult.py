@@ -10,15 +10,22 @@ first, then reads the code.
   3..7 = 2x..6x). Sent on every frame (100 Hz); the EPS falls back to 1x ~200 ms after the last valid code.
 
 Opt-in (operator flag file MULT_FLAG, read once a second):
-  - file ABSENT: byte 3 = 0x00 on every frame, exactly today's frame (byte-identical; the EPS runs its 1x path)
-  - file present: byte 3 = 0xA0 | code on DRIVE frames and 0xA0 (1x) on STANDBY frames. The file holds the code 0-7;
-    anything else (unreadable, text, out of range) is code 0 (1x).
+  - file ABSENT: byte 3 = 0x00 (the EPS runs its 1x path)
+  - file present: byte 3 = 0xA0 | code on DRIVE frames while the code is not 0. The file holds the code 0-7; anything else
+    (unreadable, text, out of range) is code 0 (1x).
+  - 1x is always byte 3 = 0x00, never 0xA0: EPS firmware V12 reads 0x00 as "release to true 1x" (clears STAGED_CODE and
+    FRESH; on V11 route 52 ran 1x but the EPS still reported code 3 on 14,144 frames, the sticky-code bug), and the SSV3 board
+    (build 6) latches LKAS off only on a DRIVE frame with byte 3 = 0x00 (meps/ssv3_latch.py).
+  - EPS V12 also takes 0xB0 | mode on byte 3 (telemetry select, bursts only: meps/telemetry.py); CarController puts those
+    over this byte for a few frames.
 The requested code goes out only when ALL of these hold, every frame; otherwise the code is 0 (0xA0, 1x):
   - a DRIVE frame (lateral active, angle build ready, the sender steering): never while disengaged, cleared on the
     disengage frame itself
   - no steerFaultTemporary / steerFaultPermanent in this cycle's carState
   - the EPS angle reference is latched (0x6A2 REF_LATCHED == 1)
   - the scale file MULT_LAT_SCALE_FLAG is absent or valid (a broken trim file fails closed to 1x)
+  - the SSV3 board's angle latch is confirmed (meps/ssv3_latch.py: byte 3 = 0x00 DRIVE frames until the board reports it,
+    at least 2 s); otherwise reason "ssv3_unlatched"
 
 Lateral gain trim. In angle mode openpilot sends an angle target, not a torque: the EPS's loop turns the effort
 e = target - wheel into motor current, and the multiplier scales that current, i.e. the loop gain openpilot sees. The
@@ -43,8 +50,8 @@ No scheduling by angle or effort: speed alone, with hysteresis and a time ramp s
     invalid file means the default (the gate stays on)
 The gate state follows vEgo on every frame, engaged or not, so engaging above the threshold sends the code at once.
 
-Panda (safety/modes/honda.h honda_angle_tx_violation): byte 3 may carry 0xA0 | code only on a DRIVE frame while lateral
-is allowed; otherwise only 0x00 or 0xA0; anything else is blocked.
+Panda (safety/modes/honda.h honda_angle_tx_violation): byte 3 may carry 0xA0 | code or 0xB0 | mode only on a DRIVE frame
+while lateral is allowed; otherwise only 0x00 or 0xA0; anything else is blocked.
 """
 import math
 
@@ -66,8 +73,9 @@ LAT_SCALE_MIN = 0.1     # 1/6 = 0.167 offsets the full 6x; below 0.1 the loop is
 LOG_EVERY_S = 1.0
 
 # why the code sent is 0 (or the frame carries no code), in priority order
-FLAG_ABSENT, REQUESTED_1X, SCALE_INVALID, NOT_STEERING, LOW_SPEED, STEER_FAULT, REF_UNLATCHED = (
-  "flag_absent", "requested_1x", "scale_invalid", "lat_inactive", "low_speed", "steer_fault", "ref_unlatched")
+FLAG_ABSENT, REQUESTED_1X, SCALE_INVALID, NOT_STEERING, SSV3_UNLATCHED, LOW_SPEED, STEER_FAULT, REF_UNLATCHED = (
+  "flag_absent", "requested_1x", "scale_invalid", "lat_inactive", "ssv3_unlatched", "low_speed", "steer_fault",
+  "ref_unlatched")
 
 
 def parse_code(text: str | None) -> int | None:
@@ -143,8 +151,8 @@ def scale_effort(target_deg: float, wheel_deg: float, scale: float) -> float:
 
 
 def byte3(requested: int | None, code: int) -> int:
-  """0xE4 byte 3: 0x00 when the operator has no flag file, else 0xA0 | code."""
-  return 0 if requested is None else GUARD | (code & 0x7)
+  """0xE4 byte 3: 0xA0 | code while a code is sent, else 0x00 (no flag file, or 1x: V12's release to true 1x)."""
+  return 0 if requested is None or not (code & 0x7) else GUARD | (code & 0x7)
 
 
 class TorqueMult:
@@ -168,8 +176,9 @@ class TorqueMult:
     return CODE_FACTOR[self.code]
 
   def decide(self, requested: int | None, lat_scale: float | None, lat_active: bool, steer_fault: bool,
-             ref_latched: bool | None, v_ego: float = 0.0, min_speed: float = 0.0) -> float:
+             ref_latched: bool | None, v_ego: float = 0.0, min_speed: float = 0.0, ssv3_ready: bool = True) -> float:
     # min_speed 0 = no speed gate (CarController always passes the operator setting, default DEFAULT_MIN_SPEED)
+    # ssv3_ready: meps/ssv3_latch.Ssv3AngleLatch.ready (CarController passes it; True = no latch to wait for)
     self.requested = requested
     level = self.gate.update(v_ego, min_speed)
     reason = ""
@@ -181,6 +190,8 @@ class TorqueMult:
       reason = SCALE_INVALID
     elif not lat_active:
       reason = NOT_STEERING
+    elif not ssv3_ready:
+      reason = SSV3_UNLATCHED
     elif level <= 0.0 and CODE_FACTOR[requested] > 1.0:
       reason = LOW_SPEED
     elif steer_fault:

@@ -1,6 +1,8 @@
 """EPS torque multiplier (meps/torque_mult.py): 0xE4 byte 3 = 0xA0 | code on the T2F Accord. Absent flag file = byte 3 0x00
 (today's frame, byte-identical). The requested code goes out only on DRIVE frames of an engaged, fault-free, latched car;
-every other frame carries 0xA0 (1x). The effort trim only while the code is above 1x.
+every other frame carries 0x00 (1x: EPS V12's release; it is also the only byte 3 the SSV3 board latches on). The effort
+trim only while the code is above 1x. The V12 telemetry burst and the SSV3 latch wait are off in this harness (MultCar
+tele=False, latch pre-confirmed); test_eps_v12_telemetry.py covers them.
 
 Runs the whole Accord angle-mode path (CarInterface, CarController, packer) with the EPS side of the bus scripted, and checks
 every frame against panda's own safety code (libsafety, profile 9)."""
@@ -15,6 +17,7 @@ from opendbc.car import structs
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.hondacan import honda_checksum
 from opendbc.car.honda.meps import torque_mult as M
+from opendbc.car.honda.meps import ssv3_latch as M_LATCH
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, TorqueMult, parse_code, parse_lat_scale, scale_effort
 from opendbc.car.honda.modified_eps import ModifiedEpsSettings
 from opendbc.car.honda.tests.test_accord9g_angle_mode import accord
@@ -25,10 +28,16 @@ from opendbc.safety.tests.libsafety import libsafety_py
 
 class MultCar(Car):
   """The Accord harness with the operator files and carState faults scriptable and the 0xE4 frame returned raw."""
-  def __init__(self, ci, code=None, scale=1.0, min_speed=0.0, **kw):
+  def __init__(self, ci, code=None, scale=1.0, min_speed=0.0, tele=False, ssv3_ready=True, **kw):
     super().__init__(ci, **kw)
     self.fault_temp = self.fault_perm = False
     self.set(code, scale, min_speed=min_speed)
+    if not tele:
+      self.ci.CC.tele = None
+    if ssv3_ready and self.ci.CS.ssv3_latch is not None:
+      # no board on this bus (no SS_STATUS): the latch counts as confirmed once its 0x00 hold has passed; start past it
+      self.ci.CS.ssv3_latch.zero_drive_s = M_LATCH.HOLD_S
+      self.ci.CS.ssv3_latch.ready = True
 
   def set(self, code, scale, dwell=True, min_speed=0.0):
     # min_speed 0 = no speed gate (the tests below the speed gate section check the code logic on its own)
@@ -118,7 +127,7 @@ def test_code_on_every_drive_frame_checksum_and_panda(code):
     frames.append(dat)
   assert all(len(f) == 5 and honda_checksum_ok(f) for f in frames)
   assert all((f[4] & 0xF) == seeded_checksum(f) == honda_checksum(0xE4, None, bytearray(f)) for f in frames)
-  assert all(f[3] == (0xA0 | code if drive(f) else 0xA0) for f in frames)       # STANDBY: 0xA0 (1x)
+  assert all(f[3] == (0xA0 | code if drive(f) and code else 0x00) for f in frames)   # STANDBY and 1x: 0x00
   assert sum(drive(f) for f in frames) > 100
   counters = [(f[4] >> 4) & 3 for f in frames]
   assert all(b == (a + 1) % 4 for a, b in zip(counters, counters[1:], strict=False))   # counter keeps advancing
@@ -134,12 +143,12 @@ def test_never_while_disengaged_and_cleared_on_the_disengage_frame():
   car = MultCar(accord(), code=7, v=8.0)
   for _ in range(50):
     dat, ok = car.step(False, 3.0)
-    assert ok and dat[3] == 0xA0 and car.mult.code == 0 and car.mult.reason == M.NOT_STEERING
+    assert ok and dat[3] == 0x00 and car.mult.code == 0 and car.mult.reason == M.NOT_STEERING
   for _ in range(50):
     dat, ok = car.step(True, 3.0)
   assert ok and dat[3] == 0xA7 and car.mult.factor == 6.0
   dat, ok = car.step(False, 3.0)                                                 # disengage: the same tick
-  assert ok and dat[3] == 0xA0 and not drive(dat) and car.mult.reason == M.NOT_STEERING
+  assert ok and dat[3] == 0x00 and not drive(dat) and car.mult.reason == M.NOT_STEERING
 
 
 @pytest.mark.parametrize("which", ["fault_temp", "fault_perm"])
@@ -150,7 +159,7 @@ def test_cleared_on_any_steer_fault(which):
   assert dat[3] == 0xA5
   setattr(car, which, True)
   dat, ok = car.step(True, 3.0)
-  assert ok and dat[3] == 0xA0 and car.mult.reason == M.STEER_FAULT and car.mult.scale == 1.0
+  assert ok and dat[3] == 0x00 and car.mult.reason == M.STEER_FAULT and car.mult.scale == 1.0
   setattr(car, which, False)
   dat, _ = car.step(True, 3.0)
   assert dat[3] == 0xA5
@@ -163,12 +172,12 @@ def test_cleared_while_ref_unlatched():
   assert dat[3] == 0xA4
   car.ref_latched = 0
   seen = [car.step(True, 3.0) for _ in range(30)]
-  assert all(ok and dat[3] == 0xA0 for dat, ok in seen)
+  assert all(ok and dat[3] == 0x00 for dat, ok in seen)
   assert car.ci.CS.eps_reset_watch.ref_latched is False
 
 
-@pytest.mark.parametrize("code,scale,byte,reason", [(None, 0.5, 0x00, M.FLAG_ABSENT), (0, 0.5, 0xA0, M.REQUESTED_1X),
-                                                    (6, None, 0xA0, M.SCALE_INVALID), (2, None, 0xA0, M.SCALE_INVALID)])
+@pytest.mark.parametrize("code,scale,byte,reason", [(None, 0.5, 0x00, M.FLAG_ABSENT), (0, 0.5, 0x00, M.REQUESTED_1X),
+                                                    (6, None, 0x00, M.SCALE_INVALID), (2, None, 0x00, M.SCALE_INVALID)])
 def test_operator_files_take_effect_on_the_next_frame(code, scale, byte, reason):
   car = MultCar(accord(), code=7, v=8.0)
   for _ in range(50):
@@ -189,9 +198,11 @@ def test_decision_matrix():
                        ("ref_latched", None, M.REF_UNLATCHED)):
     assert u.decide(**{**base, k: v}) == 1.0
     assert u.commit(True) == 0 and u.reason == reason and u.scale == 1.0
-    assert u.byte3 == (0x00 if k == "requested" and v is None else 0xA0)
+    assert u.byte3 == 0x00                                                      # 1x is always the V12 release byte
+  assert u.decide(**base, ssv3_ready=False) == 1.0
+  assert u.commit(True) == 0 and u.reason == M.SSV3_UNLATCHED and u.byte3 == 0x00
   u.decide(**base)
-  assert u.commit(False) == 0 and u.reason == M.NOT_STEERING and u.byte3 == 0xA0   # the sender did not send DRIVE
+  assert u.commit(False) == 0 and u.reason == M.NOT_STEERING and u.byte3 == 0x00   # the sender did not send DRIVE
 
 
 # --- the effort trim ---
@@ -330,7 +341,7 @@ def test_low_speed_holds_1x_with_reason():
   u = TorqueMult()
   for _ in range(200):
     assert u.decide(3, 1.0, True, False, True, v_ego=4.3, min_speed=6.0) == 1.0
-    assert u.commit(True) == 0 and u.reason == M.LOW_SPEED and u.byte3 == 0xA0
+    assert u.commit(True) == 0 and u.reason == M.LOW_SPEED and u.byte3 == 0x00
 
 
 def test_low_speed_reason_priority():
@@ -390,10 +401,10 @@ def test_gate_frames_pass_panda_through_a_speed_sweep():
     car.v = 6.0 + 3.0 * math.sin(i / 120.0)
     dat, ok = car.step(True, 10.0 * math.sin(i / 50.0) + rng.uniform(-1, 1))
     assert ok, (i, dat.hex())
-    assert dat[3] in (0xA0, 0xA3)
+    assert dat[3] in (0x00, 0xA3)
     codes.add(dat[3])
     car.wheel = target_deg(dat) if drive(dat) else car.wheel
-  assert codes == {0xA0, 0xA3}
+  assert codes == {0x00, 0xA3}
 
 
 def test_carlog_speed_gate_lines():

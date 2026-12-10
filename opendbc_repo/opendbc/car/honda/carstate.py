@@ -13,6 +13,8 @@ from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalSt
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.meps.reset_watch import EpsResetWatch
 from opendbc.car.honda.meps.limit_diag import MSG as EPS_LIMIT_DIAG_MSG, EpsLimitDiag
+from opendbc.car.honda.meps.dwell_limit import dwell_limit_car
+from opendbc.car.honda.meps.ssv3_latch import SS_STATUS_MSG, Ssv3AngleLatch
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
   angle_mode_threshold, modified_eps, steering_pressed_threshold
@@ -21,7 +23,7 @@ from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, Crui
                                                  GearShifter, CarControllerParams
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.honda.torque_interceptor import TiCarState, ti_can_messages, ti_qualified
-from opendbc.car.honda.ssv3 import SSV3_PARSER_BUS, Ssv3CarState, ssv3_can_parser, ssv3_qualified
+from opendbc.car.honda.ssv3 import SSV3_PARSER_BUS, Ssv3CarState, Ssv3Parser, ssv3_can_parser, ssv3_qualified
 from opendbc.car.honda.steering_board import TiPresence
 from opendbc.car.dashboard_speed_limit import Tracker as LimitTracker, honda_sign, parser_expiry
 from opendbc.can.dbc import DBC as CANDBC
@@ -32,6 +34,12 @@ ButtonType = structs.CarState.ButtonEvent.Type
 BUTTONS_DICT = {CruiseButtons.RES_ACCEL: ButtonType.accelCruise, CruiseButtons.DECEL_SET: ButtonType.decelCruise,
                 CruiseButtons.MAIN: ButtonType.mainCruise, CruiseButtons.CANCEL: ButtonType.cancel}
 SETTINGS_BUTTONS_DICT = {CruiseSettings.DISTANCE: ButtonType.gapAdjustCruise, CruiseSettings.LKAS: ButtonType.lkas}
+
+
+def ssv3_latch_parsed(CP) -> bool:
+  """SS_STATUS (520) is parsed for the SSV3 angle latch on the T2F Accord in angle mode (the SSV3 path itself is off there)."""
+  return dwell_limit_car(CP) and not ssv3_qualified(CP) and not ti_qualified(CP) and \
+    SS_STATUS_MSG in CANDBC(DBC[CP.carFingerprint][Bus.pt]).name_to_msg
 
 
 def eps_limit_diag_parsed(CP) -> bool:
@@ -51,6 +59,10 @@ class CarState(CarStateBase):
     self.eps_reset_watch = EpsResetWatch(self.linear_angle.enabled)
     # 0x6A5 limiter telemetry (DIAG EPS firmware only): logged, never a fault, never required
     self.eps_limit_diag = EpsLimitDiag(eps_limit_diag_parsed(CP))
+    # T2F Accord angle mode: the SSV3 board's build-6 angle latch (SS_STATUS byte 1 bit 5), so CarController holds 0xE4
+    # byte 3 at 0x00 until the board has latched LKAS off (meps/ssv3_latch.py); receive-only, never a fault
+    self.ssv3_latch = Ssv3AngleLatch() if ssv3_latch_parsed(CP) else None
+    self.ssv3_latch_ts = 0
 
     if CP.transmissionType != TransmissionType.manual:
       self.gearbox_msg = "GEARBOX_AUTO"
@@ -281,6 +293,15 @@ class CarState(CarStateBase):
     if self.ssv3 is not None:
       # SSV3 firmware 3 extras, gated on SS_STATUS.VERSION_NUM >= 3 (opendbc/car/honda/ssv3.py)
       self.ssv3.update(can_parsers[SSV3_PARSER_BUS], cp, ret)
+    if self.ssv3_latch is not None:
+      cp_ss = can_parsers[SSV3_PARSER_BUS]
+      ts = cp_ss.ts_nanos[SS_STATUS_MSG]["ANGLE_MODE_LATCHED"]
+      new_frame = bool(ts) and ts != self.ssv3_latch_ts
+      self.ssv3_latch_ts = ts
+      self.ssv3_latch.observe(new_frame, bool(cp_ss.vl[SS_STATUS_MSG]["ANGLE_MODE_LATCHED"]))
+      for line in self.ssv3_latch.logs:
+        carlog.warning(line)
+      self.ssv3_latch.logs.clear()
     # VSA yaw sensor. The DBC signal is clockwise-positive; yawRate is left-positive like steeringAngleDeg.
     if self.yaw_rate is not None:
       ret.yawRate = -self.yaw_rate.update(cp.vl["KINEMATICS"]["YAW_RATE"], ret.standstill) * CV.DEG_TO_RAD
@@ -409,5 +430,8 @@ class CarState(CarStateBase):
                                     [("BCM_KWP_RESP", math.nan), ("TURN_LAMP_STATUS", math.nan)], CanBus(CP).radar)
     if ssv3_qualified(CP) and not ti_qualified(CP):
       parsers[SSV3_PARSER_BUS] = ssv3_can_parser(CP, dbc_name)
+    elif ssv3_latch_parsed(CP):
+      # angle mode: only SS_STATUS, advisory (never invalid, never timed out: no board is fine)
+      parsers[SSV3_PARSER_BUS] = Ssv3Parser(dbc_name, [(SS_STATUS_MSG, math.nan)], CanBus(CP).pt)
 
     return parsers

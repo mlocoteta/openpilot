@@ -121,9 +121,11 @@ static int honda_nidec_brake(const CANPacket_t *msg) {
 // matches the car: v x yaw rate / table accel = 1.02) instead of a bicycle model, plus Honda's frame format:
 //  - lateral not allowed, or not an angle frame: bytes 0-1, the request and the payload bit must be 0 and the marker
 //    only as STANDBY (0x0D with a zero target); byte 3 always 0, except the T2F Accord's torque multiplier byte below
-//  - T2F Accord (profile 9) only: byte 3 is the EPS torque multiplier (car/honda/meps/torque_mult.py), 0xA0 | code with
-//    the EPS guard (byte 3 & 0xF8) == 0xA0. Any code only on a DRIVE frame while lateral is allowed; otherwise only 0x00
-//    or 0xA0 (code 0 = 1x); anything else is blocked. Every other profile keeps byte 3 == 0.
+//  - T2F Accord (profile 9) only: byte 3 is the EPS selector (EPS firmware V11/V12): 0x00 (V12: release to 1x), 0xA0 | code
+//    the torque multiplier (car/honda/meps/torque_mult.py, EPS guard (byte 3 & 0xF8) == 0xA0), 0xB0 | mode the V12
+//    telemetry select (car/honda/meps/telemetry.py, read-only, sent in short bursts). A code or a mode only on a DRIVE frame
+//    while lateral is allowed; otherwise only 0x00 or 0xA0 (code 0 = 1x); anything else is blocked. Every other profile
+//    keeps byte 3 == 0.
 //  - steering needs a measured angle (0x14A, an RX check in this mode) no older than 50 ms
 //  - |target| <= the 3.6 m/s^2 angle: 0.9 x the EPS 4.0 m/s^2 table, extended as 1/v^2 below 5 and above 30 m/s,
 //    capped at 500 deg. No exemptions.
@@ -157,6 +159,7 @@ static uint16_t honda_angle_profile = 0U;   // 0: Clarity rule; 1..15: a vehicle
 #define HONDA_ANGLE_PROFILE_ACCORD_9G 9U    // the T2F EPS: 0xE4 byte 3 may carry the torque multiplier code
 #define HONDA_TORQUE_MULT_GUARD 0xA0U
 #define HONDA_TORQUE_MULT_GUARD_MASK 0xF8U
+#define HONDA_TELE_SELECT_GUARD 0xB0U   // EPS V12: 0xB0 | telemetry mode, same mask
 #define HONDA_ANGLE_PROFILE_NONE 16U  // angle mode on Bosch without a profile: no row, never steers
 
 // the angle profile in an angle-mode param (bits 15:13 low, bit 8 high)
@@ -344,10 +347,11 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
   const uint8_t b3 = msg->data[3];
   bool violation = false;
   if (honda_angle_profile == HONDA_ANGLE_PROFILE_ACCORD_9G) {
-    // torque multiplier: a code only on a DRIVE frame while lateral is allowed, else 0x00 or 0xA0 (1x)
+    // EPS selector: a multiplier code or a telemetry mode only on a DRIVE frame while lateral is allowed, else 0x00 or 0xA0 (1x)
     const bool any_code = (b3 & HONDA_TORQUE_MULT_GUARD_MASK) == HONDA_TORQUE_MULT_GUARD;
+    const bool any_mode = (b3 & HONDA_TORQUE_MULT_GUARD_MASK) == HONDA_TELE_SELECT_GUARD;
     const bool one_x = (b3 == 0U) || (b3 == HONDA_TORQUE_MULT_GUARD);
-    violation |= (lateral_controls_allowed() && steering) ? !(any_code || (b3 == 0U)) : !one_x;
+    violation |= (lateral_controls_allowed() && steering) ? !(any_code || any_mode || (b3 == 0U)) : !one_x;
   } else {
     violation |= b3 != 0U;
   }

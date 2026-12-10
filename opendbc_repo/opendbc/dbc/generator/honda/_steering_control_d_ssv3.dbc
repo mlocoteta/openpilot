@@ -30,6 +30,7 @@ BO_ 520 SS_STATUS: 3 EPS
  SG_ INVALID_COUNTER : 10|1@0+ (1,0) [0|1] "" XXX
  SG_ INVALID_CHECKSUM : 11|1@0+ (1,0) [0|1] "" XXX
  SG_ LKAS_ALLOWED : 12|1@0+ (1,0) [0|1] "" XXX
+ SG_ ANGLE_MODE_LATCHED : 13|1@0+ (1,0) [0|1] "" XXX
  SG_ COUNTER : 21|2@0+ (1,0) [0|3] "" XXX
  SG_ CHECKSUM : 19|4@0+ (1,0) [0|15] "" XXX
 
@@ -95,6 +96,7 @@ CM_ SG_ 228 ZERO_TORQUE_KEEPS_LKAS_ON "Firmware 3 option: a zero-torque request 
 CM_ SG_ 400 EPS_LKAS_ACK "Firmware 3 only (firmware 2: steer-blended flag). EPS reports LKAS engaged; lags the request by about 120 ms";
 CM_ SG_ 400 CAMERA_FAULT "Firmware 3 only. Camera serial byte 2 bit 2; meaning believed, not confirmed";
 CM_ SG_ 520 LKAS_ALLOWED "Inverted despite its name: 1 = the board cannot steer for openpilot";
+CM_ SG_ 520 ANGLE_MODE_LATCHED "Board firmware build 6 on: 1 = latched LKAS off for this power cycle (set by the first valid 0xE4 DRIVE frame, byte 2 0x4C, with byte 3 = 0)";
 CM_ SG_ 523 SENT_B0 "First three bytes of the frame given to the EPS; the fourth is their serial checksum";
 CM_ SG_ 524 BOARD_TIME "Board millisecond clock, low 8 bits, when the EPS frame completed";
 CM_ SG_ 524 CAMERA_FRAME_AGE "Milliseconds since the current camera frame began, saturating at 15";

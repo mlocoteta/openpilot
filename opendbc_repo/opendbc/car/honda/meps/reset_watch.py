@@ -49,7 +49,8 @@ def decode_6a5(dat: bytes) -> dict:
   """Hand decoder for an 8-byte 0x6A5 frame (EPS firmware V11 current status, bus 0 at ~98.6 Hz; it is relayed on src 0 /
   2 / 130, use src 0). B0:B1 current cap u16 (32767 = slack), B2:B3 iq_ref s16 (clamped at +-IQ_CLAMP), B4 iq_meas high
   byte s8, B5 mix_out high byte s8, B6 driver-demand high byte s8, B7 = code (bits 2:0, the multiplier code the EPS is
-  applying) | arm << 3 | engage << 4 | mixen << 5 | fresh << 6."""
+  applying) | arm << 3 | engage << 4 | mixen << 5 | fresh << 6. V11 only: on V12 B7 bits 2:0 are the telemetry mode and the
+  layout depends on it (meps/telemetry.decode_6a5_v12; its mode 0 is this layout without the code)."""
   def s8(i):
     return dat[i] - 256 if dat[i] >= 128 else dat[i]
   b7 = dat[7]

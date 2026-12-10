@@ -1,12 +1,15 @@
 """Saved angle-mode settings (Min Steer Speed, Steering Angle Rate Limit) for opendbc's Honda angle mode (opendbc/car/honda/modified_eps.py), refreshed
 once a second."""
+import dataclasses
 import math
+import os
 import time
 
 from opendbc.car.honda.meps.cmd_lowpass import LOWPASS_FLAG, LOWPASS_HZ_FLAG, parse_hz, parse_on
 from opendbc.car.honda.meps.dwell_limit import DWELL_LIMIT_FLAG
 from opendbc.car.honda.meps.torque_mult import (MIN_SPEED_FLAG, MULT_FLAG, MULT_LAT_SCALE_FLAG, parse_code, parse_lat_scale,
                                                  parse_min_speed)
+from opendbc.car.honda.meps.telemetry import CYCLE_ORDER, TELE_CYCLE_FLAG, TELE_MODE_FLAG, TELE_NEXT_FILE, pick_drive_mode
 from opendbc.car.honda.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, DEFAULT_SETTINGS, ModifiedEpsSettings
 
 REFRESH_NS = 1_000_000_000
@@ -99,16 +102,49 @@ def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = M
   )
 
 
+def drive_tele_mode(mode_flag: str = TELE_MODE_FLAG, cycle_flag: str = TELE_CYCLE_FLAG,
+                    next_file: str = TELE_NEXT_FILE) -> tuple[int, str, int | None]:
+  """The EPS V12 telemetry mode for this drive (opendbc meps/telemetry.py), called once per card start (= onroad start):
+  (mode, source, the mode the next drive will use or None).
+    /data/HondaEpsTeleMode "0".."7": that mode every drive (wins; the cycle counter is left alone)
+    /data/HondaEpsTeleCycle present: the next mode of CYCLE_ORDER (1, 0, 6, 7, 3, 5, 2, 4); the position is kept in
+      /data/HondaEpsTeleMode.next and advanced here (written atomically), so each onroad start moves one mode on
+    neither: mode 0, the V11-layout frame
+  ssh `touch /data/HondaEpsTeleCycle` turns the cycle on from the next onroad start; `echo 0 > /data/HondaEpsTeleMode.next`
+  restarts it at mode 1."""
+  mode_present, mode_text = _read_text(mode_flag)
+  cycle_present = os.path.exists(cycle_flag)
+  _, next_text = _read_text(next_file)
+  mode, source, write_back = pick_drive_mode(mode_text if mode_present else None, cycle_present, next_text)
+  nxt = None
+  if write_back is not None:
+    try:
+      tmp = f"{next_file}.tmp"
+      with open(tmp, "w") as f:
+        f.write(f"{write_back}\n")
+      os.replace(tmp, next_file)
+      nxt = CYCLE_ORDER[write_back]
+    except OSError:
+      nxt = None   # could not advance: the next drive repeats this mode
+  return mode, source, nxt
+
+
 class ModifiedEpsPreferences:
-  def __init__(self, params, clock=time.monotonic_ns):
+  def __init__(self, params, clock=time.monotonic_ns, tele=None):
     self.params = params
     self.clock = clock
-    self.value = read_settings(params)
+    # the telemetry mode is fixed for the whole drive: picked once here (card starts once per onroad start)
+    mode, source, nxt = tele if tele is not None else drive_tele_mode()
+    self.tele = dict(tele_mode=mode, tele_source=source, tele_next=nxt)
+    self.value = self._read()
     self.read_ns = clock()
+
+  def _read(self) -> ModifiedEpsSettings:
+    return dataclasses.replace(read_settings(self.params), **self.tele)
 
   def current(self) -> ModifiedEpsSettings:
     now = self.clock()
     if now - self.read_ns >= REFRESH_NS:
-      self.value = read_settings(self.params)
+      self.value = self._read()
       self.read_ns = now
     return self.value

@@ -12,6 +12,7 @@ from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.meps.cmd_lowpass import CmdLowpass
 from opendbc.car.honda.meps.dwell_limit import LOG_EVERY_S as DWELL_LOG_EVERY_S, DwellLimiter, dwell_limit_car
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, LOG_EVERY_S as MULT_LOG_EVERY_S, TorqueMult
+from opendbc.car.honda.meps.telemetry import MODE_NAMES as TELE_MODE_NAMES, TeleSelect
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -168,6 +169,11 @@ class CarController(CarControllerBase):
     # same car (T2F Accord, angle mode): the EPS torque multiplier code in 0xE4 byte 3 (meps/torque_mult.py); byte 3 stays
     # 0x00 (today's frame) unless the operator flag file exists
     self.torque_mult = TorqueMult() if self.dwell_limiter is not None else None
+    # same car, EPS firmware V12: the 0x6A5 telemetry mode, picked once per drive (meps/telemetry.py), sent as a short 0xB0 | mode
+    # burst over byte 3 once the SSV3 board has latched, and again when the 0x6A5 tag shows the EPS lost it (a reset)
+    self.tele = TeleSelect() if self.dwell_limiter is not None else None
+    self.tele_config = None
+    self.tele_diag_ts = 0
     self.mult_config = None     # (requested code, trim) last logged
     # same car: the steering command low-pass before the sender (meps/cmd_lowpass.py), on unless /data/HondaEpsCmdLowpass is "0"
     self.cmd_lowpass = CmdLowpass() if self.dwell_limiter is not None else None
@@ -235,6 +241,43 @@ class CarController(CarControllerBase):
     if (on, hz) != self.lowpass_config:
       self.lowpass_config = (on, hz)
       carlog.warning(f"EPS cmd lowpass config: {'on' if on else 'off'}, cutoff {hz:g} Hz")
+
+  @staticmethod
+  def _ssv3_ready(CS) -> bool:
+    latch = getattr(CS, 'ssv3_latch', None)
+    return True if latch is None else latch.ready
+
+  def _tele_byte3(self, CS, settings, sent: bool, byte3: int) -> int:
+    """After the multiplier's commit: the SSV3 latch bookkeeping (a DRIVE frame with byte 3 0x00), then the telemetry
+    select, which may put 0xB0 | mode over byte 3 for a burst. carlog lines for both."""
+    latch = getattr(CS, 'ssv3_latch', None)
+    if latch is not None:
+      latch.update(bool(sent and byte3 == 0))
+      for line in latch.logs:
+        carlog.warning(line)
+      latch.logs.clear()
+    ready = True if latch is None else latch.ready
+    t = self.tele
+    if t is None:
+      return byte3
+    t.configure(settings.tele_mode, settings.tele_source)
+    config = (t.mode, t.source, settings.tele_next)
+    if config != self.tele_config:
+      self.tele_config = config
+      nxt = settings.tele_next
+      carlog.warning(f"EPS tele mode config: mode {t.mode} ({TELE_MODE_NAMES[t.mode]}), source {t.source}" +
+                     (f", next drive mode {nxt} ({TELE_MODE_NAMES[nxt]})" if nxt is not None else ""))
+    diag = getattr(CS, 'eps_limit_diag', None)
+    b7, b7_new = None, False
+    if diag is not None and diag.present:
+      b7 = diag.frame_counter
+      b7_new = diag.last_ts != self.tele_diag_ts
+      self.tele_diag_ts = diag.last_ts
+    out = t.step(bool(sent), ready, b7, b7_new)
+    for line in t.logs:
+      carlog.warning(line)
+    t.logs.clear()
+    return byte3 if out is None else out
 
   def _log_mult(self, CS, was_code: int, requested, scale, min_speed=None, gate_was=None) -> None:
     """carlog lines for the torque multiplier: the operator config when it changes, each change of the sent code (with
@@ -407,7 +450,7 @@ class CarController(CarControllerBase):
         lat_scale = self.torque_mult.decide(
           settings.torque_mult_code, settings.mult_lat_scale, bool(lkas_active and angle_ready),
           bool(CS.out.steerFaultTemporary or CS.out.steerFaultPermanent), CS.eps_reset_watch.ref_latched,
-          v_ego=CS.out.vEgo, min_speed=settings.mult_min_speed)
+          v_ego=CS.out.vEgo, min_speed=settings.mult_min_speed, ssv3_ready=self._ssv3_ready(CS))
       desired_angle = actuators.steeringAngleDeg
       if self.cmd_lowpass is not None:
         # before the sender, so its clamp and step limits still bound what is sent; restarts at the wheel on each engage
@@ -424,6 +467,7 @@ class CarController(CarControllerBase):
         self.torque_mult.commit(sent)
         self._log_mult(CS, mult_was, settings.torque_mult_code, settings.mult_lat_scale, settings.mult_min_speed, gate_was)
         v3_byte3 = self.torque_mult.byte3
+        v3_byte3 = self._tele_byte3(CS, settings, sent, v3_byte3)
       v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent

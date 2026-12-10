@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build 0x15 EPS reset watch, offline: EPS resets, REF_LATCHED, resets per engaged minute, and the dwell limiter, from rlogs.
 
-  eps_reset_watch.py [--hz F] [--min-speed V] <rlog> [<rlog> ...]   (segments of one route, in order)
+  eps_reset_watch.py [--hz F] [--min-speed V] [--fw v11|v12] <rlog> [<rlog> ...]   (segments of one route, in order)
 
   --hz F          what-if cutoff for the offline low-pass replay (default: the build default, meps/cmd_lowpass.DEFAULT_HZ)
   --min-speed V   what-if torque multiplier speed gate threshold, m/s (default meps/torque_mult.DEFAULT_MIN_SPEED)
@@ -34,6 +34,15 @@ engage / disengage, where the command snaps between the plan and the wheel), "st
 reset, whether the gate would have held 1x there, and the 2x time the gate removes. The 2x current is not modelled; a hit
 under a closed gate means that frame would have gone out at 1x (half the multiplied current).
 
+EPS firmware V12 (meps/telemetry.py): 0x6A5 B7 bits 2:0 are the telemetry mode (not the code), and B0-B6 depend on it. The
+firmware is V12 when the rlog has an "EPS tele mode config" carlog line or a sent 0xB0 | mode byte 3 (or --fw v12; --fw v11
+forces the V11 decode). V12 report: time per tag mode, reverts of the tag to mode 0 (an EPS reset zeroes TELE_MODE), every
+field of every mode seen (min / p1 / p50 / p99 / max), the live code from mode 7, the telemetry bursts sent per mode, and the
+"EPS tele ..." / "SSV3 ..." carlog lines. The clamp-hit bands use iq_ref from modes 0 and 1 only; the EPS-reported code
+there is the last mode-7 code seen (-1 = unknown, i.e. not in mode 7 this drive).
+SSV3 board angle latch (meps/ssv3_latch.py): SS_STATUS 520 byte 1 bit 5 on bus 0, first set time, and the 0x00 DRIVE frames
+sent before it.
+
 0xE4 on the T2F Accord is a 5-byte frame: never guard it with len >= 8.
 """
 import json
@@ -48,6 +57,7 @@ from opendbc.car.honda.meps.cmd_lowpass import CmdLowpass
 from opendbc.car.honda.meps.dwell_limit import TRIGGER_ANGLE_DEG, DwellLimiter
 from opendbc.car.honda.meps.cmd_lowpass import DEFAULT_HZ as LOWPASS_DEFAULT_HZ
 from opendbc.car.honda.meps.reset_watch import IQ_CLAMP, EpsResetWatch, ResetDetector, decode_6a2, decode_6a5
+from opendbc.car.honda.meps.telemetry import LAYOUT as TELE_LAYOUT, MODE_NAMES, TELE_GUARD, decode_6a5_v12
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, DEFAULT_MIN_SPEED, GUARD, GUARD_MASK, SpeedGate
 from opendbc.car.honda.values import CAR, DBC
 from openpilot.tools.lib.logreader import LogReader
@@ -196,7 +206,8 @@ class CmdStats:
           f"{int(((hl > 0) & (hl < 1)).sum())}, open (2x as sent): {int((hl >= 1).sum())}")
     print(f"  resets under a closed gate: {int((rl <= 0).sum())} of {len(rl)}" +
           (f" (v {', '.join(f'{x:.1f}' for x in np.interp(resets, cs[:, 0], cs[:, 2]))} m/s)" if len(rl) else ""))
-    print(f"  EPS at a code >= 3 with engage: {two_x.sum() / 98.6:.1f} s, of which the gate would hold 1x: {gated.sum() / 98.6:.1f} s")
+    fs = (len(iq) - 1) / max(iq[-1, 0] - iq[0, 0], 1e-9) if len(iq) > 1 else 98.6   # V11 ~98.6 Hz, V12 ~246 Hz
+    print(f"  EPS at a code >= 3 with engage: {two_x.sum() / fs:.1f} s, of which the gate would hold 1x: {gated.sum() / fs:.1f} s")
     trans = np.flatnonzero(np.diff((lvl > 0).astype(int)))
     print(f"  gate transitions (open/close edges on this drive): {len(trans)}")
 
@@ -220,7 +231,8 @@ class MultStats:
   def __init__(self):
     self.code_s = Counter()    # code -> DRIVE seconds sent with it (0 = 1x or no code byte)
     self.no_byte_s = 0.0       # DRIVE seconds with byte 3 = 0x00 (flag file absent)
-    self.bad = 0               # byte 3 neither 0x00 nor 0xA0 | code
+    self.bad = 0               # byte 3 neither 0x00 nor 0xA0 | code (nor 0xB0 | mode on a DRIVE frame)
+    self.tele_frames = Counter()   # mode -> 0xB0 | mode frames sent (V12 telemetry select bursts)
     self.last_t = None
     self.on_t = None
     self.on_code = None
@@ -233,6 +245,11 @@ class MultStats:
     if len(dat) < 4:
       return
     b3 = dat[3]
+    if (b3 & GUARD_MASK) == TELE_GUARD:
+      self.tele_frames[b3 & 0x7] += 1
+      if not drive:
+        self.bad += 1
+      return
     if b3 != 0 and (b3 & GUARD_MASK) != GUARD:
       self.bad += 1
     if not drive:
@@ -277,7 +294,7 @@ class MultStats:
   def report(self, engaged_s):
     above = sum(v for c, v in self.code_s.items() if c)
     pct = f" ({100 * above / engaged_s:.1f}% of engaged)" if engaged_s > 0 else ""
-    print(f"torque mult (sent byte 3): code != 0 for {above:.1f} s{pct}; byte 3 = 0x00 (no flag file) {self.no_byte_s:.1f} s")
+    print(f"torque mult (sent byte 3): code != 0 for {above:.1f} s{pct}; byte 3 = 0x00 (1x / release) {self.no_byte_s:.1f} s")
     for c in sorted(self.code_s):
       print(f"  code {c} ({CODE_FACTOR[c]:g}x): {self.code_s[c]:.1f} s")
     if self.bad:
@@ -292,10 +309,102 @@ class MultStats:
       print("torque mult clear reasons: " + ", ".join(f"{k} {v}" for k, v in self.reasons.most_common()))
 
 
+class TeleStats:
+  """EPS V12 telemetry from 0x6A5 (src 0), the sent 0xB0 | mode bursts and the carlog lines; SSV3 latch from SS_STATUS."""
+  def __init__(self):
+    self.frames = []      # (t, 8-byte 0x6A5)
+    self.lines = []       # (t, "EPS tele ..." / "SSV3 ...")
+    self.config = False   # an "EPS tele mode config" line: this build selects modes, so the EPS is treated as V12
+    self.fw = None        # --fw override
+    self.latch_t = None   # first SS_STATUS with ANGLE_MODE_LATCHED
+    self.ss_frames = 0
+    self.zero_drive_before_latch = 0
+
+  def v12(self, mult) -> bool:
+    if self.fw is not None:
+      return self.fw == "v12"
+    return self.config or bool(mult.tele_frames)
+
+  def line(self, t, text):
+    self.lines.append((t, text))
+    if text.startswith("EPS tele mode config"):
+      self.config = True
+
+  def ss_status(self, t, dat):
+    self.ss_frames += 1
+    if self.latch_t is None and len(dat) > 1 and (dat[1] >> 5) & 1:
+      self.latch_t = t
+
+  def sent(self, dat):
+    if self.latch_t is None and dat[2] == 0x4C and dat[3] == 0:
+      self.zero_drive_before_latch += 1
+
+  def feed_iq(self, cmdst, v12):
+    """0x6A5 -> CmdStats.iq (t, iq_ref, code, engage), per firmware."""
+    last_code = -1
+    for t, dat in self.frames:
+      if not v12:
+        d5 = decode_6a5(dat)
+        cmdst.iq.append((t, d5["iq_ref"], d5["code"], d5["engage"]))
+        continue
+      d = decode_6a5_v12(dat)
+      if d["mode"] == 7:
+        last_code = d["code"]
+      if d["mode"] in (0, 1):
+        cmdst.iq.append((t, d["iq_ref"], last_code, d["engage"]))
+
+  def report(self, mult, v12):
+    import numpy as np
+    print(f"0x6A5 firmware: {'V12 (telemetry modes)' if v12 else 'V11 layout'}"
+          f"{' (--fw)' if self.fw else ''}, {len(self.frames)} frames")
+    if self.ss_frames:
+      print(f"SSV3 angle latch: {f'set at {self.latch_t:.2f} s' if self.latch_t is not None else 'never set'} "
+            f"({self.ss_frames} SS_STATUS frames; 0x00 DRIVE frames before it: {self.zero_drive_before_latch})")
+    else:
+      print("SSV3 angle latch: no SS_STATUS on bus 0")
+    if mult.tele_frames:
+      print("telemetry select sent (0xB0 | mode frames): " + ", ".join(
+        f"mode {m} {MODE_NAMES[m]} {n}" for m, n in sorted(mult.tele_frames.items())))
+    for t, text in self.lines:
+      print(f"  {t:8.2f} s  {text}")
+    if not v12 or not self.frames:
+      return
+    t = np.array([x[0] for x in self.frames])
+    modes = np.array([x[1][7] & 7 for x in self.frames])
+    dt = np.diff(t, append=t[-1])
+    dt = np.where(dt < 0.05, dt, 0.0)
+    print("tag mode time: " + ", ".join(f"{m} {MODE_NAMES[m]} {dt[modes == m].sum():.1f} s" for m in range(8)
+                                        if (modes == m).any()))
+    reverts = [t[i] for i in range(1, len(modes)) if modes[i] == 0 and modes[i - 1] != 0]
+    print(f"tag reverts to mode 0 (EPS reset zeroes TELE_MODE): {len(reverts)}" +
+          (f" at {', '.join(f'{x:.2f}' for x in reverts[:20])} s" if reverts else ""))
+    fields = {}
+    for (tt, dat), m in zip(self.frames, modes, strict=True):
+      d = decode_6a5_v12(dat)
+      for name, _, _ in TELE_LAYOUT[int(m)]:
+        fields.setdefault((int(m), name), []).append(d[name])
+      for k in ("arm", "engage", "mixen", "fresh"):
+        fields.setdefault((-1, k), []).append(int(d[k]))
+    print("V12 fields (min / p1 / p50 / p99 / max, frames):")
+    for (m, name), vals in sorted(fields.items()):
+      v = np.asarray(vals, dtype=float)
+      p = np.percentile(v, [1, 50, 99])
+      where = "tag" if m < 0 else f"mode {m}"
+      print(f"  {where:<7} {name:<22} {v.min():8.0f} {p[0]:8.0f} {p[1]:8.0f} {p[2]:8.0f} {v.max():8.0f}  ({len(v)})")
+    if (7, "staged_code") in fields:
+      codes = Counter(int(c) & 7 for c in fields[(7, "staged_code")])
+      print("mode 7 live code: " + ", ".join(f"code {c} ({CODE_FACTOR[c]:g}x) {n}" for c, n in sorted(codes.items())))
+
+
 def main(argv):
   paths = list(argv)
   mult = MultStats()
   cmdst = CmdStats()
+  tele = TeleStats()
+  if "--fw" in paths:
+    i = paths.index("--fw")
+    tele.fw = paths[i + 1].lower()
+    del paths[i:i + 2]
   for opt, attr in (("--hz", "what_if_hz"), ("--min-speed", "what_if_min_speed")):
     if opt in paths:
       i = paths.index(opt)
@@ -327,6 +436,8 @@ def main(argv):
           mult.line(t, text)
         elif "EPS cmd lowpass" in text:
           cmdst.line(t, text)
+        elif text.startswith(("EPS tele", "SSV3")):
+          tele.line(t, text)
         continue
       if w == "carControl":
         cmdst.cc.append((t, m.carControl.actuators.steeringAngleDeg, bool(m.carControl.latActive)))
@@ -346,8 +457,9 @@ def main(argv):
               latch_events.append((t, d["ref_latched"], d["published_angle"]))
               last_latched = d["ref_latched"]
           elif addr == 0x6A5 and len(dat) == 8:
-            d5 = decode_6a5(dat)
-            cmdst.iq.append((t, d5["iq_ref"], d5["code"], d5["engage"]))
+            tele.frames.append((t, dat))   # decoded at the end, once the firmware (V11 / V12) is known
+          elif addr == 520:
+            tele.ss_status(t, dat)
           elif addr == 0x6A3 and len(dat) >= 2:
             moff = (dat[1] >> 6) & 1
             if moff and not last_moff:
@@ -362,6 +474,8 @@ def main(argv):
             continue
           dat = bytes(c.dat)
           mult.frame(t, dat, dat[2] == 0x4C)
+          if len(dat) >= 4:
+            tele.sent(dat)
           if dat[2] == 0x4C:   # DRIVE: an angle target
             target = -0.1 * int.from_bytes(dat[0:2], "big", signed=True)
             cmdst.sent.append((t, target))
@@ -395,6 +509,9 @@ def main(argv):
   print("dwell limiter (open loop) binding: " + ("; ".join(f"{a:.2f}-{b:.2f} s peak acc {pa:.2f} s ceiling {c:.1f} deg"
                                                           for a, b, pa, c in bind) or "never"))
   mult.report(engaged_s)
+  v12 = tele.v12(mult)
+  tele.feed_iq(cmdst, v12)
+  tele.report(mult, v12)
   cmdst.report(resets)
   return 0
 
