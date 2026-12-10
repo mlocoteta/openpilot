@@ -31,7 +31,7 @@ BOOL_DEFAULTS = {
   "SLCOnEngage": False,
   WHEEL_OVERRIDE_KEY: False,
   "PauseLateralOnSignal": False,
-  "LaneCentering": True, "LaneCenteringPauseOnSignal": True, "Blendful": False,
+  "LaneCentering": False, "LaneCenteringPauseOnSignal": True, "Blendful": False,
   "CustomPersonalities": False, PLANNER_SELECTION_KEY: True,
   LEAD_APPROACH_KEY: False,
   LEAD_TAKEOFF_KEY: False,
