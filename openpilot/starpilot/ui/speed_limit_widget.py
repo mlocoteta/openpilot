@@ -459,6 +459,9 @@ class SpeedLimitWidget:
     shadow = opacity == 0
     if state.slc_prompt_open:
       current_status = speed_status(state, Profile.LARGE, resolve_unified_speed(state))
+      if current_status and current_status.startswith('LIMIT') and set_speed_visible(state, Profile.LARGE):
+        # Beside a visible SET the prompt's own NEW LIMIT context stands; the limit status is for a hidden SET.
+        current_status = None
       context = f'Now: {current_status}' if current_status else 'NEW LIMIT'
       self._draw_prompt_buttons(state, bounds, context, by + 12 * s, s, phys_ts, (16.5, 20, 40, 17, 6 * s),
                                 pressed=pressed, label_role=FontRole.BOLD, contour=False, opacity=opacity,
@@ -732,6 +735,24 @@ class SpeedLimitWidget:
     arrow_direction = (-1 if target > state.speed_mps else 1) if target is not None and state.speed_mps is not None and target != state.speed_mps else 0
     white = self.pulse.color(rl.Color(244, 247, 245, 255), now)
     secondary = self.pulse.color(rl.Color(223, 232, 227, 255), now)
+    if shown.set_limited and not shown.pending:
+      # SET is below the limit SLC follows: a rectangular readout, never a regulatory sign, asks the driver to raise it
+      # (the fleet's set-limited card, as in _sign).
+      out_h = 176 * s
+      out_w = out_h * US_SIGN_ASPECT
+      rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(cx - out_w / 2, by, out_w, out_h), .17, 16, 3.0 * s, white)
+      text_s = sign_text_scale(Profile.LARGE, LARGE_SIGN_SCALE * HORIZON_SIGN_SCALE * s)
+      label = LABEL_SCALE[Profile.LARGE]
+      for value, role, size, row in (('LIMIT', FontRole.BOLD, HEADING_SIZE * label, 33),
+                                     (shown.limit_text, FontRole.SET_SPEED, NUMBER_SIZE * .8, 92),
+                                     ('SET IS LOW', FontRole.SEMI_BOLD, 20 * label, 142),
+                                     ('RAISE SET', FontRole.SEMI_BOLD, 22 * label, 164)):
+        size *= text_s
+        left, right = self.fonts.horizontal_ink(value, role, size)
+        size *= min(1, (out_w - 22 * s) / max(1e-3, right - left))
+        draw_speed_row(self.fonts, value, role, size, cx, by + row * s, white,
+                       '0123456789' if role == FontRole.SET_SPEED else value, halo=False)
+      return
     vienna = state.appearance.use_vienna_sign
     offset_text = shown.offset_text if vienna or shown.offset_configured else None
     if vienna:
