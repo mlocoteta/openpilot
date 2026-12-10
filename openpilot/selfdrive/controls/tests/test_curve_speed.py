@@ -46,10 +46,11 @@ def test_offset_releases_at_jerk_limit_and_reset_clears():
   assert cs.accel_offset == 0.0
 
 
-def test_only_the_stock_planner_uses_it():
+def test_both_planners_use_it():
   from openpilot.starpilot.longitudinal.upstream import planner as stock
   from openpilot.selfdrive.controls.lib import longitudinal_planner as starpilot
   src = inspect.getsource(stock.LongitudinalPlanner.update)
   assert "output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset" in src
   assert 'self.curve_speed.reset()' in src
-  assert 'CurveSpeed' not in inspect.getsource(starpilot)
+  # StarPilot 7.1 runs the same CurveSpeed in its own planner (upstream 17aa81e6e9)
+  assert 'self.curve_speed = CurveSpeed(dt)' in inspect.getsource(starpilot)

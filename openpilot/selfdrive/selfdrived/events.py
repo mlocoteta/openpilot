@@ -264,7 +264,7 @@ def eps_fault_warning_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.S
   from opendbc.car.mazda.stock_aol import qualified as mazda_aol_qualified
 
   text = _eps_fault_text()
-  mazda_aol = mazda_aol_qualified(CP, marked_only=True)  # StarPilot's temporary_steering_advisory: Mazda AOL stays silent
+  mazda_aol = CP is not None and mazda_aol_qualified(CP, marked_only=True)  # StarPilot's temporary_steering_advisory: Mazda AOL stays silent
   return Alert(
     "Steering Assist Temporarily Unavailable",
     text,
