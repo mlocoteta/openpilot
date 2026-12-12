@@ -6,6 +6,7 @@ fell back to the 0.15 default. Only the 9G with a pedal interceptor changes; eve
 import pytest
 
 from opendbc.car import gen_empty_fingerprint
+from opendbc.car.honda import interface as honda_interface
 from opendbc.car.honda.interface import ACCORD_9G_PEDAL_LONG_ACTUATOR_DELAY, CarInterface
 from opendbc.car.honda.values import CAR, HondaFlags
 
@@ -31,8 +32,9 @@ def test_9g_without_pedal_keeps_default():
 
 
 @pytest.mark.parametrize("identity", [c for c in CAR if c != CAR.HONDA_ACCORD_9G])
-def test_other_hondas_unchanged(identity):
+def test_other_hondas_unchanged(identity, monkeypatch):
+  # 0.40 is also a stock Honda value (HR-V 3G), so swap the override for a sentinel no Honda uses and check it never leaks
+  monkeypatch.setattr(honda_interface, "ACCORD_9G_PEDAL_LONG_ACTUATOR_DELAY", 0.333)
   for pedal in (False, True):
     cp = params(identity, pedal)
-    # no other Honda uses 0.30 (0.05 / 0.15 / 0.4 / 0.5), so any 0.30 here would be this override leaking
-    assert cp.longitudinalActuatorDelay != pytest.approx(ACCORD_9G_PEDAL_LONG_ACTUATOR_DELAY), (identity, pedal)
+    assert cp.longitudinalActuatorDelay != pytest.approx(0.333), (identity, pedal)
