@@ -14,6 +14,7 @@ import numpy as np
 
 from opendbc.car import DT_CTRL
 from opendbc.car.common.conversions import Conversions as CV
+from opendbc.car.honda.meps.boost import DEFAULT_MAX_ANGLE as BOOST_DEFAULT_MAX_ANGLE, DEFAULT_MAX_SPEED as BOOST_DEFAULT_MAX_SPEED
 from opendbc.car.honda.meps.cmd_lowpass import DEFAULT_HZ as CMD_LOWPASS_DEFAULT_HZ
 from opendbc.car.honda.meps.dwell_limit import STALL_RATE_DEG_S as DWELL_STALL_RATE
 from opendbc.car.honda.meps.stall_guard import FIRE_S as GUARD_FIRE_S
@@ -44,7 +45,10 @@ class ModifiedEpsSettings:
   mult_min_speed: float = MULT_DEFAULT_MIN_SPEED  # /data/HondaEpsMultMinSpeed (m/s): codes above 1x only above this speed; 0 = no gate
   cmd_lowpass: bool = True               # /data/HondaEpsCmdLowpass ("0" = off): T2F Accord steering command low-pass (meps/cmd_lowpass.py)
   cmd_lowpass_hz: float = CMD_LOWPASS_DEFAULT_HZ            # /data/HondaEpsCmdLowpassHz: its cutoff, [1, 10] Hz
-  tele_mode: int = 0                     # EPS V12 0x6A5 telemetry mode for this drive (meps/telemetry.py), 0-7
+  boost_lever: int = 0                   # /data/HondaEpsBoost (0-3): EPS V13 boost lever (meps/boost.py); 0 = off (default)
+  boost_max_speed: float = BOOST_DEFAULT_MAX_SPEED  # /data/HondaEpsBoostMaxSpeed (m/s): boost only at or below this speed
+  boost_max_angle: float = BOOST_DEFAULT_MAX_ANGLE  # /data/HondaEpsBoostMaxAngle (deg): and only at or below this |angle|
+  tele_mode: int = 0                     # EPS V12/V13 0x6A5 telemetry mode for this drive (meps/telemetry.py), 0-9 (8, 9: V13)
   tele_source: str = "default"           # "fixed" (/data/HondaEpsTeleMode), "cycle" (/data/HondaEpsTeleCycle) or "default"
   tele_next: int | None = None           # cycle only: the mode the next drive will use
 
