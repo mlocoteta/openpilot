@@ -45,13 +45,13 @@ def run(lc, frames, a_target=-1.2, a_ego=-0.2, should_stop=False, leads=NO_LEADS
 
 
 def test_9g_pedal_delay_gives_the_6x_window():
-  assert cp().longitudinalActuatorDelay == pytest.approx(0.30)
+  assert cp().longitudinalActuatorDelay == pytest.approx(0.40)  # 12-12: was 0.30; window = delay + 0.15 s
   assert hbo.window_frames(0.30) == 45
   assert hbo.window_frames(0.40) == 55
   assert hbo.window_frames(float("nan")) == 45
   assert hbo.window_frames(None) == 45
   assert hbo.window_frames(5.0) == 115  # capped at 1.0 s
-  assert create_extension(cp()).honda_onset.window == 45
+  assert create_extension(cp()).honda_onset.window == 55
 
 
 def test_only_on_the_9g_pedal_car():
@@ -62,10 +62,10 @@ def test_only_on_the_9g_pedal_car():
 
 def test_freezes_integrator_for_the_lag_window():
   out = run(lc_for(), 80)
-  # error -1.0 would integrate 0.01 per frame; held at 0 for the 45-frame window (incl. the crossing frame)
-  assert out[43][1] == pytest.approx(0.0)
-  assert out[43][0] == pytest.approx(-1.2)
-  assert out[60][1] < -0.1
+  # error -1.0 would integrate 0.01 per frame; held at 0 for the 55-frame window (incl. the crossing frame)
+  assert out[53][1] == pytest.approx(0.0)
+  assert out[53][0] == pytest.approx(-1.2)
+  assert out[70][1] < -0.1
 
 
 def test_clamps_stale_negative_i():
@@ -119,8 +119,8 @@ def test_skips_should_stop():
 
 def test_ends_after_the_window():
   lc = lc_for()
-  run(lc, 50)
-  lc.pid.i = -0.9  # 0.5 s after the onset: outside the window, no clamp
+  run(lc, 60)
+  lc.pid.i = -0.9  # 0.6 s after the onset: outside the window, no clamp
   lc.update(True, state(a_ego=-0.2), -1.2, False, (-3.5, 2.0), context=LongitudinalContext(leads=NO_LEADS))
   assert lc.pid.i < -0.9
 
