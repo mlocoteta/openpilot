@@ -18,7 +18,7 @@ from opendbc.car.lateral import MAX_LATERAL_ACCEL
 
 TransmissionType = structs.CarParams.TransmissionType
 RADARLESS_PORTS = frozenset((CAR.HONDA_FIT_4G, CAR.ACURA_INTEGRA, CAR.ACURA_ADX))
-ACCORD_9G_PEDAL_LONG_ACTUATOR_DELAY = 0.30  # s, 6.x LongitudinalActuatorDelay on the 9G pedal car
+ACCORD_9G_PEDAL_LONG_ACTUATOR_DELAY = 0.40  # s; was 0.30 (6.x). C4 logs 12-08..12-12: aTarget->aEgo lag 0.35-0.55 s on every route
 
 
 class CarInterface(CarInterfaceBase):

@@ -17,11 +17,11 @@ def params(identity, pedal):
   return CarInterface.get_params(identity, fp, [], False, False, False)
 
 
-def test_9g_pedal_delay_is_6x_value():
+def test_9g_pedal_delay_value():
   cp = params(CAR.HONDA_ACCORD_9G, pedal=True)
   assert cp.flags & HondaFlags.GAS_INTERCEPTOR
-  assert ACCORD_9G_PEDAL_LONG_ACTUATOR_DELAY == pytest.approx(0.30)
-  assert cp.longitudinalActuatorDelay == pytest.approx(0.30)
+  assert ACCORD_9G_PEDAL_LONG_ACTUATOR_DELAY == pytest.approx(0.40)
+  assert cp.longitudinalActuatorDelay == pytest.approx(0.40)
 
 
 def test_9g_without_pedal_keeps_default():
