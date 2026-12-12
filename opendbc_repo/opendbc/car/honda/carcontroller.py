@@ -300,11 +300,13 @@ class CarController(CarControllerBase):
     owns = b.decide(settings.boost_lever, lat_active, bool(CS.out.steerFaultTemporary or CS.out.steerFaultPermanent),
                     rw.ref_latched, bool(CS.out.steeringPressed), CS.out.vEgo, CS.out.steeringAngleDeg, target_deg,
                     ssv3_ready=self._ssv3_ready(CS), mult_code=self.torque_mult.code, reset_count=rw.reset_count,
-                    max_speed=settings.boost_max_speed, max_angle=settings.boost_max_angle)
-    config = (b.requested, b.max_speed, b.max_angle)
+                    max_speed=settings.boost_max_speed, max_angle=settings.boost_max_angle,
+                    b_armed=settings.boost_b_armed, b_max_angle=settings.boost_b_max_angle)
+    config = (b.raw_lever, b.b_armed, b.max_speed, b.max_angle, b.b_max_angle)
     if config != self.boost_config:
       self.boost_config = config
-      carlog.warning(f"EPS boost config: lever {b.requested}, max speed {b.max_speed:g} m/s, max angle {b.max_angle:g} deg")
+      carlog.warning(f"EPS boost config: lever {b.raw_lever} (runs {b.requested}), B armed {int(b.b_armed)}, max speed "
+                     f"{b.max_speed:g} m/s, max angle A {b.max_angle:g} deg / B {b.b_max_angle:g} deg")
     for line in b.logs:
       carlog.warning(line)
     b.logs.clear()

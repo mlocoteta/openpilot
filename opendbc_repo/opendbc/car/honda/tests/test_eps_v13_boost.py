@@ -82,16 +82,20 @@ def test_configure_clamps():
 def test_boost_files_and_defaults():
   assert B.BOOST_FLAG == "/data/HondaEpsBoost"
   assert B.BOOST_MAX_SPEED_FLAG == "/data/HondaEpsBoostMaxSpeed" and B.BOOST_MAX_ANGLE_FLAG == "/data/HondaEpsBoostMaxAngle"
+  assert B.BOOST_B_ARM_FLAG == "/data/HondaEpsBoostLeverBArmed" and B.BOOST_B_MAX_ANGLE_FLAG == "/data/HondaEpsBoostLeverBMaxAngle"
   s = ModifiedEpsSettings()
-  assert s.boost_lever == 0 and s.boost_max_speed == B.DEFAULT_MAX_SPEED == 8.0 and s.boost_max_angle == B.DEFAULT_MAX_ANGLE == 30.0
+  assert s.boost_lever == 0 and s.boost_max_speed == B.DEFAULT_MAX_SPEED == 8.0 and s.boost_max_angle == B.DEFAULT_MAX_ANGLE == 90.0
+  assert s.boost_b_armed is False and s.boost_b_max_angle == B.DEFAULT_B_MAX_ANGLE == 30.0
 
 
 def test_parse():
   assert [B.parse_lever(t) for t in (None, "0", "1", "2\n", " 3 ", "4", "x", "-1", "")] == [0, 0, 1, 2, 3, 0, 0, 0, 0]
   assert B.parse_max_speed(None) == 8.0 and B.parse_max_speed("5") == 5.0 and B.parse_max_speed("99") == B.MAX_SPEED_CAP
   assert B.parse_max_speed("0") == B.parse_max_speed("-2") == B.parse_max_speed("nan") == B.parse_max_speed("x") == 8.0
-  assert B.parse_max_angle(None) == 30.0 and B.parse_max_angle("40") == 40.0 and B.parse_max_angle("400") == B.MAX_ANGLE_CAP
-  assert B.parse_max_angle("inf") == 30.0
+  assert B.parse_max_angle(None) == 90.0 and B.parse_max_angle("40") == 40.0 and B.parse_max_angle("400") == B.MAX_ANGLE_CAP == 180.0
+  assert B.parse_max_angle("inf") == 90.0
+  assert B.parse_b_max_angle(None) == 30.0 and B.parse_b_max_angle("20") == 20.0 and B.parse_b_max_angle("90") == B.B_MAX_ANGLE_CAP == 45.0
+  assert [B.parse_armed(t) for t in (None, "1", " 1\n", "0", "2", "yes", "")] == [False, True, True, False, False, False, False]
 
 
 def test_boost_bytes_and_disjoint_guards():
@@ -104,7 +108,7 @@ def test_boost_bytes_and_disjoint_guards():
 @pytest.mark.parametrize("lever", [1, 2, 3])
 def test_boost_byte_checksum_counter(lever):
   """A real data byte: the packer's Honda checksum covers it (== the EPS's seeded form), the counter keeps advancing."""
-  car = BoostCar(accord(), lever=lever, v=3.0)
+  car = BoostCar(accord(), lever=lever, armed=True, v=3.0)
   frames = collect(car, 200, desired=3.0)
   assert any(f[3] == 0xC0 | lever for f in frames)
   assert all(len(f) == 5 and honda_checksum_ok(f) for f in frames)
@@ -116,12 +120,12 @@ def test_boost_byte_checksum_counter(lever):
 # --- the boost gate, unit level ---
 
 def gate(b, n=1, lever=1, lat=True, fault=False, ref=True, pressed=False, v=3.0, wheel=0.0, target=0.0, ready=True,
-         mult=0, resets=0, max_speed=8.0, max_angle=30.0, drive=True, tele=None):
+         mult=0, resets=0, max_speed=8.0, max_angle=90.0, drive=True, tele=None, armed=False, b_max_angle=30.0):
   """n frames through decide / commit / note_sent; returns the bytes sent. `tele` replaces the byte on those frame indexes."""
   out = []
   for i in range(n):
     b.decide(lever, lat, fault, ref, pressed, v, wheel, target, ssv3_ready=ready, mult_code=mult, reset_count=resets,
-             max_speed=max_speed, max_angle=max_angle)
+             max_speed=max_speed, max_angle=max_angle, b_armed=armed, b_max_angle=b_max_angle)
     b3 = b.commit(drive, 0x00, ready)
     if tele is not None and i in tele:
       b3 = 0xB1
@@ -141,19 +145,71 @@ def test_default_off_sends_nothing():
   assert gate(b, 500, lever=0) == [0x00] * 500 and not b.owns and b.reason == B.OFF
 
 
-@pytest.mark.parametrize("lever", [1, 2, 3])
+@pytest.mark.parametrize("lever", [1, 2])
 def test_enters_after_the_hold_and_streams_every_drive_frame(lever):
   b = B.Boost()
-  out = gate(b, HOLD_FRAMES + 200, lever=lever)
+  out = gate(b, HOLD_FRAMES + 200, lever=lever, armed=True)
   first = out.index(0xC0 | lever)
   assert first == HOLD_FRAMES - 1 and all(x == 0x00 for x in out[:first])
   assert out[first:] == [0xC0 | lever] * (len(out) - first)
 
 
+def test_both_levers_b_joins_after_its_own_hold():
+  b = B.Boost()
+  out = gate(b, 3 * HOLD_FRAMES, lever=3, armed=True)
+  first = out.index(0xC1)
+  assert first == HOLD_FRAMES - 1 and out.index(0xC3) == first + HOLD_FRAMES
+  assert set(out[first:first + HOLD_FRAMES]) == {0xC1} and set(out[first + HOLD_FRAMES:]) == {0xC3}
+
+
 def test_lever_change_while_on():
   b = B.Boost()
   enter(b, lever=1)
-  assert gate(b, 3, lever=3) == [0xC3] * 3 and b.state == B.ON
+  out = gate(b, HOLD_FRAMES + 2, lever=3, armed=True)
+  assert out[0] == 0xC1 and out[-1] == 0xC3 and b.state == B.ON
+  assert gate(b, 2, lever=1) == [0xC1, 0xC1] and b.state == B.ON          # dropping B: 0xC1 clears the x2 in V13
+
+
+# --- Lever B: drive-gated (arm file) and its own, tighter angle corner ---
+
+@pytest.mark.parametrize("lever", [2, 3])
+def test_lever_b_unarmed_runs_as_lever_a_and_logs(lever):
+  b = B.Boost()
+  out = gate(b, 3 * HOLD_FRAMES, lever=lever, armed=False)
+  assert 0xC1 in out and not any(x & 2 for x in out if B.is_boost_byte(x))
+  assert b.requested == 1 and any("lever B not armed" in line for line in b.logs)
+  n = sum("lever B not armed" in line for line in b.logs)
+  gate(b, 50, lever=lever, armed=False)
+  assert sum("lever B not armed" in line for line in b.logs) == n           # logged once per change, not per frame
+
+
+def test_disarming_while_on_drops_b_at_once():
+  b = B.Boost()
+  gate(b, 3 * HOLD_FRAMES, lever=3, armed=True)
+  assert b.stream_byte == 0xC3
+  assert gate(b, 1, lever=3, armed=False) == [0xC1] and b.state == B.ON
+
+
+def test_both_levers_b_leaves_its_corner_a_stays():
+  b = B.Boost()
+  gate(b, 3 * HOLD_FRAMES, lever=3, armed=True, wheel=10.0)
+  out = gate(b, 20, lever=3, armed=True, wheel=50.0)                       # over B's 30 deg, inside A's 90
+  assert out == [0xC1] * 20 and b.state == B.ON
+  out = gate(b, HOLD_FRAMES - 1, lever=3, armed=True, wheel=27.0)          # not 5 deg inside B's limit: B stays off
+  assert set(out) == {0xC1}
+  out = gate(b, HOLD_FRAMES + 1, lever=3, armed=True, wheel=24.0)
+  assert out[-1] == 0xC3
+  out = gate(b, 1, lever=3, armed=True, wheel=95.0)                         # over A's limit: the whole boost leaves
+  assert out == [0xC0] and b.state == B.CLEAR
+
+
+def test_lever_b_alone_uses_its_own_limit():
+  b = B.Boost()
+  gate(b, 200, lever=2, armed=True, wheel=40.0)
+  assert b.state == B.IDLE and b.reason == B.ANGLE
+  enter(b, lever=2, armed=True, wheel=20.0)
+  gate(b, 1, lever=2, armed=True, wheel=31.0)
+  assert b.state == B.CLEAR
 
 
 def test_stream_gap_stays_under_150ms_with_telemetry_bursts():
@@ -167,8 +223,8 @@ def test_stream_gap_stays_under_150ms_with_telemetry_bursts():
 
 def test_gate_out_clears_then_releases_then_hands_back():
   b = B.Boost()
-  enter(b, lever=2)
-  out = gate(b, 10, lever=2, v=8.5)                       # over the speed limit: out at once
+  enter(b, lever=2, armed=True)
+  out = gate(b, 10, lever=2, armed=True, v=8.5)           # over the speed limit: out at once
   assert out[:B.CLEAR_FRAMES + B.RELEASE_FRAMES] == [0xC0] * B.CLEAR_FRAMES + [0x00] * B.RELEASE_FRAMES
   assert b.state == B.IDLE and not b.owns and b.reason == B.SPEED
 
@@ -194,7 +250,7 @@ def test_clear_waits_for_a_ready_drive_frame_and_holds_the_multiplier():
 @pytest.mark.parametrize("kw, reason", [
   (dict(lever=0), B.OFF), (dict(lat=False), B.NOT_STEERING), (dict(ready=False), B.SSV3_UNLATCHED),
   (dict(fault=True), B.STEER_FAULT), (dict(ref=False), B.REF_UNLATCHED), (dict(ref=None), B.REF_UNLATCHED),
-  (dict(pressed=True), B.OVERRIDE), (dict(v=8.01), B.SPEED), (dict(wheel=-30.5), B.ANGLE), (dict(target=31.0), B.ANGLE),
+  (dict(pressed=True), B.OVERRIDE), (dict(v=8.01), B.SPEED), (dict(wheel=-90.5), B.ANGLE), (dict(target=91.0), B.ANGLE),
 ])
 def test_every_interlock_blocks_entry_and_forces_exit(kw, reason):
   b = B.Boost()
@@ -242,17 +298,24 @@ def test_speed_hysteresis_no_chatter():
 
 def test_angle_hysteresis_and_brief_dips_restart_the_hold():
   b = B.Boost()
-  enter(b, wheel=10.0)
-  gate(b, 1, wheel=30.5)
+  kw = dict(max_angle=30.0)
+  enter(b, wheel=10.0, **kw)
+  gate(b, 1, wheel=30.5, **kw)
   assert b.state == B.CLEAR
-  gate(b, 200, wheel=27.0)                                 # inside the limit but not 5 deg inside it
+  gate(b, 200, wheel=27.0, **kw)                           # inside the limit but not 5 deg inside it
   assert b.state == B.IDLE and b.reason == B.ANGLE
   for _ in range(5):                                       # every short excursion restarts the 0.3 s hold
-    gate(b, HOLD_FRAMES - 5, wheel=24.0)
-    gate(b, 1, wheel=26.0)
+    gate(b, HOLD_FRAMES - 5, wheel=24.0, **kw)
+    gate(b, 1, wheel=26.0, **kw)
   assert b.state == B.IDLE
-  gate(b, HOLD_FRAMES + 1, wheel=24.0)
+  gate(b, HOLD_FRAMES + 1, wheel=24.0, **kw)
   assert b.state == B.ON
+
+
+def test_lever_a_default_holds_a_large_turn():
+  b = B.Boost()
+  enter(b, wheel=80.0)
+  assert gate(b, 100, wheel=85.0) == [0xC1] * 100
 
 
 def test_limits_follow_the_files_and_are_capped():
@@ -262,8 +325,11 @@ def test_limits_follow_the_files_and_are_capped():
   gate(b, 100, v=12.5, max_speed=50.0)                      # the cap: 12 m/s whatever the file says
   assert b.max_speed == B.MAX_SPEED_CAP and b.state == B.IDLE
   b = B.Boost()
-  gate(b, 100, wheel=44.0, max_angle=90.0)
+  gate(b, 100, wheel=181.0, max_angle=999.0)
   assert b.max_angle == B.MAX_ANGLE_CAP and b.state == B.IDLE
+  b = B.Boost()
+  gate(b, 100, lever=2, armed=True, wheel=46.0, b_max_angle=90.0)
+  assert b.b_max_angle == B.B_MAX_ANGLE_CAP and b.state == B.IDLE
 
 
 def test_non_finite_inputs_fail_closed():
@@ -280,18 +346,20 @@ def test_non_finite_inputs_fail_closed():
 class BoostCar(MultCar):
   """MultCar with the boost files and a V13 EPS behind the bus: it latches the boost request from 0xC frames and the
   multiplier code from 0xA0 | code / 0x00, as build_v13_boost_t2f.py's CAVE_HEXT does."""
-  def __init__(self, ci, lever=0, code=None, max_speed=8.0, max_angle=30.0, mult_min_speed=0.0, **kw):
+  def __init__(self, ci, lever=0, code=None, max_speed=8.0, max_angle=90.0, mult_min_speed=0.0, armed=False, **kw):
     self.lever, self.max_speed, self.max_angle, self.code_req, self.mult_min = lever, max_speed, max_angle, code, mult_min_speed
+    self.armed = armed
     self.pressed = False
     self.boost_req = 0
     self.staged = 0
     super().__init__(ci, code=code, min_speed=mult_min_speed, **kw)
 
   def set(self, code, scale, dwell=True, min_speed=0.0):
-    lever, ms, ma = getattr(self, "lever", 0), getattr(self, "max_speed", 8.0), getattr(self, "max_angle", 30.0)
+    lever, ms, ma = getattr(self, "lever", 0), getattr(self, "max_speed", 8.0), getattr(self, "max_angle", 90.0)
+    armed = getattr(self, "armed", False)
     self.ci.CC.modified_eps_settings = SimpleNamespace(current=lambda: ModifiedEpsSettings(
       dwell_limit=dwell, torque_mult_code=code, mult_lat_scale=scale, mult_min_speed=min_speed, boost_lever=lever,
-      boost_max_speed=ms, boost_max_angle=ma))
+      boost_max_speed=ms, boost_max_angle=ma, boost_b_armed=armed))
 
   def configure(self, lever=None, code="keep", min_speed=None):
     if lever is not None:
@@ -345,7 +413,7 @@ def test_only_the_t2f_accord_has_it_and_lever_0_is_byte_identical():
 def test_boost_owns_low_speed_and_never_overlaps_the_multiplier():
   """Multiplier code 3 above 6 m/s, boost lever 3 below 8 m/s: a slow-fast-slow drive. Between a boost stream and the next
   code there is the 0xC0 clear and a 0x00 release; between a code and the next boost byte there is a 0x00 release."""
-  car = BoostCar(accord(), lever=3, code=3, mult_min_speed=6.0, v=3.0)
+  car = BoostCar(accord(), lever=3, armed=True, code=3, mult_min_speed=6.0, v=3.0)
   frames = []
   for v, n in ((3.0, 150), (10.0, 200), (4.0, 200), (10.0, 150)):
     car.set_speed(v)
@@ -383,17 +451,27 @@ def test_boost_low_speed_only_and_off_when_disengaged():
   assert not any(B.is_boost_byte(f[3]) and f[3] & 3 for f in frames[B.CLEAR_FRAMES + 2:])
 
 
-def test_override_and_large_angle_drop_it():
-  car = BoostCar(accord(), lever=2, v=3.0)
+def test_large_angle_drops_lever_b_but_lever_a_holds_the_turn():
+  car = BoostCar(accord(), lever=2, armed=True, v=3.0)
   collect(car, HOLD_FRAMES + 20)
   assert car.ci.CC.boost.state == B.ON
-  frames = collect(car, 30, desired=45.0)                      # a large planned angle: out at once
+  frames = collect(car, 30, desired=45.0)                      # over Lever B's 30 deg: out at once
   assert frames[0][3] == 0xC0 and car.ci.CC.boost.reason == B.ANGLE and car.boost_req == 0
+  car = BoostCar(accord(), lever=1, v=3.0)
+  collect(car, HOLD_FRAMES + 20, desired=5.0)
+  frames = collect(car, 30, desired=45.0)
+  assert all(f[3] == 0xC1 for f in frames) and car.ci.CC.boost.state == B.ON
+
+
+def test_lever_b_file_without_arm_never_sends_the_b_bit():
+  car = BoostCar(accord(), lever=3, armed=False, v=3.0)
+  frames = collect(car, 300)
+  assert any(f[3] == 0xC1 for f in frames) and not any(B.is_boost_byte(f[3]) and f[3] & 2 for f in frames)
 
 
 def test_lever_b_clear_releases_a_staged_x2():
   """After a Lever-B stream the fork sends 0xC0 (request cleared) then 0x00 (multiplier released) before anything else."""
-  car = BoostCar(accord(), lever=2, v=3.0)
+  car = BoostCar(accord(), lever=2, armed=True, v=3.0)
   collect(car, HOLD_FRAMES + 20)
   car.staged = 3                                               # what the V13 arbiter stages while Lever B is in effect
   car.configure(lever=0)
@@ -415,5 +493,5 @@ def test_carlog_lines(caplog):
   finally:
     carlog.removeHandler(caplog.handler)
   text = "\n".join(r.getMessage() for r in caplog.records)
-  assert "EPS boost config: lever 1, max speed 8 m/s, max angle 30 deg" in text
+  assert "EPS boost config: lever 1 (runs 1), B armed 0, max speed 8 m/s, max angle A 90 deg / B 30 deg" in text
   assert "EPS boost on: lever 1" in text and "EPS boost off: reason speed" in text and "EPS boost cleared" in text

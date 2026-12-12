@@ -6,7 +6,8 @@ import os
 import time
 
 from opendbc.car.honda.honda_meps_angle_mode import FAST_ENGAGE_FLAG
-from opendbc.car.honda.meps.boost import (BOOST_FLAG, BOOST_MAX_ANGLE_FLAG, BOOST_MAX_SPEED_FLAG, parse_lever, parse_max_angle,
+from opendbc.car.honda.meps.boost import (BOOST_B_ARM_FLAG, BOOST_B_MAX_ANGLE_FLAG, BOOST_FLAG, BOOST_MAX_ANGLE_FLAG,
+                                           BOOST_MAX_SPEED_FLAG, parse_armed, parse_b_max_angle, parse_lever, parse_max_angle,
                                            parse_max_speed)
 from opendbc.car.honda.meps.cmd_lowpass import LOWPASS_FLAG, LOWPASS_HZ_FLAG, parse_hz, parse_on
 from opendbc.car.honda.meps.dwell_limit import (DWELL_LIMIT_FLAG, STALL_AWARE_FLAG, STALL_RATE_DEG_S, STALL_RATE_FLAG, STALL_RATE_MAX,
@@ -106,7 +107,7 @@ def cmd_lowpass_hz(path: str = LOWPASS_HZ_FLAG) -> float:
 
 def boost_lever(path: str = BOOST_FLAG) -> int:
   """The T2F Accord's EPS V13 boost lever (opendbc meps/boost.py): absent / "0" / anything else = 0 (off, the default);
-  "1" Lever A (hold), "2" Lever B (x2), "3" both. ssh `echo 1 > /data/HondaEpsBoost` takes effect within a second; `rm` or
+  "1" Lever A (hold), "2" Lever B (x2), "3" both; 2 / 3 run as Lever A unless /data/HondaEpsBoostLeverBArmed holds "1". ssh `echo 1 > /data/HondaEpsBoost` takes effect within a second; `rm` or
   `echo 0 >` turns it off (the fork then sends 0xC0 and hands byte 3 back to the multiplier)."""
   present, text = _read_text(path)
   return parse_lever(text if present else None)
@@ -119,9 +120,22 @@ def boost_max_speed(path: str = BOOST_MAX_SPEED_FLAG) -> float:
 
 
 def boost_max_angle(path: str = BOOST_MAX_ANGLE_FLAG) -> float:
-  """The boost's angle limit (deg, wheel and planned target): absent / invalid = 30, a number > 0 is clamped to 45."""
+  """Lever A's angle limit (deg, wheel and planned target): absent / invalid = 90, a number > 0 is clamped to 180."""
   present, text = _read_text(path)
   return parse_max_angle(text if present else None)
+
+
+def boost_b_armed(path: str = BOOST_B_ARM_FLAG) -> bool:
+  """Lever B's arm file: armed only while it holds "1". Lever B is drive-gated (keep it off on-road until a mode-8/9
+  reset drive sizes a precursor)."""
+  present, text = _read_text(path)
+  return parse_armed(text if present else None)
+
+
+def boost_b_max_angle(path: str = BOOST_B_MAX_ANGLE_FLAG) -> float:
+  """Lever B's angle limit (deg): absent / invalid = 30, a number > 0 is clamped to 45."""
+  present, text = _read_text(path)
+  return parse_b_max_angle(text if present else None)
 
 
 def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = MULT_FLAG,
@@ -130,7 +144,8 @@ def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = M
                   stall_aware_flag: str = STALL_AWARE_FLAG, guard_flag: str = GUARD_FLAG,
                   stall_rate_flag: str = STALL_RATE_FLAG, fire_s_flag: str = FIRE_S_FLAG,
                   fast_engage_flag: str = FAST_ENGAGE_FLAG, boost_flag: str = BOOST_FLAG,
-                  boost_speed_flag: str = BOOST_MAX_SPEED_FLAG, boost_angle_flag: str = BOOST_MAX_ANGLE_FLAG) -> ModifiedEpsSettings:
+                  boost_speed_flag: str = BOOST_MAX_SPEED_FLAG, boost_angle_flag: str = BOOST_MAX_ANGLE_FLAG,
+                  boost_arm_flag: str = BOOST_B_ARM_FLAG, boost_b_angle_flag: str = BOOST_B_MAX_ANGLE_FLAG) -> ModifiedEpsSettings:
   d = DEFAULT_SETTINGS
   return ModifiedEpsSettings(
     min_steer_speed_mph=int(_number(params, "HondaMinSteerSpeed", d.min_steer_speed_mph, 0, 45)),
@@ -150,6 +165,8 @@ def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = M
     boost_lever=boost_lever(boost_flag),
     boost_max_speed=boost_max_speed(boost_speed_flag),
     boost_max_angle=boost_max_angle(boost_angle_flag),
+    boost_b_armed=boost_b_armed(boost_arm_flag),
+    boost_b_max_angle=boost_b_max_angle(boost_b_angle_flag),
   )
 
 

@@ -4,8 +4,8 @@ from pathlib import Path
 
 from opendbc.car.honda.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, DEFAULT_SETTINGS
 from openpilot.common.params import Params
-from openpilot.starpilot.car.honda.modified_eps import (REFRESH_NS, ModifiedEpsPreferences, boost_lever, boost_max_angle,
-                                                        boost_max_speed, cmd_lowpass_hz, cmd_lowpass_on, mult_min_speed,
+from openpilot.starpilot.car.honda.modified_eps import (REFRESH_NS, ModifiedEpsPreferences, boost_b_armed, boost_b_max_angle,
+                                                        boost_lever, boost_max_angle, boost_max_speed, cmd_lowpass_hz, cmd_lowpass_on, mult_min_speed,
                                                         dwell_limit_on, read_settings, mult_lat_scale, torque_mult_code)
 
 
@@ -36,22 +36,32 @@ class TestModifiedEpsPreferences(unittest.TestCase):
                                                          "stall_guard_fire_s", "fast_engage",
                                                          "torque_mult_code", "mult_lat_scale", "cmd_lowpass",
                                                          "cmd_lowpass_hz", "mult_min_speed", "boost_lever",
-                                                         "boost_max_speed", "boost_max_angle", "tele_mode", "tele_source",
+                                                         "boost_max_speed", "boost_max_angle", "boost_b_armed",
+                                                         "boost_b_max_angle", "tele_mode", "tele_source",
                                                          "tele_next"})   # no override settings
 
   def test_boost_files(self):
-    # EPS V13 boost (opendbc meps/boost.py): off unless the lever file holds 1-3; limits default 8 m/s / 30 deg, capped 12 / 45
+    # EPS V13 boost (opendbc meps/boost.py): off unless the lever file holds 1-3; 8 m/s, A 90 deg, B 30 deg, B unarmed
     d = Path(self.temporary.name)
-    lever, speed, angle = (str(d / n) for n in ("HondaEpsBoost", "HondaEpsBoostMaxSpeed", "HondaEpsBoostMaxAngle"))
-    self.assertEqual((boost_lever(lever), boost_max_speed(speed), boost_max_angle(angle)), (0, 8.0, 30.0))
+    lever, speed, angle, arm, bang = (str(d / n) for n in ("HondaEpsBoost", "HondaEpsBoostMaxSpeed", "HondaEpsBoostMaxAngle",
+                                                          "HondaEpsBoostLeverBArmed", "HondaEpsBoostLeverBMaxAngle"))
+    self.assertEqual((boost_lever(lever), boost_max_speed(speed), boost_max_angle(angle)), (0, 8.0, 90.0))
+    self.assertEqual((boost_b_armed(arm), boost_b_max_angle(bang)), (False, 30.0))
+    for content, expected in (("1\n", True), ("0", False), ("yes", False)):
+      Path(arm).write_text(content)
+      self.assertEqual(boost_b_armed(arm), expected, content)
+    Path(bang).write_text("60")
+    self.assertEqual(boost_b_max_angle(bang), 45.0)
     for content, expected in (("1\n", 1), ("2", 2), ("3", 3), ("0", 0), ("4", 0), ("on", 0)):
       Path(lever).write_text(content)
       self.assertEqual(boost_lever(lever), expected, content)
     Path(speed).write_text("6.5")
-    Path(angle).write_text("90")
-    self.assertEqual((boost_max_speed(speed), boost_max_angle(angle)), (6.5, 45.0))
-    s = read_settings(self.params, boost_flag=lever, boost_speed_flag=speed, boost_angle_flag=angle)
-    self.assertEqual((s.boost_lever, s.boost_max_speed, s.boost_max_angle), (0, 6.5, 45.0))
+    Path(angle).write_text("400")
+    self.assertEqual((boost_max_speed(speed), boost_max_angle(angle)), (6.5, 180.0))
+    s = read_settings(self.params, boost_flag=lever, boost_speed_flag=speed, boost_angle_flag=angle, boost_arm_flag=arm,
+                      boost_b_angle_flag=bang)
+    self.assertEqual((s.boost_lever, s.boost_max_speed, s.boost_max_angle, s.boost_b_armed, s.boost_b_max_angle),
+                     (0, 6.5, 180.0, False, 45.0))
 
   def test_mult_min_speed_file(self):
     # torque multiplier speed gate (opendbc meps/torque_mult.py): absent / invalid = 6 m/s, 0 = no gate
