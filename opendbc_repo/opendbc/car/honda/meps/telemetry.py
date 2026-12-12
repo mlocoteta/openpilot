@@ -10,13 +10,21 @@ notes/HANDOFF-2026-12-10-v12-CLOSEOUT.md (dash rwd 6ab5aa84..., plus fc8453e0...
                often than REBURST_GAP_S.
 V11 ignores 0xB0 | mode (its guard is (byte 3 & 0xF8) == 0xA0), so a V11 EPS just never shows the mode in its tag.
 
+EPS firmware V13 (analysis-2017accord notes/HANDOFF-2026-12-12-v13-flash-gate.md, builds/build_v13_rstdisc_mode8_t2f.py and
+build_v13_boost_t2f.py) widens the selector guard to (byte 3 & 0xF0) == 0xB0, mode = low nibble, clamped 0..9, and adds:
+  mode 8 RSTDISC  the reset-cause tap (undervolt debounce, R3 flag, watchdog-kick latch, periodic tick, supply, brown-out)
+  mode 9 BOOST    the boost view (BOOST_REQ, BOOST_EFF, BOOST_STATE, the multiplier code in force, the hold limiter 0x6b64,
+                  the multiplier FRESH countdown); only the V13-BOOST image has it (meps/boost.py)
+The B7 tag carries the mode's high bit in bit 7: mode = (b7 & 7) | (b7 >> 7) << 3 (modes 0-7 keep bit 7 = 0, the V12 tag).
+A V12 EPS does not take 0xB8 / 0xB9 (its tag never confirms; TeleSelect gives up after MAX_REBURSTS).
+
 0x6A5 on V12 (src 0, ~246 Hz): read B7 first. B7 = mode | arm << 3 | engage << 4 | mixen << 5 | (FRESH > 0) << 6, where bits
 2:0 are TELE_MODE (on V11 they were the live multiplier code; on V12 the live code is mode 7 B0). 16-bit fields are hi byte
 first; a rare +-256 "tear" is possible (the EPS writes hi and lo separately). An EPS reset zeroes TELE_MODE, so the tag snaps
 to mode 0: CarController re-bursts the selected mode when the tag disagrees.
 
 Per drive (openpilot side, starpilot/car/honda/modified_eps.py, once per card start = once per onroad start):
-  /data/HondaEpsTeleMode   "0".."7": that mode on every drive (wins over the cycle)
+  /data/HondaEpsTeleMode   "0".."9": that mode on every drive (wins over the cycle); 8 / 9 need EPS V13
   /data/HondaEpsTeleCycle  present: CYCLE_ORDER[i], i read from /data/HondaEpsTeleMode.next (absent / invalid = 0), then
                            i + 1 written back, so the next onroad start uses the next mode
   neither                  mode 0 (HEADROOM, the V11 frame), one initial burst per drive and no re-bursts
@@ -28,11 +36,16 @@ TELE_CYCLE_FLAG = "/data/HondaEpsTeleCycle"
 TELE_NEXT_FILE = "/data/HondaEpsTeleMode.next"
 
 TELE_GUARD = 0xB0
-TELE_GUARD_MASK = 0xF8
-MODE_NAMES = {0: "HEADROOM", 1: "INNER", 2: "MIXIN", 3: "CLAMPS", 4: "PIDTERMS", 5: "PID-IO", 6: "PATHS", 7: "STATE"}
+TELE_GUARD_MASK = 0xF0    # V13's guard (mode = low nibble); V12 masked 0xF8, the same bytes for modes 0-7
+MAX_MODE = 9
+MODE_NAMES = {0: "HEADROOM", 1: "INNER", 2: "MIXIN", 3: "CLAMPS", 4: "PIDTERMS", 5: "PID-IO", 6: "PATHS", 7: "STATE",
+              8: "RSTDISC", 9: "BOOST"}
 # the closeout's schedule, one mode per drive: home mode 1 (inner loop: grinding ripple, anti-stall cut, reset slam) first,
 # then its probes 0 (headroom / demand), 6 (serial vs 0xE4 source), 7 (Vq + live code), 3 / 5 (clamp rails / chatter), then
 # the two it does not name (2 mix inputs, 4 PID terms)
+# Modes 8 and 9 are pin-only (/data/HondaEpsTeleMode = 8 / 9), not in the cycle: both exist only on V13 (on V12 the tag never
+# confirms and the drive would burn its re-bursts), mode 8 is a targeted reset-cause drive and mode 9 only reads anything with
+# the boost enabled (meps/boost.py), so cycling them would spend two of every ten drives on empty views.
 CYCLE_ORDER = (1, 0, 6, 7, 3, 5, 2, 4)
 
 SRC_DEFAULT, SRC_FIXED, SRC_CYCLE = "default", "fixed", "cycle"
@@ -46,11 +59,11 @@ TAG_LOG_GAP_S = 1.0
 
 
 def parse_mode(text: str | None) -> int | None:
-  """A mode file's content: "0".."7" -> that mode, anything else (absent, text, out of range) -> None."""
+  """A mode file's content: "0".."9" -> that mode, anything else (absent, text, out of range) -> None."""
   if text is None:
     return None
   t = text.strip()
-  return int(t) if len(t) == 1 and t in "01234567" else None
+  return int(t) if len(t) == 1 and t in "0123456789" else None
 
 
 def parse_index(text: str | None) -> int:
@@ -73,13 +86,25 @@ def pick_drive_mode(mode_text: str | None, cycle_present: bool, next_text: str |
   return 0, SRC_DEFAULT, None
 
 
+def valid_mode(mode) -> int:
+  """0..MAX_MODE, anything else 0 (the firmware's own clamp: mode > 9 -> 0)."""
+  m = int(mode)
+  return m if 0 <= m <= MAX_MODE else 0
+
+
 def tele_byte3(mode: int) -> int:
-  return TELE_GUARD | (int(mode) & 0x7)
+  return TELE_GUARD | valid_mode(mode)
+
+
+def tag_mode(b7: int) -> int:
+  """The mode in a B7 tag: bits 2:0 plus the V13 high bit 7 (bit 7 is 0 on V12, so modes 0-7 decode as before)."""
+  b7 = int(b7)
+  return (b7 & 0x7) | ((b7 >> 7) & 1) << 3
 
 
 def tag(b7: int) -> dict:
   b7 = int(b7)
-  return dict(mode=b7 & 0x7, arm=bool(b7 & 0x08), engage=bool(b7 & 0x10), mixen=bool(b7 & 0x20), fresh=bool(b7 & 0x40))
+  return dict(mode=tag_mode(b7), arm=bool(b7 & 0x08), engage=bool(b7 & 0x10), mixen=bool(b7 & 0x20), fresh=bool(b7 & 0x40))
 
 
 def _s16(d, i):
@@ -106,6 +131,12 @@ LAYOUT = {
   6: (("driver", "s16", 0), ("serial", "s16", 2), ("clamped", "s16", 4), ("engaged", "s8", 6)),
   7: (("staged_code", "u8", 0), ("fresh_count", "u8", 1), ("vq", "s16", 2), ("engage_cell", "u8", 4),
       ("placeholder_src_flag", "u8", 5), ("placeholder_debounce", "u8", 6)),
+  # V13 mode 8 RSTDISC (build_v13_rstdisc_mode8_t2f.py row 8: gp+0x50CD 58B5 4D63 4928 567B 567A 67C4)
+  8: (("debounce", "u8", 0), ("r3_flag", "u8", 1), ("kick_disable", "u8", 2), ("tick_lo", "u8", 3), ("supply", "u16", 4),
+      ("brownout", "u8", 6)),
+  # V13-BOOST mode 9 BOOST (build_v13_boost_t2f.py row 9: gp+0x6BB4 6BB7 6BB8 6BAD 6B65 6B64 6BAE)
+  9: (("boost_req", "u8", 0), ("boost_eff", "u8", 1), ("boost_state", "u8", 2), ("staged_code", "u8", 3),
+      ("hold_limit", "u16", 4), ("mult_fresh", "u8", 6)),
 }
 _READ = {"s16": _s16, "u16": _u16, "s8": _s8, "u8": lambda d, i: d[i]}
 
@@ -119,6 +150,10 @@ def decode_6a5_v12(dat) -> dict:
     out[name] = _READ[kind](dat, off)
   if out["mode"] == 7:
     out["code"] = out["staged_code"] & 0x7
+  elif out["mode"] == 9:
+    out["code"] = out["staged_code"] & 0x7
+    out["req_a"], out["req_b"] = bool(out["boost_req"] & 1), bool(out["boost_req"] & 2)
+    out["eff_a"], out["eff_b"] = bool(out["boost_eff"] & 1), bool(out["boost_eff"] & 2)
   return out
 
 
@@ -133,7 +168,7 @@ class TeleSelect:
   disagrees with the mode for TAG_MISMATCH_S of fresh DRIVE frames triggers a re-burst, at most every REBURST_GAP_S and
   MAX_REBURSTS per drive. Log lines are queued on `logs` for CarController to send through carlog."""
   def __init__(self, mode: int = 0, source: str = SRC_DEFAULT):
-    self.mode = int(mode) & 0x7
+    self.mode = valid_mode(mode)
     self.source = source
     self.burst_left = 0
     self.bursts = 0
@@ -150,7 +185,7 @@ class TeleSelect:
 
   def configure(self, mode: int, source: str) -> None:
     """The per-drive choice can only change on a new drive (card restart); a change here restarts the state."""
-    if (int(mode) & 0x7, source) != (self.mode, self.source):
+    if (valid_mode(mode), source) != (self.mode, self.source):
       self.__init__(mode, source)
 
   def _start_burst(self, reason: str) -> None:
@@ -167,7 +202,7 @@ class TeleSelect:
     self.tag_log_s += DT_CTRL
     if b7_new and b7 is not None:
       self.stale_s = 0.0
-      m = int(b7) & 0x7
+      m = tag_mode(b7)
       if m != self.tag_mode and self.tag_log_s >= TAG_LOG_GAP_S:
         self.tag_log_s = 0.0
         self.logs.append(f"EPS tele tag: mode {m}, selected {self.mode} ({MODE_NAMES[self.mode]}), source {self.source}")

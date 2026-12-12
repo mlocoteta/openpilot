@@ -14,6 +14,7 @@ from opendbc.car.honda.meps.stall_guard import StallGuard
 from opendbc.car.honda.meps.dwell_limit import LOG_EVERY_S as DWELL_LOG_EVERY_S, DwellLimiter, dwell_limit_car
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, LOG_EVERY_S as MULT_LOG_EVERY_S, TorqueMult
 from opendbc.car.honda.meps.telemetry import MODE_NAMES as TELE_MODE_NAMES, TeleSelect
+from opendbc.car.honda.meps.boost import Boost
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -175,6 +176,10 @@ class CarController(CarControllerBase):
     # same car, EPS firmware V12: the 0x6A5 telemetry mode, picked once per drive (meps/telemetry.py), sent as a short 0xB0 | mode
     # burst over byte 3 once the SSV3 board has latched, and again when the 0x6A5 tag shows the EPS lost it (a reset)
     self.tele = TeleSelect() if self.dwell_limiter is not None else None
+    # same car, EPS firmware V13-BOOST: the opt-in authority boost (meps/boost.py), 0xC0 | lever streamed over byte 3 in the
+    # low-speed / small-angle corner; off unless /data/HondaEpsBoost is 1-3. Never together with a multiplier code.
+    self.boost = Boost() if self.dwell_limiter is not None else None
+    self.boost_config = None
     self.tele_config = None
     self.tele_diag_ts = 0
     self.mult_config = None     # (requested code, trim) last logged
@@ -287,6 +292,25 @@ class CarController(CarControllerBase):
       carlog.warning(line)
     t.logs.clear()
     return byte3 if out is None else out
+
+  def _boost_decide(self, CS, settings, lat_active: bool, target_deg: float) -> bool:
+    """The boost's per-frame gate (meps/boost.py); a carlog line for its config at start and whenever it changes."""
+    b = self.boost
+    rw = CS.eps_reset_watch
+    owns = b.decide(settings.boost_lever, lat_active, bool(CS.out.steerFaultTemporary or CS.out.steerFaultPermanent),
+                    rw.ref_latched, bool(CS.out.steeringPressed), CS.out.vEgo, CS.out.steeringAngleDeg, target_deg,
+                    ssv3_ready=self._ssv3_ready(CS), mult_code=self.torque_mult.code, reset_count=rw.reset_count,
+                    max_speed=settings.boost_max_speed, max_angle=settings.boost_max_angle,
+                    b_armed=settings.boost_b_armed, b_max_angle=settings.boost_b_max_angle)
+    config = (b.raw_lever, b.b_armed, b.max_speed, b.max_angle, b.b_max_angle)
+    if config != self.boost_config:
+      self.boost_config = config
+      carlog.warning(f"EPS boost config: lever {b.raw_lever} (runs {b.requested}), B armed {int(b.b_armed)}, max speed "
+                     f"{b.max_speed:g} m/s, max angle A {b.max_angle:g} deg / B {b.b_max_angle:g} deg")
+    for line in b.logs:
+      carlog.warning(line)
+    b.logs.clear()
+    return owns
 
   def _log_mult(self, CS, was_code: int, requested, scale, min_speed=None, gate_was=None) -> None:
     """carlog lines for the torque multiplier: the operator config when it changes, each change of the sent code (with
@@ -452,6 +476,10 @@ class CarController(CarControllerBase):
       self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
       lat_scale = 1.0
       mult_was = 0
+      boost_owns = False
+      if self.boost is not None and self.torque_mult is not None:
+        # before the multiplier: while the boost owns byte 3 the multiplier sends no code (meps/boost.py)
+        boost_owns = self._boost_decide(CS, settings, bool(lkas_active and angle_ready), actuators.steeringAngleDeg)
       if self.torque_mult is not None:
         # decided before the sender (it sets the effort scale), committed once the frame is known to be DRIVE
         mult_was = self.torque_mult.code
@@ -459,7 +487,7 @@ class CarController(CarControllerBase):
         lat_scale = self.torque_mult.decide(
           settings.torque_mult_code, settings.mult_lat_scale, bool(lkas_active and angle_ready),
           bool(CS.out.steerFaultTemporary or CS.out.steerFaultPermanent), CS.eps_reset_watch.ref_latched,
-          v_ego=CS.out.vEgo, min_speed=settings.mult_min_speed, ssv3_ready=self._ssv3_ready(CS))
+          v_ego=CS.out.vEgo, min_speed=settings.mult_min_speed, ssv3_ready=self._ssv3_ready(CS), boost=boost_owns)
       desired_angle = actuators.steeringAngleDeg
       if self.cmd_lowpass is not None:
         # before the sender, so its clamp and step limits still bound what is sent; restarts at the wheel on each engage
@@ -482,7 +510,14 @@ class CarController(CarControllerBase):
         self.torque_mult.commit(sent)
         self._log_mult(CS, mult_was, settings.torque_mult_code, settings.mult_lat_scale, settings.mult_min_speed, gate_was)
         v3_byte3 = self.torque_mult.byte3
+        if self.boost is not None:
+          v3_byte3 = self.boost.commit(bool(sent), v3_byte3, self._ssv3_ready(CS))
         v3_byte3 = self._tele_byte3(CS, settings, sent, v3_byte3)
+        if self.boost is not None:
+          self.boost.note_sent(bool(sent), v3_byte3)
+          for line in self.boost.logs:
+            carlog.warning(line)
+          self.boost.logs.clear()
       v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent

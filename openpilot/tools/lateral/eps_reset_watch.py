@@ -57,7 +57,9 @@ from opendbc.car.honda.meps.cmd_lowpass import CmdLowpass
 from opendbc.car.honda.meps.dwell_limit import TRIGGER_ANGLE_DEG, DwellLimiter
 from opendbc.car.honda.meps.cmd_lowpass import DEFAULT_HZ as LOWPASS_DEFAULT_HZ
 from opendbc.car.honda.meps.reset_watch import IQ_CLAMP, EpsResetWatch, ResetDetector, decode_6a2, decode_6a5
-from opendbc.car.honda.meps.telemetry import LAYOUT as TELE_LAYOUT, MODE_NAMES, TELE_GUARD, decode_6a5_v12
+from opendbc.car.honda.meps.boost import LEVER_NAMES as BOOST_LEVER_NAMES, is_boost_byte
+from opendbc.car.honda.meps.telemetry import (LAYOUT as TELE_LAYOUT, MODE_NAMES, TELE_GUARD, TELE_GUARD_MASK, decode_6a5_v12,
+                                              tag_mode)
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, DEFAULT_MIN_SPEED, GUARD, GUARD_MASK, SpeedGate
 from opendbc.car.honda.values import CAR, DBC
 from openpilot.tools.lib.logreader import LogReader
@@ -232,7 +234,8 @@ class MultStats:
     self.code_s = Counter()    # code -> DRIVE seconds sent with it (0 = 1x or no code byte)
     self.no_byte_s = 0.0       # DRIVE seconds with byte 3 = 0x00 (flag file absent)
     self.bad = 0               # byte 3 neither 0x00 nor 0xA0 | code (nor 0xB0 | mode on a DRIVE frame)
-    self.tele_frames = Counter()   # mode -> 0xB0 | mode frames sent (V12 telemetry select bursts)
+    self.tele_frames = Counter()   # mode -> 0xB0 | mode frames sent (V12/V13 telemetry select bursts)
+    self.boost_frames = Counter()  # lever -> 0xC0 | lever frames sent (V13 boost stream / clear, meps/boost.py)
     self.last_t = None
     self.on_t = None
     self.on_code = None
@@ -245,10 +248,16 @@ class MultStats:
     if len(dat) < 4:
       return
     b3 = dat[3]
-    if (b3 & GUARD_MASK) == TELE_GUARD:
-      self.tele_frames[b3 & 0x7] += 1
-      if not drive:
+    if (b3 & TELE_GUARD_MASK) == TELE_GUARD:
+      self.tele_frames[b3 & 0xF] += 1
+      if not drive or (b3 & 0xF) > 9:
         self.bad += 1
+      return
+    if is_boost_byte(b3):
+      self.boost_frames[b3 & 0xF] += 1
+      if not drive or (b3 & 0xF) > 3:
+        self.bad += 1
+      self.last_t = None if not drive else t
       return
     if b3 != 0 and (b3 & GUARD_MASK) != GUARD:
       self.bad += 1
@@ -364,16 +373,19 @@ class TeleStats:
       print("SSV3 angle latch: no SS_STATUS on bus 0")
     if mult.tele_frames:
       print("telemetry select sent (0xB0 | mode frames): " + ", ".join(
-        f"mode {m} {MODE_NAMES[m]} {n}" for m, n in sorted(mult.tele_frames.items())))
+        f"mode {m} {MODE_NAMES.get(m, '?')} {n}" for m, n in sorted(mult.tele_frames.items())))
+    if mult.boost_frames:
+      print("boost bytes sent (0xC0 | lever frames): " + ", ".join(
+        f"lever {lv} {BOOST_LEVER_NAMES.get(lv, '?')} {n}" for lv, n in sorted(mult.boost_frames.items())))
     for t, text in self.lines:
       print(f"  {t:8.2f} s  {text}")
     if not v12 or not self.frames:
       return
     t = np.array([x[0] for x in self.frames])
-    modes = np.array([x[1][7] & 7 for x in self.frames])
+    modes = np.array([tag_mode(x[1][7]) for x in self.frames])
     dt = np.diff(t, append=t[-1])
     dt = np.where(dt < 0.05, dt, 0.0)
-    print("tag mode time: " + ", ".join(f"{m} {MODE_NAMES[m]} {dt[modes == m].sum():.1f} s" for m in range(8)
+    print("tag mode time: " + ", ".join(f"{m} {MODE_NAMES[m]} {dt[modes == m].sum():.1f} s" for m in range(10)
                                         if (modes == m).any()))
     reverts = [t[i] for i in range(1, len(modes)) if modes[i] == 0 and modes[i - 1] != 0]
     print(f"tag reverts to mode 0 (EPS reset zeroes TELE_MODE): {len(reverts)}" +

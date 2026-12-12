@@ -50,7 +50,10 @@ No scheduling by angle or effort: speed alone, with hysteresis and a time ramp s
     invalid file means the default (the gate stays on)
 The gate state follows vEgo on every frame, engaged or not, so engaging above the threshold sends the code at once.
 
-Panda (safety/modes/honda.h honda_angle_tx_violation): byte 3 may carry 0xA0 | code or 0xB0 | mode only on a DRIVE frame
+EPS V13-BOOST (meps/boost.py): while the boost owns byte 3 (streaming 0xC1-3, or its 0xC0 clear not yet out) the code is 0,
+reason "boost", and the speed-gate ramp restarts, so the code comes back through the 1x-continuous trim ramp afterwards.
+
+Panda (safety/modes/honda.h honda_angle_tx_violation): byte 3 may carry 0xA0 | code, 0xB0 | mode or 0xC0 | lever only on a DRIVE frame
 while lateral is allowed; otherwise only 0x00 or 0xA0; anything else is blocked.
 """
 import math
@@ -76,6 +79,7 @@ LOG_EVERY_S = 1.0
 FLAG_ABSENT, REQUESTED_1X, SCALE_INVALID, NOT_STEERING, SSV3_UNLATCHED, LOW_SPEED, STEER_FAULT, REF_UNLATCHED = (
   "flag_absent", "requested_1x", "scale_invalid", "lat_inactive", "ssv3_unlatched", "low_speed", "steer_fault",
   "ref_unlatched")
+BOOST = "boost"   # the V13 boost owns byte 3 (meps/boost.py): code 0 until its clear has gone out
 
 
 def parse_code(text: str | None) -> int | None:
@@ -176,16 +180,22 @@ class TorqueMult:
     return CODE_FACTOR[self.code]
 
   def decide(self, requested: int | None, lat_scale: float | None, lat_active: bool, steer_fault: bool,
-             ref_latched: bool | None, v_ego: float = 0.0, min_speed: float = 0.0, ssv3_ready: bool = True) -> float:
+             ref_latched: bool | None, v_ego: float = 0.0, min_speed: float = 0.0, ssv3_ready: bool = True,
+             boost: bool = False) -> float:
     # min_speed 0 = no speed gate (CarController always passes the operator setting, default DEFAULT_MIN_SPEED)
     # ssv3_ready: meps/ssv3_latch.Ssv3AngleLatch.ready (CarController passes it; True = no latch to wait for)
     self.requested = requested
     level = self.gate.update(v_ego, min_speed)
+    if boost:
+      # boost: no code, and the trim ramp starts over once the boost has let go (net 1x -> factor * scale again)
+      self.gate.level = level = 0.0 if min_speed > 0.0 else level
     reason = ""
     if requested is None:
       reason = FLAG_ABSENT
     elif requested == 0:
       reason = REQUESTED_1X
+    elif boost:
+      reason = BOOST
     elif lat_scale is None:
       reason = SCALE_INVALID
     elif not lat_active:

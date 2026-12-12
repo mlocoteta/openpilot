@@ -102,7 +102,7 @@ def request(dat):
   """Protocol v3: 'steering' is an angle frame, DRIVE (0x4C: byte 2 bits 3:2 = 3, request bit 0); never steering is
   STANDBY with a zero target. Byte 3 is 0, except the T2F Accord's EPS V12 telemetry select burst (0xB0 | mode, DRIVE frames
   only, meps/telemetry.py); panda's per-profile byte-3 rule (checked by every harness step) keeps it off the other cars."""
-  tele = (dat[3] & 0xF8) == 0xB0 and dat[2] == meps_protocol.V3_DRIVE
+  tele = (dat[3] & 0xF0) == 0xB0 and dat[2] == meps_protocol.V3_DRIVE
   assert (dat[3] == 0 or tele) and not dat[2] & 0x80
   if not meps_protocol.is_v3_angle(dat[2]):
     assert dat[0:2] == bytes(2) and dat[2] == meps_protocol.V3_STANDBY, dat.hex()

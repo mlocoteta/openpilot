@@ -6,6 +6,9 @@ import os
 import time
 
 from opendbc.car.honda.honda_meps_angle_mode import FAST_ENGAGE_FLAG
+from opendbc.car.honda.meps.boost import (BOOST_B_ARM_FLAG, BOOST_B_MAX_ANGLE_FLAG, BOOST_FLAG, BOOST_MAX_ANGLE_FLAG,
+                                           BOOST_MAX_SPEED_FLAG, parse_armed, parse_b_max_angle, parse_lever, parse_max_angle,
+                                           parse_max_speed)
 from opendbc.car.honda.meps.cmd_lowpass import LOWPASS_FLAG, LOWPASS_HZ_FLAG, parse_hz, parse_on
 from opendbc.car.honda.meps.dwell_limit import (DWELL_LIMIT_FLAG, STALL_AWARE_FLAG, STALL_RATE_DEG_S, STALL_RATE_FLAG, STALL_RATE_MAX,
                                                  STALL_RATE_MIN)
@@ -102,12 +105,47 @@ def cmd_lowpass_hz(path: str = LOWPASS_HZ_FLAG) -> float:
   return parse_hz(text if present else None)
 
 
+def boost_lever(path: str = BOOST_FLAG) -> int:
+  """The T2F Accord's EPS V13 boost lever (opendbc meps/boost.py): absent / "0" / anything else = 0 (off, the default);
+  "1" Lever A (hold), "2" Lever B (x2), "3" both; 2 / 3 run as Lever A unless /data/HondaEpsBoostLeverBArmed holds "1". ssh `echo 1 > /data/HondaEpsBoost` takes effect within a second; `rm` or
+  `echo 0 >` turns it off (the fork then sends 0xC0 and hands byte 3 back to the multiplier)."""
+  present, text = _read_text(path)
+  return parse_lever(text if present else None)
+
+
+def boost_max_speed(path: str = BOOST_MAX_SPEED_FLAG) -> float:
+  """The boost's speed limit (m/s): absent / invalid = 8, a number > 0 is clamped to 12."""
+  present, text = _read_text(path)
+  return parse_max_speed(text if present else None)
+
+
+def boost_max_angle(path: str = BOOST_MAX_ANGLE_FLAG) -> float:
+  """Lever A's angle limit (deg, wheel and planned target): absent / invalid = 90, a number > 0 is clamped to 180."""
+  present, text = _read_text(path)
+  return parse_max_angle(text if present else None)
+
+
+def boost_b_armed(path: str = BOOST_B_ARM_FLAG) -> bool:
+  """Lever B's arm file: armed only while it holds "1". Lever B is drive-gated (keep it off on-road until a mode-8/9
+  reset drive sizes a precursor)."""
+  present, text = _read_text(path)
+  return parse_armed(text if present else None)
+
+
+def boost_b_max_angle(path: str = BOOST_B_MAX_ANGLE_FLAG) -> float:
+  """Lever B's angle limit (deg): absent / invalid = 30, a number > 0 is clamped to 45."""
+  present, text = _read_text(path)
+  return parse_b_max_angle(text if present else None)
+
+
 def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = MULT_FLAG,
                   scale_flag: str = MULT_LAT_SCALE_FLAG, lowpass_flag: str = LOWPASS_FLAG,
                   lowpass_hz_flag: str = LOWPASS_HZ_FLAG, min_speed_flag: str = MIN_SPEED_FLAG,
                   stall_aware_flag: str = STALL_AWARE_FLAG, guard_flag: str = GUARD_FLAG,
                   stall_rate_flag: str = STALL_RATE_FLAG, fire_s_flag: str = FIRE_S_FLAG,
-                  fast_engage_flag: str = FAST_ENGAGE_FLAG) -> ModifiedEpsSettings:
+                  fast_engage_flag: str = FAST_ENGAGE_FLAG, boost_flag: str = BOOST_FLAG,
+                  boost_speed_flag: str = BOOST_MAX_SPEED_FLAG, boost_angle_flag: str = BOOST_MAX_ANGLE_FLAG,
+                  boost_arm_flag: str = BOOST_B_ARM_FLAG, boost_b_angle_flag: str = BOOST_B_MAX_ANGLE_FLAG) -> ModifiedEpsSettings:
   d = DEFAULT_SETTINGS
   return ModifiedEpsSettings(
     min_steer_speed_mph=int(_number(params, "HondaMinSteerSpeed", d.min_steer_speed_mph, 0, 45)),
@@ -124,6 +162,11 @@ def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = M
     mult_min_speed=mult_min_speed(min_speed_flag),
     cmd_lowpass=cmd_lowpass_on(lowpass_flag),
     cmd_lowpass_hz=cmd_lowpass_hz(lowpass_hz_flag),
+    boost_lever=boost_lever(boost_flag),
+    boost_max_speed=boost_max_speed(boost_speed_flag),
+    boost_max_angle=boost_max_angle(boost_angle_flag),
+    boost_b_armed=boost_b_armed(boost_arm_flag),
+    boost_b_max_angle=boost_b_max_angle(boost_b_angle_flag),
   )
 
 
@@ -131,7 +174,8 @@ def drive_tele_mode(mode_flag: str = TELE_MODE_FLAG, cycle_flag: str = TELE_CYCL
                     next_file: str = TELE_NEXT_FILE) -> tuple[int, str, int | None]:
   """The EPS V12 telemetry mode for this drive (opendbc meps/telemetry.py), called once per card start (= onroad start):
   (mode, source, the mode the next drive will use or None).
-    /data/HondaEpsTeleMode "0".."7": that mode every drive (wins; the cycle counter is left alone)
+    /data/HondaEpsTeleMode "0".."9": that mode every drive (wins; the cycle counter is left alone); 8 reset cause and
+      9 boost view need EPS V13 and are pin-only (not in the cycle)
     /data/HondaEpsTeleCycle present: the next mode of CYCLE_ORDER (1, 0, 6, 7, 3, 5, 2, 4); the position is kept in
       /data/HondaEpsTeleMode.next and advanced here (written atomically), so each onroad start moves one mode on
     neither: mode 0, the V11-layout frame
