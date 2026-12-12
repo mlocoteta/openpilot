@@ -6,7 +6,9 @@ import os
 import time
 
 from opendbc.car.honda.meps.cmd_lowpass import LOWPASS_FLAG, LOWPASS_HZ_FLAG, parse_hz, parse_on
-from opendbc.car.honda.meps.dwell_limit import DWELL_LIMIT_FLAG
+from opendbc.car.honda.meps.dwell_limit import (DWELL_LIMIT_FLAG, STALL_AWARE_FLAG, STALL_RATE_DEG_S, STALL_RATE_FLAG, STALL_RATE_MAX,
+                                                 STALL_RATE_MIN)
+from opendbc.car.honda.meps.stall_guard import FIRE_S, FIRE_S_FLAG, FIRE_S_MAX, FIRE_S_MIN, GUARD_FLAG, parse_seconds
 from opendbc.car.honda.meps.torque_mult import (MIN_SPEED_FLAG, MULT_FLAG, MULT_LAT_SCALE_FLAG, parse_code, parse_lat_scale,
                                                  parse_min_speed)
 from opendbc.car.honda.meps.telemetry import CYCLE_ORDER, TELE_CYCLE_FLAG, TELE_MODE_FLAG, TELE_NEXT_FILE, pick_drive_mode
@@ -32,6 +34,20 @@ def dwell_limit_on(path: str = DWELL_LIMIT_FLAG) -> bool:
       return f.read().strip() != "0"
   except OSError:
     return True
+
+
+def flag_on(path: str) -> bool:
+  """An on-by-default switch file: on unless it holds "0" (absent, unreadable or anything else = on). Used for the T2F
+  Accord's dwell stall-aware rule (/data/HondaEpsDwellStallAware) and stall guard (/data/HondaEpsStallGuard):
+  ssh `echo 0 > <file>` turns it off within a second, `rm` it to turn it back on."""
+  return dwell_limit_on(path)
+
+
+def flag_number(path: str, default: float, lo: float, hi: float) -> float:
+  """A tune file (/data/HondaEpsDwellStallRate, /data/HondaEpsStallGuardFireS): a number clamped to [lo, hi]; absent or
+  invalid = default."""
+  present, text = _read_text(path)
+  return parse_seconds(text if present else None, default, lo, hi)
 
 
 def _read_text(path: str) -> tuple[bool, str | None]:
@@ -87,13 +103,19 @@ def cmd_lowpass_hz(path: str = LOWPASS_HZ_FLAG) -> float:
 
 def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = MULT_FLAG,
                   scale_flag: str = MULT_LAT_SCALE_FLAG, lowpass_flag: str = LOWPASS_FLAG,
-                  lowpass_hz_flag: str = LOWPASS_HZ_FLAG, min_speed_flag: str = MIN_SPEED_FLAG) -> ModifiedEpsSettings:
+                  lowpass_hz_flag: str = LOWPASS_HZ_FLAG, min_speed_flag: str = MIN_SPEED_FLAG,
+                  stall_aware_flag: str = STALL_AWARE_FLAG, guard_flag: str = GUARD_FLAG,
+                  stall_rate_flag: str = STALL_RATE_FLAG, fire_s_flag: str = FIRE_S_FLAG) -> ModifiedEpsSettings:
   d = DEFAULT_SETTINGS
   return ModifiedEpsSettings(
     min_steer_speed_mph=int(_number(params, "HondaMinSteerSpeed", d.min_steer_speed_mph, 0, 45)),
     angle_rate_limit_deg_s=min(_number(params, "HondaEpsAngleRateLimit", d.angle_rate_limit_deg_s, 0.0, ANGLE_RATE_LIMIT_MAX_DEG_S),
                                ANGLE_RATE_LIMIT_MAX_DEG_S),
     dwell_limit=dwell_limit_on(dwell_flag),
+    dwell_stall_aware=flag_on(stall_aware_flag),
+    dwell_stall_rate=flag_number(stall_rate_flag, STALL_RATE_DEG_S, STALL_RATE_MIN, STALL_RATE_MAX),
+    stall_guard=flag_on(guard_flag),
+    stall_guard_fire_s=flag_number(fire_s_flag, FIRE_S, FIRE_S_MIN, FIRE_S_MAX),
     torque_mult_code=torque_mult_code(mult_flag),
     mult_lat_scale=mult_lat_scale(scale_flag),
     mult_min_speed=mult_min_speed(min_speed_flag),

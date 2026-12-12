@@ -54,7 +54,8 @@ def test_angle_mode_levels_are_the_old_levels_near_centre_and_not_settings():
   assert set(DEFAULT_SETTINGS.__dataclass_fields__) == {"min_steer_speed_mph", "angle_rate_limit_deg_s", "dwell_limit",
                                                                 "torque_mult_code", "mult_lat_scale", "cmd_lowpass",
                                                          "cmd_lowpass_hz", "mult_min_speed", "tele_mode", "tele_source",
-                                                         "tele_next"}
+                                                         "tele_next", "dwell_stall_aware", "dwell_stall_rate", "stall_guard",
+                                                         "stall_guard_fire_s"}
 
 
 def test_the_hold_restarts_when_the_torque_comes_back():

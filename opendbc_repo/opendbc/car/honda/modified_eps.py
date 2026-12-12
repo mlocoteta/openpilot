@@ -15,6 +15,8 @@ import numpy as np
 from opendbc.car import DT_CTRL
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda.meps.cmd_lowpass import DEFAULT_HZ as CMD_LOWPASS_DEFAULT_HZ
+from opendbc.car.honda.meps.dwell_limit import STALL_RATE_DEG_S as DWELL_STALL_RATE
+from opendbc.car.honda.meps.stall_guard import FIRE_S as GUARD_FIRE_S
 from opendbc.car.honda.meps.torque_mult import DEFAULT_MIN_SPEED as MULT_DEFAULT_MIN_SPEED
 from opendbc.car.honda.values import HondaFlags, STEER_THRESHOLD
 
@@ -32,6 +34,10 @@ class ModifiedEpsSettings:
   min_steer_speed_mph: int = 1           # HondaMinSteerSpeed, no steering below this (0 = no speed gate)
   angle_rate_limit_deg_s: float = 170.0  # HondaEpsAngleRateLimit, angle mode: cap on the target's rate in CarController (0 = off)
   dwell_limit: bool = True               # /data/HondaEpsDwellLimit ("0" = off): T2F Accord effort dwell limit (meps/dwell_limit.py)
+  dwell_stall_aware: bool = True         # /data/HondaEpsDwellStallAware ("0" = off): its stall-aware rule below 9 m/s
+  dwell_stall_rate: float = DWELL_STALL_RATE  # /data/HondaEpsDwellStallRate (deg/s): the wheel rate that counts as following
+  stall_guard: bool = True               # /data/HondaEpsStallGuard ("0" = off): T2F Accord anti-stall arm guard (meps/stall_guard.py)
+  stall_guard_fire_s: float = GUARD_FIRE_S   # /data/HondaEpsStallGuardFireS (s): arm time before it fires
   torque_mult_code: int | None = None    # /data/HondaEpsTorqueMult (0-7): T2F Accord EPS torque multiplier (meps/torque_mult.py); None = file absent
   mult_lat_scale: float | None = 1.0     # /data/HondaEpsMultLatScale: effort trim above 1x, [0.1, 1]; None = invalid file (holds 1x)
   mult_min_speed: float = MULT_DEFAULT_MIN_SPEED  # /data/HondaEpsMultMinSpeed (m/s): codes above 1x only above this speed; 0 = no gate
