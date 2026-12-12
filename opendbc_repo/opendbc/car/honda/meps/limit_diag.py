@@ -23,6 +23,14 @@ ADDR = 0x6A5
 STATUS_ADDR = 0x6A4      # EPS_CAL_STATUS: ANGLE_OUT (bytes 5-6) is the pre-clamp loop output
 LATCHES = ("LIMIT_OVERLOAD", "LIMIT_DIVERGENCE", "LIMIT_SATURATION", "LIMIT_FAULT")
 GAP_LOG_NS = 1_000_000_000   # at most one gap-only log line per second (a reset or a noisy bus)
+# The anti-stall arm flag (byte 7 bit 3) of the V11 / V12 telemetry firmware, whose byte 7 is a tag (mode / code | arm << 3 |
+# engage << 4 | ...), not the DIAG build's rolling FRAME_COUNTER. Told apart by the stream: a counter steps by +1 on nearly every
+# frame, a tag almost never. The arm is reported only once ARM_MIN_FRAMES frames were seen with an EMA of +1 steps below
+# ARM_MAX_INC_RATIO, and only while a 0x6A5 arrived in the last ARM_STALE_UPDATES CarState updates (meps/stall_guard.py uses it).
+ARM_MIN_FRAMES = 20
+ARM_MAX_INC_RATIO = 0.5
+ARM_INC_EMA = 0.05
+ARM_STALE_UPDATES = 10      # CarState updates (100 Hz) without a new 0x6A5: unknown
 FAULT_CODES = {0: "none", 1: "following_error", 2: "can_stale", 3: "disengaged"}   # higher: internal/state
 
 
@@ -77,6 +85,19 @@ class EpsLimitDiag:
     self.dropped = 0            # frames missing by FRAME_COUNTER gaps since start
     self.last_gap_log_ts = 0
     self.angle_out = 0          # 0x6A4 ANGLE_OUT at the last 0x6A5 (pre-clamp)
+    self.frames = 0
+    self.inc_ratio = 1.0        # EMA of byte-7 +1 steps (1 = counter-like until proven a tag)
+    self.arm_last = False       # any frame of the last batch had the arm bit
+
+    self.updates_since_new = 0
+
+  def arm(self) -> bool | None:
+    """The anti-stall arm flag of the latest 0x6A5 batch, or None when unknown (no tag-layout 0x6A5, or stale)."""
+    if not self.present or self.frames < ARM_MIN_FRAMES or self.inc_ratio >= ARM_MAX_INC_RATIO:
+      return None
+    if self.updates_since_new > ARM_STALE_UPDATES:
+      return None
+    return self.arm_last
 
   @property
   def limited_by(self) -> int:
@@ -89,8 +110,10 @@ class EpsLimitDiag:
       return
     ts = cp.ts_nanos.get(MSG, {}).get("FRAME_COUNTER", 0)
     if not ts or ts == self.last_ts:
+      self.updates_since_new += 1
       return
     self.last_ts = ts
+    self.updates_since_new = 0
     vl = cp.vl[MSG]
     latches = tuple(int(vl[k]) for k in LATCHES)
     fault_code = int(vl["FAULT_CODE"])
@@ -100,7 +123,10 @@ class EpsLimitDiag:
     for c in counters:
       if prev >= 0:
         gap += (c - prev - 1) & 0xFF
+        self.inc_ratio += ARM_INC_EMA * (float(c == ((prev + 1) & 0xFF)) - self.inc_ratio)
       prev = c
+    self.frames += len(counters)
+    self.arm_last = any(c & 0x08 for c in counters)
     counter = counters[-1]
     self.delivered_torque, self.iq_peak, self.ec2a_peak = int(vl["DELIVERED_TORQUE"]), int(vl["IQ_PEAK"]), int(vl["EC2A_PEAK"])
     self.angle_out = int(angle_out)

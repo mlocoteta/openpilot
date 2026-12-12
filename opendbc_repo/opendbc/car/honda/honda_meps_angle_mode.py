@@ -35,6 +35,9 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
   - |desired| <= panda's 3.6 m/s^2 angle; the sent angle never moves more than panda's 3.6 m/s^3 jerk step per frame
   - T2F Accord build 0x15 only: a dwell-limited ceiling on the effort (target - wheel) after a long dwell at a large wheel
     angle (meps/dwell_limit.py, flag file /data/HondaEpsDwellLimit "0" = off), before the per-frame step limit
+    Below 9 m/s it is stall-aware (dwell_limit.STALL_AWARE_FLAG): a wheel still turning toward the target does not count
+  - T2F Accord build 0x15 only: the stall guard (meps/stall_guard.py, flag file /data/HondaEpsStallGuard "0" = off) walks the
+    effort down to 3 deg once the EPS's anti-stall arm flag (0x6A5 B7 bit 3) has been on ~0.1 s, holds it, then releases
   - T2F Accord, EPS torque multiplier above 1x only (meps/torque_mult.py): the effort (target - wheel) scaled by the
     operator's trim (lat_scale in [0.1, 1]), after the dwell limit and before the per-frame step limit
   - override: nothing changes, the target stays the plan and the EPS lets go of the wheel by itself
@@ -46,7 +49,8 @@ import numpy as np
 from opendbc.car import DT_CTRL
 from opendbc.car import structs
 from opendbc.car.lateral import ISO_LATERAL_ACCEL
-from opendbc.car.honda.meps.dwell_limit import DwellLimiter
+from opendbc.car.honda.meps.dwell_limit import STALL_RATE_DEG_S, DwellLimiter
+from opendbc.car.honda.meps.stall_guard import FIRE_S as GUARD_FIRE_S, StallGuard
 from opendbc.car.honda.meps.torque_mult import scale_effort
 from opendbc.car.honda.angle_profiles import AngleProfile, angle_profile, own_geometry, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, is_angle_image
@@ -196,10 +200,13 @@ def angle_to_raw(angle_deg: float) -> int:
 class AngleModeSender:
   """Turns actuators.steeringAngleDeg into the 0xE4 angle target. update() returns (raw, steering).
   profile: a profile car's angle profile (angle_profiles.py): linear from the start, limits from panda's row for it."""
-  def __init__(self, profile: AngleProfile | None = None, dwell_limiter: DwellLimiter | None = None):
+  def __init__(self, profile: AngleProfile | None = None, dwell_limiter: DwellLimiter | None = None,
+               stall_guard: StallGuard | None = None):
     self.profile = profile
     # T2F Accord build 0x15 only (meps/dwell_limit.py): bounds the dwell of a large effort at a large wheel angle
     self.dwell = dwell_limiter
+    # same car (meps/stall_guard.py): backs the effort off while the EPS's anti-stall protection arms
+    self.guard = stall_guard
     self.apply_angle = 0.0
     self.apply_rate = 0.0
     self.active_frames = 0
@@ -210,7 +217,8 @@ class AngleModeSender:
   def update(self, lat_active: bool, desired_deg: float, measured_deg: float, v_ego: float,
              angle_ready: bool, measured_rate_deg_s: float = 0.0, engage_s: float = ENGAGE_S,
              rate_limit_deg_s: float = 0.0, effort_fade: bool = True, dwell_limit: bool = True,
-             lat_scale: float = 1.0) -> tuple[int, bool]:
+             lat_scale: float = 1.0, stall_aware: bool = False, stall_guard: bool = False,
+             arm: bool | None = None, stall_rate: float = STALL_RATE_DEG_S, guard_fire_s: float = GUARD_FIRE_S) -> tuple[int, bool]:
     active = bool(lat_active and angle_ready)
     if active and not self.sent_active and abs(float(measured_deg)) > std_angle_limit(v_ego, self.linear, self.profile):
       # no engage while the wheel is beyond panda's 3.6 m/s^2 angle: the first target must be within one step of the
@@ -219,6 +227,8 @@ class AngleModeSender:
       active = False
     if self.dwell is not None and not (active and dwell_limit):
       self.dwell.reset()
+    if self.guard is not None and not (active and stall_guard):
+      self.guard.reset()
     if not active:
       self.apply_angle, self.apply_rate = float(measured_deg), float(measured_rate_deg_s)
       self.out_angle = float(measured_deg)
@@ -260,7 +270,12 @@ class AngleModeSender:
     if self.dwell is not None and dwell_limit:
       # effort ceiling (target - wheel) after a long dwell at a large angle; only shrinks it, sign kept. Before the step walk
       # below, so the sent angle still moves at most one EPS jump / panda jerk step per frame.
-      out = self.dwell.apply(out, float(measured_deg))
+      out = self.dwell.apply(out, float(measured_deg), wheel_rate_deg_s=float(measured_rate_deg_s), v_ego=float(v_ego),
+                             stall_aware=stall_aware, stall_rate=stall_rate)
+    if self.guard is not None and stall_guard:
+      # after the dwell ceiling: the arm guard's ceiling (inf unless it fired), same rule, before the step walk below
+      ceiling = self.guard.step(arm, True, out - float(measured_deg), float(v_ego), float(measured_deg), fire_s=guard_fire_s)
+      out = self.guard.apply(out, float(measured_deg), ceiling)
     if lat_scale < 1.0:
       # EPS torque multiplier above 1x (meps/torque_mult.py): the EPS's current per degree of effort is raised by the firmware,
       # so the effort is scaled down by the operator's trim; only shrinks it, sign kept, before the step walk

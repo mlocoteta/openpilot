@@ -10,6 +10,7 @@ from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.meps.cmd_lowpass import CmdLowpass
+from opendbc.car.honda.meps.stall_guard import StallGuard
 from opendbc.car.honda.meps.dwell_limit import LOG_EVERY_S as DWELL_LOG_EVERY_S, DwellLimiter, dwell_limit_car
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, LOG_EVERY_S as MULT_LOG_EVERY_S, TorqueMult
 from opendbc.car.honda.meps.telemetry import MODE_NAMES as TELE_MODE_NAMES, TeleSelect
@@ -164,7 +165,9 @@ class CarController(CarControllerBase):
     # start, with the sender's limits from panda's row for it
     # T2F Accord (build 0x15) only: the reset-lockout experiment's effort dwell limit (meps/dwell_limit.py)
     self.dwell_limiter = DwellLimiter() if dwell_limit_car(CP) else None
-    self.angle_sender = AngleModeSender(angle_profile(CP), self.dwell_limiter) if angle_mode(CP) else None
+    # same car: the anti-stall arm guard (meps/stall_guard.py), on unless /data/HondaEpsStallGuard is "0"
+    self.stall_guard = StallGuard() if self.dwell_limiter is not None else None
+    self.angle_sender = AngleModeSender(angle_profile(CP), self.dwell_limiter, self.stall_guard) if angle_mode(CP) else None
     self.dwell_episode = None   # (start frame, peak accumulator, lowest ceiling) of the limiting episode in progress
     # same car (T2F Accord, angle mode): the EPS torque multiplier code in 0xE4 byte 3 (meps/torque_mult.py); byte 3 stays
     # 0x00 (today's frame) unless the operator flag file exists
@@ -234,6 +237,12 @@ class CarController(CarControllerBase):
       carlog.warning(f"EPS dwell limit off: {(self.frame - ep[0]) * DT_CTRL:.2f} s, peak acc {ep[1]:.2f} s, "
                      f"lowest ceiling {ep[2]:.1f} deg")
       self.dwell_episode = None
+
+  @staticmethod
+  def _eps_arm(CS) -> bool | None:
+    """The EPS anti-stall arm flag from the latest 0x6A5 (meps/limit_diag.py), None when unknown."""
+    diag = getattr(CS, 'eps_limit_diag', None)
+    return diag.arm() if diag is not None and diag.enabled else None
 
   def _log_lowpass(self, on: bool, hz: float) -> None:
     """carlog line for the command low-pass config at start and whenever it changes (tools/lateral/eps_reset_watch.py
@@ -460,9 +469,15 @@ class CarController(CarControllerBase):
       self.apply_angle_raw, sent = self.angle_sender.update(
         lkas_active, desired_angle, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
         CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s,
-        dwell_limit=settings.dwell_limit, lat_scale=lat_scale)
+        dwell_limit=settings.dwell_limit, lat_scale=lat_scale, stall_aware=settings.dwell_stall_aware,
+        stall_guard=settings.stall_guard, arm=self._eps_arm(CS), stall_rate=settings.dwell_stall_rate,
+        guard_fire_s=settings.stall_guard_fire_s)
       if self.dwell_limiter is not None:
         self._log_dwell(CS)
+      if self.stall_guard is not None:
+        for line in self.stall_guard.logs:
+          carlog.warning(line)
+        self.stall_guard.logs.clear()
       if self.torque_mult is not None:
         self.torque_mult.commit(sent)
         self._log_mult(CS, mult_was, settings.torque_mult_code, settings.mult_lat_scale, settings.mult_min_speed, gate_was)
