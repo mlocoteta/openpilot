@@ -5,6 +5,7 @@ import math
 import os
 import time
 
+from opendbc.car.honda.honda_meps_angle_mode import FAST_ENGAGE_FLAG
 from opendbc.car.honda.meps.cmd_lowpass import LOWPASS_FLAG, LOWPASS_HZ_FLAG, parse_hz, parse_on
 from opendbc.car.honda.meps.dwell_limit import (DWELL_LIMIT_FLAG, STALL_AWARE_FLAG, STALL_RATE_DEG_S, STALL_RATE_FLAG, STALL_RATE_MAX,
                                                  STALL_RATE_MIN)
@@ -105,7 +106,8 @@ def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = M
                   scale_flag: str = MULT_LAT_SCALE_FLAG, lowpass_flag: str = LOWPASS_FLAG,
                   lowpass_hz_flag: str = LOWPASS_HZ_FLAG, min_speed_flag: str = MIN_SPEED_FLAG,
                   stall_aware_flag: str = STALL_AWARE_FLAG, guard_flag: str = GUARD_FLAG,
-                  stall_rate_flag: str = STALL_RATE_FLAG, fire_s_flag: str = FIRE_S_FLAG) -> ModifiedEpsSettings:
+                  stall_rate_flag: str = STALL_RATE_FLAG, fire_s_flag: str = FIRE_S_FLAG,
+                  fast_engage_flag: str = FAST_ENGAGE_FLAG) -> ModifiedEpsSettings:
   d = DEFAULT_SETTINGS
   return ModifiedEpsSettings(
     min_steer_speed_mph=int(_number(params, "HondaMinSteerSpeed", d.min_steer_speed_mph, 0, 45)),
@@ -116,6 +118,7 @@ def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = M
     dwell_stall_rate=flag_number(stall_rate_flag, STALL_RATE_DEG_S, STALL_RATE_MIN, STALL_RATE_MAX),
     stall_guard=flag_on(guard_flag),
     stall_guard_fire_s=flag_number(fire_s_flag, FIRE_S, FIRE_S_MIN, FIRE_S_MAX),
+    fast_engage=flag_on(fast_engage_flag),
     torque_mult_code=torque_mult_code(mult_flag),
     mult_lat_scale=mult_lat_scale(scale_flag),
     mult_min_speed=mult_min_speed(min_speed_flag),
