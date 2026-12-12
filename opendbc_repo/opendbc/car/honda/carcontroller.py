@@ -471,7 +471,7 @@ class CarController(CarControllerBase):
         CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s,
         dwell_limit=settings.dwell_limit, lat_scale=lat_scale, stall_aware=settings.dwell_stall_aware,
         stall_guard=settings.stall_guard, arm=self._eps_arm(CS), stall_rate=settings.dwell_stall_rate,
-        guard_fire_s=settings.stall_guard_fire_s)
+        guard_fire_s=settings.stall_guard_fire_s, fast_engage=bool(settings.fast_engage and self.dwell_limiter is not None))
       if self.dwell_limiter is not None:
         self._log_dwell(CS)
       if self.stall_guard is not None:

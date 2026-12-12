@@ -88,6 +88,14 @@ TARGET_RATE_DEG_S = [150., 150., 100., 60., 40., 25.]
 TARGET_ACCEL_DEG_S2 = [450., 600., 450., 300., 225., 180.]    # 1.5 x torque-mode hands-off p99 (11-15 route)
 ENGAGE_S, ENGAGE_FLOOR = 1.5, 0.15    # limits ramp 15% -> 100% after the request rises; ENGAGE_S = default engage time
 ENGAGE_FADE_S = 1.25                  # the engage fade CarController uses (the EPS owns the override law: no override setting shapes it)
+# Fast engage at speed (T2F Accord, 2026-12-12 highway review: a re-engage after an override mid-curve at 20-27 m/s left the
+# sent angle 8-14 deg short of the plan for ~1 s, 1-2.5 m of lane drift). Above FAST_ENGAGE_V1 the limit ramp runs over
+# FAST_ENGAGE_RAMP_S from FAST_ENGAGE_FLOOR and the effort fade over FAST_ENGAGE_FADE_S; below FAST_ENGAGE_V0 everything is as
+# before (the reset risk lives at low speed); in between a smoothstep blend by v_ego. The per-frame step (EPS jump / panda jerk
+# step) still bounds every frame. Flag file FAST_ENGAGE_FLAG "0" = off.
+FAST_ENGAGE_FLAG = "/data/HondaEpsFastEngage"
+FAST_ENGAGE_V0, FAST_ENGAGE_V1 = 9.0, 15.0
+FAST_ENGAGE_RAMP_S, FAST_ENGAGE_FADE_S, FAST_ENGAGE_FLOOR = 0.5, 0.4, 0.5
 RAW_MAX = 32767
 
 
@@ -193,6 +201,23 @@ def angle_limit(v_ego: float, linear: bool = False, profile: AngleProfile | None
   return min(ANGLE_MAX_FRAC * float(np.interp(v_ego, AMAX_V, EPS_AMAX_DEG)), std_angle_limit(v_ego))
 
 
+def fast_engage_weight(v_ego: float) -> float:
+  """0 below FAST_ENGAGE_V0, 1 above FAST_ENGAGE_V1, smoothstep in between."""
+  x = min(1.0, max(0.0, (float(v_ego) - FAST_ENGAGE_V0) / (FAST_ENGAGE_V1 - FAST_ENGAGE_V0)))
+  return x * x * (3.0 - 2.0 * x)
+
+
+def engage_times(engage_s: float, v_ego: float, fast: bool) -> tuple[float, float, float]:
+  """(limit ramp s, effort fade s, ramp floor) at this speed. fast off or below FAST_ENGAGE_V0: (engage_s, engage_s,
+  ENGAGE_FLOOR), today's values. Never slower than engage_s."""
+  w = fast_engage_weight(v_ego) if fast and engage_s > 0.0 else 0.0
+  if w <= 0.0:
+    return engage_s, engage_s, ENGAGE_FLOOR
+  ramp = min(engage_s, engage_s + (FAST_ENGAGE_RAMP_S - engage_s) * w)
+  fade = min(engage_s, engage_s + (FAST_ENGAGE_FADE_S - engage_s) * w)
+  return ramp, fade, max(ENGAGE_FLOOR, ENGAGE_FLOOR + (FAST_ENGAGE_FLOOR - ENGAGE_FLOOR) * w)
+
+
 def angle_to_raw(angle_deg: float) -> int:
   return int(max(-RAW_MAX, min(RAW_MAX, round(angle_deg * RAW_PER_DEG))))
 
@@ -213,12 +238,15 @@ class AngleModeSender:
     self.sent_active = False
     self.linear = profile is not None   # linear-angle EPS (0x0C on): desired / measured / limits are rack-linear (CarController sets it)
     self.out_angle = 0.0      # the angle actually sent (= apply_angle once the effort fade is done)
+    self.ramp_x = 0.0         # engage progress of the limit ramp and the effort fade (monotonic while steering)
+    self.fade_x = 0.0
 
   def update(self, lat_active: bool, desired_deg: float, measured_deg: float, v_ego: float,
              angle_ready: bool, measured_rate_deg_s: float = 0.0, engage_s: float = ENGAGE_S,
              rate_limit_deg_s: float = 0.0, effort_fade: bool = True, dwell_limit: bool = True,
              lat_scale: float = 1.0, stall_aware: bool = False, stall_guard: bool = False,
-             arm: bool | None = None, stall_rate: float = STALL_RATE_DEG_S, guard_fire_s: float = GUARD_FIRE_S) -> tuple[int, bool]:
+             arm: bool | None = None, stall_rate: float = STALL_RATE_DEG_S, guard_fire_s: float = GUARD_FIRE_S,
+             fast_engage: bool = False) -> tuple[int, bool]:
     active = bool(lat_active and angle_ready)
     if active and not self.sent_active and abs(float(measured_deg)) > std_angle_limit(v_ego, self.linear, self.profile):
       # no engage while the wheel is beyond panda's 3.6 m/s^2 angle: the first target must be within one step of the
@@ -233,12 +261,18 @@ class AngleModeSender:
       self.apply_angle, self.apply_rate = float(measured_deg), float(measured_rate_deg_s)
       self.out_angle = float(measured_deg)
       self.active_frames, self.sent_active = 0, False
+      self.ramp_x = self.fade_x = 0.0
       return 0, False
     lim = angle_limit(v_ego, self.linear, self.profile)
     # clamp the target, not the output, so the output still moves along the limited trajectory (from a measured angle
     # above the clamp it walks down to it instead of jumping, which the EPS would reject)
     target = float(np.clip(float(desired_deg), -lim, lim))
-    fade = 1.0 if engage_s <= 0.0 else min(1.0, ENGAGE_FLOOR + (1.0 - ENGAGE_FLOOR) * self.active_frames * DT_CTRL / engage_s)
+    ramp_s, fade_s, floor = engage_times(engage_s, v_ego, fast_engage)
+    if engage_s > 0.0:
+      # progress never goes back (a speed drop mid-engage slows it, it does not undo it)
+      self.ramp_x = max(self.ramp_x, min(1.0, self.active_frames * DT_CTRL / ramp_s))
+      self.fade_x = max(self.fade_x, min(1.0, (self.active_frames + 1) * DT_CTRL / fade_s))
+    fade = 1.0 if engage_s <= 0.0 else min(1.0, floor + (1.0 - floor) * self.ramp_x)
     # step: 0.6 x the EPS jump threshold and panda's jerk step (the 3.6 m/s^3 standard)
     step = min(float(np.interp(v_ego, _V, ANGLE_STEP_DEG)), std_angle_step(v_ego, self.linear, self.profile))
     rate_cap = min(float(np.interp(v_ego, _VT, TARGET_RATE_DEG_S)), step / DT_CTRL)
@@ -264,7 +298,7 @@ class AngleModeSender:
     # the EPS's per-frame jump limit.
     out = self.apply_angle
     if effort_fade and engage_s > 0.0:
-      x = min(1.0, (self.active_frames + 1) * DT_CTRL / engage_s)
+      x = self.fade_x
       w = x * x * (3.0 - 2.0 * x)
       out = float(measured_deg) + w * (self.apply_angle - float(measured_deg))
     if self.dwell is not None and dwell_limit:

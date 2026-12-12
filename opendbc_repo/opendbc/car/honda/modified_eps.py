@@ -38,6 +38,7 @@ class ModifiedEpsSettings:
   dwell_stall_rate: float = DWELL_STALL_RATE  # /data/HondaEpsDwellStallRate (deg/s): the wheel rate that counts as following
   stall_guard: bool = True               # /data/HondaEpsStallGuard ("0" = off): T2F Accord anti-stall arm guard (meps/stall_guard.py)
   stall_guard_fire_s: float = GUARD_FIRE_S   # /data/HondaEpsStallGuardFireS (s): arm time before it fires
+  fast_engage: bool = True               # /data/HondaEpsFastEngage ("0" = off): faster engage above 9-15 m/s (honda_meps_angle_mode)
   torque_mult_code: int | None = None    # /data/HondaEpsTorqueMult (0-7): T2F Accord EPS torque multiplier (meps/torque_mult.py); None = file absent
   mult_lat_scale: float | None = 1.0     # /data/HondaEpsMultLatScale: effort trim above 1x, [0.1, 1]; None = invalid file (holds 1x)
   mult_min_speed: float = MULT_DEFAULT_MIN_SPEED  # /data/HondaEpsMultMinSpeed (m/s): codes above 1x only above this speed; 0 = no gate

@@ -538,7 +538,10 @@ class CAR(Platforms):
   )
   HONDA_ACCORD_9G = HondaNidecPlatformConfig(
     [HondaCarDocs("Honda Accord 2016-17"), HondaCarDocs("Honda Accord Hybrid 2017", "All")],
-    CarSpecs(mass=3343 * CV.LB_TO_KG, wheelbase=2.78, steerRatio=17.5, centerToFrontRatio=0.37),
+    # tireStiffnessFactor 0.83 (2026-12-12 highway review): yaw / wheel-angle curvature in steady curves ran 0.94-0.95 at
+    # 17-30 m/s against the VM's 1.0, i.e. ~6% more understeer than tsf 1.0 predicts; 0.83 gives that slope. paramsd's
+    # stiffness learner barely moves (reset to 1.0 every drive, tiny process noise), so this is what the VM uses.
+    CarSpecs(mass=3343 * CV.LB_TO_KG, wheelbase=2.78, steerRatio=17.5, centerToFrontRatio=0.37, tireStiffnessFactor=0.83),
     radar_dbc_dict('honda_accord_2017_can_ext_generated'),
     flags=HondaFlags.NIDEC_ALT_SCM_MESSAGES | HondaFlags.HAS_ALL_DOOR_STATES,
   )
