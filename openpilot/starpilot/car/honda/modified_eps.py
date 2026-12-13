@@ -107,8 +107,9 @@ def cmd_lowpass_hz(path: str = LOWPASS_HZ_FLAG) -> float:
 
 def boost_lever(path: str = BOOST_FLAG) -> int:
   """The T2F Accord's EPS V13 boost lever (opendbc meps/boost.py): absent / "0" / anything else = 0 (off, the default);
-  "1" Lever A (hold), "2" Lever B (x2), "3" both; 2 / 3 run as Lever A unless /data/HondaEpsBoostLeverBArmed holds "1". ssh `echo 1 > /data/HondaEpsBoost` takes effect within a second; `rm` or
-  `echo 0 >` turns it off (the fork then sends 0xC0 and hands byte 3 back to the multiplier)."""
+  "1" Lever A (hold). "2" / "3" (Lever B) run as Lever A: Lever B is not cleared (V13-BOOST fork interface spec 2026-12-13;
+  panda blocks 0xC2 / 0xC3). ssh `echo 1 > /data/HondaEpsBoost` takes effect within a second; `echo 0 >` or `rm` turns it
+  off (the fork then sends 0xC0 for 3 frames, then 0x00)."""
   present, text = _read_text(path)
   return parse_lever(text if present else None)
 
@@ -120,14 +121,14 @@ def boost_max_speed(path: str = BOOST_MAX_SPEED_FLAG) -> float:
 
 
 def boost_max_angle(path: str = BOOST_MAX_ANGLE_FLAG) -> float:
-  """Lever A's angle limit (deg, wheel and planned target): absent / invalid = 90, a number > 0 is clamped to 180."""
+  """The boost's angle window (deg, wheel and planned target): absent / invalid = 40, a number > 0 is clamped to 180."""
   present, text = _read_text(path)
   return parse_max_angle(text if present else None)
 
 
 def boost_b_armed(path: str = BOOST_B_ARM_FLAG) -> bool:
-  """Lever B's arm file: armed only while it holds "1". Lever B is drive-gated (keep it off on-road until a mode-8/9
-  reset drive sizes a precursor)."""
+  """Lever B's arm file: armed only while it holds "1". Has no effect while Lever B is not cleared (meps/boost.py
+  LEVER_B_CLEARED False, panda HONDA_BOOST_LEVER_B_ALLOWED 0)."""
   present, text = _read_text(path)
   return parse_armed(text if present else None)
 

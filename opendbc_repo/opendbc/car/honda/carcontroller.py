@@ -13,8 +13,8 @@ from opendbc.car.honda.meps.cmd_lowpass import CmdLowpass
 from opendbc.car.honda.meps.stall_guard import StallGuard
 from opendbc.car.honda.meps.dwell_limit import LOG_EVERY_S as DWELL_LOG_EVERY_S, DwellLimiter, dwell_limit_car
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, LOG_EVERY_S as MULT_LOG_EVERY_S, TorqueMult
-from opendbc.car.honda.meps.telemetry import MODE_NAMES as TELE_MODE_NAMES, TeleSelect
-from opendbc.car.honda.meps.boost import Boost
+from opendbc.car.honda.meps.telemetry import MODE_NAMES as TELE_MODE_NAMES, TeleSelect, decode_6a5_v12, tag_mode as tele_tag_mode
+from opendbc.car.honda.meps.boost import Boost, Mode9Monitor, schedule_byte3
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -173,12 +173,16 @@ class CarController(CarControllerBase):
     # same car (T2F Accord, angle mode): the EPS torque multiplier code in 0xE4 byte 3 (meps/torque_mult.py); byte 3 stays
     # 0x00 (today's frame) unless the operator flag file exists
     self.torque_mult = TorqueMult() if self.dwell_limiter is not None else None
-    # same car, EPS firmware V12: the 0x6A5 telemetry mode, picked once per drive (meps/telemetry.py), sent as a short 0xB0 | mode
-    # burst over byte 3 once the SSV3 board has latched, and again when the 0x6A5 tag shows the EPS lost it (a reset)
+    # same car, EPS firmware V12/V13: the 0x6A5 telemetry mode, picked once per drive (meps/telemetry.py), selected over byte 3
+    # (0xB0 | mode) once the SSV3 board has latched, and re-selected whenever the 0x6A5 tag shows another mode (an EPS reset)
     self.tele = TeleSelect() if self.dwell_limiter is not None else None
-    # same car, EPS firmware V13-BOOST: the opt-in authority boost (meps/boost.py), 0xC0 | lever streamed over byte 3 in the
-    # low-speed / small-angle corner; off unless /data/HondaEpsBoost is 1-3. Never together with a multiplier code.
+    # same car, EPS firmware V13-BOOST (fork interface spec 2026-12-13): the opt-in authority boost (meps/boost.py), 0xC1
+    # streamed over byte 3 in the low-speed / small-angle window; off unless /data/HondaEpsBoost is 1-3. Byte 3 is picked per
+    # frame by boost.schedule_byte3 (select > boost > 0xC0 clear > 0x00). The raw multiplier 0xA0 | code is never sent.
     self.boost = Boost() if self.dwell_limiter is not None else None
+    self.mode9 = Mode9Monitor() if self.boost is not None else None
+    self.mode8_last = None
+    self.mult_ignored_logged = False
     self.boost_config = None
     self.tele_config = None
     self.tele_diag_ts = 0
@@ -261,37 +265,73 @@ class CarController(CarControllerBase):
     latch = getattr(CS, 'ssv3_latch', None)
     return True if latch is None else latch.ready
 
-  def _tele_byte3(self, CS, settings, sent: bool, byte3: int) -> int:
-    """After the multiplier's commit: the SSV3 latch bookkeeping (a DRIVE frame with byte 3 0x00), then the telemetry
-    select, which may put 0xB0 | mode over byte 3 for a burst. carlog lines for both."""
+  def _eps_frames(self, CS) -> None:
+    """Every 0x6A5 frame of this update: the mode-9 alerts (a MULT == 3 stops the boost before this frame's byte 3 is
+    picked) and the mode-8 reset-cause snapshot (log only)."""
+    diag = getattr(CS, 'eps_limit_diag', None)
+    if diag is None or self.mode9 is None:
+      return
+    m = self.mode9
+    for t, dat in diag.batch:
+      m.frame(t, dat, self.boost.last_c_sent)
+      if tele_tag_mode(dat[7]) == 8:
+        snap = (dat[0], dat[1], dat[2], dat[6])
+        if snap != self.mode8_last:
+          self.mode8_last = snap
+          d = decode_6a5_v12(dat)
+          carlog.warning(f"EPS mode8: uv_debounce {d['uv_debounce']}, r3_trip {d['r3_trip']}, wdt_kick_disable "
+                         f"{d['wdt_kick_disable']}, tick_lo {d['tick_lo']}, supply_adc {d['supply_adc']}, brownout {d['brownout']}"
+                         f" ({'soft R3/DTC' if d['brownout'] else 'hard'} reset signature)")
+    if m.stop:
+      self.boost.fault_stop(m.stop)
+    for line in m.logs:
+      carlog.warning(line)
+    m.logs.clear()
+    for line in m.errors:
+      carlog.error(line)
+    m.errors.clear()
+
+  def _byte3(self, CS, settings, sent: bool) -> int:
+    """0xE4 byte 3 for this frame (V13-BOOST spec priority, meps/boost.schedule_byte3): a telemetry mode select, else the
+    boost stream / its 0xC0 clear, else 0x00; anything but 0x00 only on a ready DRIVE frame. Then the SSV3 latch bookkeeping
+    (a DRIVE frame with byte 3 0x00) and the boost's sent-byte accounting. carlog lines for all of them."""
     latch = getattr(CS, 'ssv3_latch', None)
+    ready = True if latch is None else latch.ready
+    self._eps_frames(CS)
+    select = None
+    t = self.tele
+    if t is not None:
+      t.configure(settings.tele_mode, settings.tele_source)
+      config = (t.mode, t.source, settings.tele_next)
+      if config != self.tele_config:
+        self.tele_config = config
+        nxt = settings.tele_next
+        carlog.warning(f"EPS tele mode config: mode {t.mode} ({TELE_MODE_NAMES[t.mode]}), source {t.source}" +
+                       (f", next drive mode {nxt} ({TELE_MODE_NAMES[nxt]})" if nxt is not None else ""))
+      diag = getattr(CS, 'eps_limit_diag', None)
+      b7, b7_new, tag_valid = None, False, False
+      if diag is not None and diag.present:
+        b7 = diag.frame_counter
+        b7_new = diag.last_ts != self.tele_diag_ts
+        self.tele_diag_ts = diag.last_ts
+        tag_valid = diag.tag_layout
+      select = t.step(bool(sent), ready, b7, b7_new, tag_valid)
+      for line in t.logs:
+        carlog.warning(line)
+      t.logs.clear()
+    boost_b3 = self.boost.commit(bool(sent), ready) if self.boost is not None else None
+    byte3 = schedule_byte3(bool(sent) and ready, select, boost_b3)
     if latch is not None:
       latch.update(bool(sent and byte3 == 0))
       for line in latch.logs:
         carlog.warning(line)
       latch.logs.clear()
-    ready = True if latch is None else latch.ready
-    t = self.tele
-    if t is None:
-      return byte3
-    t.configure(settings.tele_mode, settings.tele_source)
-    config = (t.mode, t.source, settings.tele_next)
-    if config != self.tele_config:
-      self.tele_config = config
-      nxt = settings.tele_next
-      carlog.warning(f"EPS tele mode config: mode {t.mode} ({TELE_MODE_NAMES[t.mode]}), source {t.source}" +
-                     (f", next drive mode {nxt} ({TELE_MODE_NAMES[nxt]})" if nxt is not None else ""))
-    diag = getattr(CS, 'eps_limit_diag', None)
-    b7, b7_new = None, False
-    if diag is not None and diag.present:
-      b7 = diag.frame_counter
-      b7_new = diag.last_ts != self.tele_diag_ts
-      self.tele_diag_ts = diag.last_ts
-    out = t.step(bool(sent), ready, b7, b7_new)
-    for line in t.logs:
-      carlog.warning(line)
-    t.logs.clear()
-    return byte3 if out is None else out
+    if self.boost is not None:
+      self.boost.note_sent(bool(sent), byte3)
+      for line in self.boost.logs:
+        carlog.warning(line)
+      self.boost.logs.clear()
+    return byte3
 
   def _boost_decide(self, CS, settings, lat_active: bool, target_deg: float) -> bool:
     """The boost's per-frame gate (meps/boost.py); a carlog line for its config at start and whenever it changes."""
@@ -301,12 +341,13 @@ class CarController(CarControllerBase):
                     rw.ref_latched, bool(CS.out.steeringPressed), CS.out.vEgo, CS.out.steeringAngleDeg, target_deg,
                     ssv3_ready=self._ssv3_ready(CS), mult_code=self.torque_mult.code, reset_count=rw.reset_count,
                     max_speed=settings.boost_max_speed, max_angle=settings.boost_max_angle,
-                    b_armed=settings.boost_b_armed, b_max_angle=settings.boost_b_max_angle)
-    config = (b.raw_lever, b.b_armed, b.max_speed, b.max_angle, b.b_max_angle)
+                    b_armed=settings.boost_b_armed, b_max_angle=settings.boost_b_max_angle,
+                    loop_running=(rw.loop_running if rw.active else None))
+    config = (b.raw_lever, b.b_armed, b.max_speed, b.max_angle)
     if config != self.boost_config:
       self.boost_config = config
-      carlog.warning(f"EPS boost config: lever {b.raw_lever} (runs {b.requested}), B armed {int(b.b_armed)}, max speed "
-                     f"{b.max_speed:g} m/s, max angle A {b.max_angle:g} deg / B {b.b_max_angle:g} deg")
+      carlog.warning(f"EPS boost config: lever {b.raw_lever} (runs {b.requested}), max speed {b.max_speed:g} m/s, "
+                     f"max angle {b.max_angle:g} deg")
     for line in b.logs:
       carlog.warning(line)
     b.logs.clear()
@@ -484,8 +525,14 @@ class CarController(CarControllerBase):
         # decided before the sender (it sets the effort scale), committed once the frame is known to be DRIVE
         mult_was = self.torque_mult.code
         gate_was = self.torque_mult.gate.open
+        # V13-BOOST interface: the raw multiplier 0xA0 | code bypasses every boost interlock and panda blocks it, so the
+        # multiplier file is ignored (code 0, byte 3 0x00, no effort trim)
+        if settings.torque_mult_code is not None and not self.mult_ignored_logged:
+          self.mult_ignored_logged = True
+          carlog.warning(f"EPS torque mult file ignored (code {settings.torque_mult_code}): the V13-BOOST interface never "
+                         f"sends 0xA0-0xA7")
         lat_scale = self.torque_mult.decide(
-          settings.torque_mult_code, settings.mult_lat_scale, bool(lkas_active and angle_ready),
+          None, settings.mult_lat_scale, bool(lkas_active and angle_ready),
           bool(CS.out.steerFaultTemporary or CS.out.steerFaultPermanent), CS.eps_reset_watch.ref_latched,
           v_ego=CS.out.vEgo, min_speed=settings.mult_min_speed, ssv3_ready=self._ssv3_ready(CS), boost=boost_owns)
       desired_angle = actuators.steeringAngleDeg
@@ -508,16 +555,8 @@ class CarController(CarControllerBase):
         self.stall_guard.logs.clear()
       if self.torque_mult is not None:
         self.torque_mult.commit(sent)
-        self._log_mult(CS, mult_was, settings.torque_mult_code, settings.mult_lat_scale, settings.mult_min_speed, gate_was)
-        v3_byte3 = self.torque_mult.byte3
-        if self.boost is not None:
-          v3_byte3 = self.boost.commit(bool(sent), v3_byte3, self._ssv3_ready(CS))
-        v3_byte3 = self._tele_byte3(CS, settings, sent, v3_byte3)
-        if self.boost is not None:
-          self.boost.note_sent(bool(sent), v3_byte3)
-          for line in self.boost.logs:
-            carlog.warning(line)
-          self.boost.logs.clear()
+        self._log_mult(CS, mult_was, None, settings.mult_lat_scale, settings.mult_min_speed, gate_was)
+        v3_byte3 = self._byte3(CS, settings, bool(sent))
       v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent

@@ -122,12 +122,13 @@ static int honda_nidec_brake(const CANPacket_t *msg) {
 // matches the car: v x yaw rate / table accel = 1.02) instead of a bicycle model, plus Honda's frame format:
 //  - lateral not allowed, or not an angle frame: bytes 0-1, the request and the payload bit must be 0 and the marker
 //    only as STANDBY (0x0D with a zero target); byte 3 always 0, except the T2F Accord's torque multiplier byte below
-//  - T2F Accord (profile 9) only: byte 3 is the EPS selector (EPS firmware V11/V12/V13): 0x00 (V12: release to 1x), 0xA0 | code
-//    the torque multiplier (car/honda/meps/torque_mult.py, EPS guard (byte 3 & 0xF8) == 0xA0), 0xB0 | mode the V12/V13
-//    telemetry select, modes 0-9 (car/honda/meps/telemetry.py, read-only, sent in short bursts; V13 guard & 0xF0), 0xC0 | lever
-//    the V13 boost request, levers 0-3 (car/honda/meps/boost.py, V13 guard & 0xF0, the firmware holds its own interlock).
-//    A code, a mode or a boost byte only on a DRIVE frame while lateral is allowed; otherwise only 0x00 or 0xA0 (code 0 = 1x);
-//    anything else is blocked. Every other profile keeps byte 3 == 0.
+//  - T2F Accord (profile 9) only: byte 3 is the EPS V13-BOOST selector (fork interface spec 2026-12-13, rwd-xray
+//    analysis-2017accord specs/openpilot-V13-BOOST-fork-interface-2026-12-13.md). Allowed only on a DRIVE frame while
+//    lateral is allowed: 0x00 (stock), 0xB0-0xB9 (telemetry mode 0-9 select, car/honda/meps/telemetry.py), 0xC0 (boost off)
+//    and 0xC1 (boost Lever A, car/honda/meps/boost.py). 0xC2 / 0xC3 (Lever B x2, A+B) sit behind
+//    HONDA_BOOST_LEVER_B_ALLOWED, which stays 0 until the firmware owner clears Lever B. Always blocked: 0xA0-0xA7 (the raw
+//    multiplier, bypasses every boost interlock), 0xBA-0xBF, 0xC4-0xCF (the firmware takes d3 & 3: 0xC5 = Lever A, 0xC7 =
+//    both) and everything else. STANDBY / no lateral: byte 3 must be 0x00. Every other profile keeps byte 3 == 0.
 //  - steering needs a measured angle (0x14A, an RX check in this mode) no older than 50 ms
 //  - |target| <= the 3.6 m/s^2 angle: 0.9 x the EPS 4.0 m/s^2 table, extended as 1/v^2 below 5 and above 30 m/s,
 //    capped at 500 deg. No exemptions.
@@ -159,12 +160,8 @@ static int honda_nidec_brake(const CANPacket_t *msg) {
 #define HONDA_PARAM_ANGLE_PROFILE_HI 256U       // bit 8: profile bit 3, only with HONDA_PARAM_ANGLE
 static uint16_t honda_angle_profile = 0U;   // 0: Clarity rule; 1..15: a vehicle-model row (linear-angle EPS)
 #define HONDA_ANGLE_PROFILE_ACCORD_9G 9U    // the T2F EPS: 0xE4 byte 3 may carry the torque multiplier code
-#define HONDA_TORQUE_MULT_GUARD 0xA0U
-#define HONDA_TORQUE_MULT_GUARD_MASK 0xF8U
-#define HONDA_TELE_SELECT_GUARD 0xB0U   // EPS V12: 0xB0 | telemetry mode, same mask
-#define HONDA_TELE_SELECT_MAX_MODE 9U   // EPS V13: modes 8 (reset cause) and 9 (boost view)
-#define HONDA_BOOST_GUARD 0xC0U         // EPS V13: 0xC0 | lever (0 off, 1 A, 2 B, 3 both)
-#define HONDA_BOOST_GUARD_MASK 0xFCU
+// Lever B (0xC2 / 0xC3) of the V13-BOOST EPS: NOT cleared for use. Keep 0; only the firmware owner's clearance flips it.
+#define HONDA_BOOST_LEVER_B_ALLOWED 0
 #define HONDA_ANGLE_PROFILE_NONE 16U  // angle mode on Bosch without a profile: no row, never steers
 
 // the angle profile in an angle-mode param (bits 15:13 low, bit 8 high)
@@ -331,6 +328,16 @@ static void honda_angle_optional_rx(const CANPacket_t *msg) {
   }
 }
 
+// T2F Accord 0xE4 byte 3 on a DRIVE frame with lateral allowed: 0x00, 0xB0-0xB9, 0xC0, 0xC1 (+ 0xC2 / 0xC3 only with
+// HONDA_BOOST_LEVER_B_ALLOWED). Nothing else, in particular never 0xA0-0xA7, 0xBA-0xBF or 0xC4-0xCF.
+static bool honda_accord_byte3_ok(uint8_t b3) {
+  bool ok = (b3 == 0x00U) || ((b3 >= 0xB0U) && (b3 <= 0xB9U)) || (b3 == 0xC0U) || (b3 == 0xC1U);
+#if HONDA_BOOST_LEVER_B_ALLOWED
+  ok = ok || (b3 == 0xC2U) || (b3 == 0xC3U);
+#endif
+  return ok;
+}
+
 // real-time rate limit: the standard angle brands' window (lateral.h rt_angle_rate_limit_check): at most
 // 100 Hz * 250 ms * 1.2 + 1 = 31 steering frames per 250 ms, so the target moves at most 31 x the per-frame step
 // (jerk/EPS jump) per window. openpilot sends 100 Hz: 25 per window.
@@ -352,12 +359,8 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
   const uint8_t b3 = msg->data[3];
   bool violation = false;
   if (honda_angle_profile == HONDA_ANGLE_PROFILE_ACCORD_9G) {
-    // EPS selector: a multiplier code, a telemetry mode or a boost byte only on a DRIVE frame while lateral is allowed, else 0x00 or 0xA0 (1x)
-    const bool any_code = (b3 & HONDA_TORQUE_MULT_GUARD_MASK) == HONDA_TORQUE_MULT_GUARD;
-    const bool any_mode = ((b3 & 0xF0U) == HONDA_TELE_SELECT_GUARD) && ((b3 & 0x0FU) <= HONDA_TELE_SELECT_MAX_MODE);
-    const bool any_boost = (b3 & HONDA_BOOST_GUARD_MASK) == HONDA_BOOST_GUARD;
-    const bool one_x = (b3 == 0U) || (b3 == HONDA_TORQUE_MULT_GUARD);
-    violation |= (lateral_controls_allowed() && steering) ? !(any_code || any_mode || any_boost || (b3 == 0U)) : !one_x;
+    // EPS V13-BOOST selector: the whitelist only on a DRIVE frame while lateral is allowed, else 0x00
+    violation |= (lateral_controls_allowed() && steering) ? !honda_accord_byte3_ok(b3) : (b3 != 0U);
   } else {
     violation |= b3 != 0U;
   }

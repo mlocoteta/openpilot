@@ -1,10 +1,11 @@
-"""EPS firmware V12 debug telemetry + the SSV3 build-6 angle latch on the T2F Accord (meps/telemetry.py, meps/ssv3_latch.py).
+"""EPS firmware V12/V13 telemetry + the SSV3 build-6 angle latch on the T2F Accord (meps/telemetry.py, meps/ssv3_latch.py).
 
-  - byte 3 selector: 0x00 release, 0xA0 | code multiplier, 0xB0 | mode telemetry select in bursts of BURST_FRAMES only
-  - the multiplier waits for the SSV3 latch: 0x00 DRIVE frames until SS_STATUS byte 1 bit 5 is set, at least 2 s
+  - byte 3 mode select (V13-BOOST fork interface spec 2026-12-13): 0xB0 | mode whenever the 0x6A5 tag's mode differs from
+    the wanted mode, at most once per ~100 ms; re-select on the very first mode-0 frame after an EPS reset
+  - selects wait for the SSV3 latch: 0x00 DRIVE frames until SS_STATUS byte 1 bit 5 is set, at least 2 s
+  - the multiplier file never puts 0xA0 | code on the bus
   - the per-drive mode (fixed file / cycle counter / default 0) and the cycle order
-  - re-burst when the 0x6A5 B7 tag shows the EPS lost the mode (a reset zeroes it), rate-limited and capped
-  - 0x6A5 V12 decode per mode (B7 tag first, mode-3 u16, mode-7 live code)
+  - 0x6A5 decode per mode (B7 tag first, mode-3 u16, mode-7 live code)
 The car-level tests run the whole Accord angle-mode path with SS_STATUS and 0x6A5 scripted on the bus, and check every 0xE4
 against panda's own safety code (libsafety, profile 9)."""
 import logging
@@ -16,7 +17,6 @@ import pytest
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.meps import ssv3_latch as L
 from opendbc.car.honda.meps import telemetry as T
-from opendbc.car.honda.meps import torque_mult as M
 from opendbc.car.honda.modified_eps import ModifiedEpsSettings
 from opendbc.car.honda.tests.test_accord9g_angle_mode import accord
 from opendbc.car.honda.tests.test_clarity_mode_switch import honda_checksum_ok
@@ -79,9 +79,9 @@ def test_preferences_hold_the_drive_mode_across_refreshes():
 
 def test_tag_first():
   d = T.decode_6a5_v12(bytes([0, 0, 0, 0, 0, 0, 0, 0x7F]))
-  assert d["mode"] == 7 and d["arm"] and d["engage"] and d["mixen"] and d["fresh"]
+  assert d["mode"] == 7 and d["arm"] and d["engage"] and d["mixen"] and d["mfresh"]
   d = T.decode_6a5_v12(bytes(7) + bytes([0x11]))
-  assert d["mode"] == 1 and d["engage"] and not d["arm"] and not d["mixen"] and not d["fresh"]
+  assert d["mode"] == 1 and d["engage"] and not d["arm"] and not d["mixen"] and not d["mfresh"]
 
 
 def test_decode_each_mode():
@@ -102,77 +102,60 @@ def test_decode_each_mode():
     T.decode_6a5_v12(bytes(5))
 
 
-# --- TeleSelect state machine ---
+# --- TeleSelect: the V13-BOOST spec's re-select rule ---
 
-def run_select(sel, n, drive=True, ready=True, tag=None):
-  out = []
-  for _ in range(n):
-    out.append(sel.step(drive, ready, tag, tag is not None))
-  return out
+GAP = round(T.RESELECT_GAP_S / 0.01)   # frames between two selects at most
 
 
-def test_initial_burst_only_on_ready_drive_frames():
+def run_select(sel, n, drive=True, ready=True, tag=None, valid=True):
+  return [sel.step(drive, ready, tag, tag is not None, valid) for _ in range(n)]
+
+
+def test_select_only_on_ready_drive_frames_then_until_the_tag_agrees():
   sel = T.TeleSelect(1, T.SRC_CYCLE)
-  assert run_select(sel, 50, drive=False) == [None] * 50
-  assert run_select(sel, 50, ready=False) == [None] * 50
-  out = run_select(sel, 20, tag=0x11)
-  assert out[:T.BURST_FRAMES] == [0xB1] * T.BURST_FRAMES and out[T.BURST_FRAMES:] == [None] * (20 - T.BURST_FRAMES)
-  assert sel.confirmed and sel.bursts == 1 and sel.rebursts == 0
+  assert run_select(sel, 50, drive=False, tag=0x10) == [None] * 50
+  assert run_select(sel, 50, ready=False, tag=0x10) == [None] * 50
+  out = run_select(sel, 3 * GAP, tag=0x10)                       # tag mode 0: select, again every ~100 ms
+  assert [i for i, x in enumerate(out) if x is not None] == [0, GAP, 2 * GAP] and set(out) == {None, 0xB1}
+  assert run_select(sel, 500, tag=0x11) == [None] * 500 and sel.confirmed
 
 
-def test_default_mode_bursts_once_and_never_again():
+def test_select_rate_never_above_one_per_100ms():
+  """A V12 EPS never shows mode 9: one select frame per RESELECT_GAP_S, never two in a row, never more."""
+  sel = T.TeleSelect(9, T.SRC_FIXED)
+  out = run_select(sel, 6000, tag=0x13)
+  idx = [i for i, x in enumerate(out) if x is not None]
+  assert all(out[i] == 0xB9 for i in idx) and len(idx) == 6000 // GAP
+  assert all(b - a == GAP for a, b in zip(idx, idx[1:], strict=False))
+
+
+def test_default_mode_0_selects_only_when_the_tag_differs():
   sel = T.TeleSelect()
-  out = run_select(sel, 2000, tag=0x13)     # the tag disagrees the whole time
-  assert out.count(0xB0) == T.BURST_FRAMES and sel.rebursts == 0
+  assert run_select(sel, 500) == [None] * 500                    # no tag: mode 0 is the EPS's power-on mode
+  assert run_select(sel, 500, tag=0x10) == [None] * 500
+  out = run_select(sel, GAP, tag=0x15)
+  assert out[0] == 0xB0 and out[1:] == [None] * (GAP - 1)
 
 
-def test_reburst_when_the_tag_reverts():
-  sel = T.TeleSelect(6, T.SRC_CYCLE)
-  run_select(sel, 100, tag=0x06)
-  assert sel.confirmed and sel.bursts == 1
-  out = run_select(sel, 24, tag=0x10)        # EPS reset: tag mode 0
-  assert out == [None] * 24                  # not before TAG_MISMATCH_S
-  out = run_select(sel, 2, tag=0x10)
-  assert 0xB6 in out and sel.rebursts == 1
-  out = run_select(sel, 50, tag=0x16)        # back on mode 6
-  assert all(x is None for x in out[T.BURST_FRAMES:]) and sel.confirmed
+def test_reselect_on_the_very_first_mode_0_frame_after_an_eps_reset():
+  sel = T.TeleSelect(8, T.SRC_FIXED)
+  run_select(sel, 5, tag=0x10)
+  run_select(sel, 200, tag=0x90)                                 # mode 8 confirmed
+  assert sel.confirmed
+  assert sel.step(True, True, 0x10, True) == 0xB8                # the first frame showing mode 0: same frame
+  assert not sel.confirmed and any("EPS reset?" in x for x in sel.logs)
 
 
-def test_no_reburst_on_a_stale_tag_or_while_disengaged():
+def test_no_tag_one_initial_select_and_stale_or_invalid_tags_never_reselect():
   sel = T.TeleSelect(3, T.SRC_FIXED)
-  run_select(sel, 10, tag=0x03)
-  out = [sel.step(True, True, 0x00, False) for _ in range(500)]   # no new 0x6A5: unknown, not "reverted"
-  assert out == [None] * 500
-  out = run_select(sel, 500, drive=False, tag=0x00)
-  assert out == [None] * 500
-
-
-def test_bursts_are_rate_limited_capped_and_never_continuous():
-  """A V11 EPS never shows the mode: re-bursts at most once a second, BURST_FRAMES long, then give up."""
-  lines = []
-  sel = T.TeleSelect(1, T.SRC_CYCLE)
-  out = []
-  for _ in range(100 * 60):
-    out.append(sel.step(True, True, 0x03, True))
-    lines += sel.logs
-    sel.logs.clear()
-  run = longest = 0
-  for x in out:
-    run = run + 1 if x is not None else 0
-    longest = max(longest, run)
-  assert longest == T.BURST_FRAMES
-  for i in range(0, len(out) - 100):
-    assert sum(x is not None for x in out[i:i + 100]) <= T.BURST_FRAMES
-  assert sel.rebursts == T.MAX_REBURSTS and sel.gave_up
-  assert sum(x is not None for x in out) == T.BURST_FRAMES * (1 + T.MAX_REBURSTS)
-  assert any(x.startswith("EPS tele mode: giving up") for x in lines)
-
-
-def test_disengage_mid_burst_cuts_it():
-  sel = T.TeleSelect(5, T.SRC_FIXED)
-  assert sel.step(True, True, None, False) == 0xB5
-  assert sel.step(False, True, None, False) is None
-  assert sel.burst_left == 0
+  out = run_select(sel, 300)
+  assert out[0] == 0xB3 and out[1:] == [None] * 299
+  sel = T.TeleSelect(3, T.SRC_FIXED)
+  run_select(sel, 20, tag=0x03)
+  assert [sel.step(True, True, 0x00, False) for _ in range(500)] == [None] * 500   # no new 0x6A5: unknown, not "reverted"
+  sel = T.TeleSelect(3, T.SRC_FIXED)
+  run_select(sel, 1)
+  assert run_select(sel, 500, tag=0x05, valid=False) == [None] * 500   # a rolling counter, not a tag
 
 
 # --- SSV3 latch ---
@@ -229,7 +212,8 @@ class V12Car(MultCar):
       msg = self.packer.make_can_msg("SS_STATUS", self.bus.pt, {"VERSION_NUM": 3, "COUNTER": self.ss_counter,
                                                                  "ANGLE_MODE_LATCHED": int(self.board_latched)})
       out.append((msg[0], msg[1], msg[2]))
-    out.append((0x6A5, bytes(7) + bytes([0x10 | (self.eps_mode & 7)]), self.bus.pt))
+    m = self.eps_mode
+    out.append((0x6A5, bytes(7) + bytes([0x10 | (m & 7) | ((m >> 3) & 1) << 7]), self.bus.pt))
     return out
 
   def step(self, lat, desired):
@@ -237,8 +221,8 @@ class V12Car(MultCar):
     # what the board and the EPS do with this frame
     if self.board and self.latch_on_drive and drive(dat) and dat[3] == 0 and honda_checksum_ok(dat):
       self.board_latched = True
-    if drive(dat) and (dat[3] & 0xF8) == 0xB0 and self.eps_follows:
-      self.eps_mode = dat[3] & 7
+    if drive(dat) and 0xB0 <= dat[3] <= 0xB9 and self.eps_follows:
+      self.eps_mode = dat[3] & 0xF
     return dat, ok
 
 
@@ -256,43 +240,29 @@ def test_ss_status_is_parsed_on_the_angle_accord_only():
   assert accord(angle=False).CS.ssv3_latch is None
 
 
-def test_multiplier_waits_for_the_ssv3_latch_then_bursts_then_codes():
+def test_select_waits_for_the_ssv3_latch_and_the_multiplier_file_never_sends_a_code():
   car = V12Car(accord(), code=3, v=8.0, tele_mode=1, tele_source="cycle")
   frames = collect(car, 30, lat=False) + collect(car, 400)
   d = [f for f in frames if drive(f)]
-  first_code = next(i for i, f in enumerate(d) if (f[3] & 0xF8) == 0xA0)
-  first_burst = next(i for i, f in enumerate(d) if (f[3] & 0xF8) == 0xB0)
-  assert all(f[3] == 0 for f in d[:first_burst])                         # 0x00 until the latch is confirmed
-  assert first_burst >= int(L.HOLD_S / 0.01) - 1                           # at least the 2 s hold
-  assert [f[3] for f in d[first_burst:first_burst + T.BURST_FRAMES]] == [0xB1] * T.BURST_FRAMES
-  assert first_code > first_burst and all(f[3] == 0xA3 for f in d[first_code:])
+  first = next(i for i, f in enumerate(d) if f[3])
+  assert first >= int(L.HOLD_S / 0.01) - 1 and d[first][3] == 0xB1           # 0x00 until the latch is confirmed
+  assert [f[3] for f in d if f[3]] == [0xB1]                                  # one select: the EPS took it
   assert car.board_latched and car.eps_mode == 1
-  assert all(f[3] in (0x00, 0xA0) for f in frames if not drive(f))
-  assert all(honda_checksum_ok(f) for f in frames)
+  assert all(f[3] == 0x00 for f in frames if not drive(f)) and all(honda_checksum_ok(f) for f in frames)
 
 
-def test_board_that_never_latches_keeps_1x_and_no_burst():
+def test_board_that_never_latches_keeps_byte3_zero():
   car = V12Car(accord(), code=3, v=8.0, latch_on_drive=False, tele_mode=1, tele_source="cycle")
-  frames = collect(car, 600)
-  assert all(f[3] == 0 for f in frames) and car.mult.reason == M.SSV3_UNLATCHED
+  assert all(f[3] == 0 for f in collect(car, 600))
 
 
-def test_no_board_codes_after_the_hold():
-  car = V12Car(accord(), code=3, v=8.0, board=False)
-  frames = collect(car, 400)
-  d = [f[3] for f in frames if drive(f)]
-  assert d[:int(L.HOLD_S / 0.01) - 1] == [0] * (int(L.HOLD_S / 0.01) - 1) and d[-1] == 0xA3
-  assert d.count(0xB0) == T.BURST_FRAMES                                   # default: mode 0, the one initial burst
-
-
-def test_no_files_is_mode_0_one_burst_per_drive():
+def test_no_files_is_mode_0_and_never_a_select():
   car = V12Car(accord(), code=None, v=8.0)
   frames = collect(car, 300) + collect(car, 50, lat=False) + collect(car, 1000)
-  b3 = [f[3] for f in frames]
-  assert b3.count(0xB0) == T.BURST_FRAMES and set(b3) == {0x00, 0xB0}
+  assert {f[3] for f in frames} == {0x00}
 
 
-def test_eps_reset_reburst_and_logs():
+def test_eps_reset_reselects_mode_8_on_the_first_mode_0_frame():
   lines = []
 
   class Grab(logging.Handler):
@@ -301,30 +271,23 @@ def test_eps_reset_reburst_and_logs():
   h = Grab()
   carlog.addHandler(h)
   try:
-    car = V12Car(accord(), code=3, v=8.0, tele_mode=7, tele_source="cycle")
+    car = V12Car(accord(), code=None, v=8.0, tele_mode=8, tele_source="fixed")
     collect(car, 400)
-    assert car.eps_mode == 7
-    car.eps_mode = 0                       # EPS reset: TELE_MODE zeroed
+    assert car.eps_mode == 8
+    car.eps_mode = 0                       # EPS reset: the mode drops to 0
     frames = collect(car, 300)
   finally:
     carlog.removeHandler(h)
-  assert sum(f[3] == 0xB7 for f in frames) == T.BURST_FRAMES and car.eps_mode == 7
-  tl = [x for x in lines if x.startswith(("EPS tele", "SSV3"))]
-  assert tl[0].startswith("EPS tele mode config: mode 7 (STATE), source cycle")
-  assert any(x.startswith("SSV3 angle latch ready") for x in tl)
-  assert sum(x.startswith("EPS tele burst: mode 7 (STATE), initial") for x in tl) == 1
-  assert sum(x.startswith("EPS tele burst: mode 7 (STATE), reburst") for x in tl) == 1
-  assert sum(x.startswith("EPS tele mode confirmed: tag mode 7") for x in tl) == 2
+  assert frames[0][3] == 0xB8 and [f[3] for f in frames if f[3]] == [0xB8] and car.eps_mode == 8
+  tl = [x for x in lines if x.startswith("EPS tele")]
+  assert tl[0].startswith("EPS tele mode config: mode 8 (RSTDISC), source fixed")
+  assert sum(x.startswith("EPS tele mode confirmed: tag mode 8") for x in tl) == 2
 
 
-def test_v11_eps_ignores_the_select_and_rebursts_stay_bounded():
-  car = V12Car(accord(), code=3, v=8.0, tele_mode=1, tele_source="cycle")
+def test_v12_eps_never_takes_mode_9_selects_stay_rate_limited():
+  car = V12Car(accord(), code=None, v=8.0, tele_mode=9, tele_source="fixed")
   car.eps_follows = False
-  car.eps_mode = 3                          # V11: B7 bits 2:0 are the live code
-  frames = collect(car, 100 * 40)
-  b = [i for i, f in enumerate(frames) if (f[3] & 0xF8) == 0xB0]
-  assert len(b) == T.BURST_FRAMES * (1 + T.MAX_REBURSTS)
-  assert car.ci.CC.tele.gave_up
-  # never more than BURST_FRAMES of 0xB0 in any second: the multiplier's FRESH is not kept alive by a select stream
-  for i in range(len(frames) - 100):
-    assert sum((f[3] & 0xF8) == 0xB0 for f in frames[i:i + 100]) <= T.BURST_FRAMES
+  frames = collect(car, 100 * 20)
+  sel = [i for i, f in enumerate(frames) if f[3]]
+  assert all(frames[i][3] == 0xB9 for i in sel) and len(sel) <= 20 * 10 + 1
+  assert all(b - a >= 10 for a, b in zip(sel, sel[1:], strict=False))

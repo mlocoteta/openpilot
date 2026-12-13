@@ -1,4 +1,6 @@
-"""EPS torque multiplier (meps/torque_mult.py): 0xE4 byte 3 = 0xA0 | code on the T2F Accord. Absent flag file = byte 3 0x00
+"""EPS torque multiplier (meps/torque_mult.py): the decision / trim / speed-gate logic, unit level. On the car path the
+V13-BOOST fork interface (2026-12-13) never sends the raw multiplier 0xA0-0xA7 (it bypasses every boost interlock; panda
+blocks it): the multiplier file is ignored, byte 3 stays 0x00 and the effort is not trimmed. Absent flag file = byte 3 0x00
 (today's frame, byte-identical). The requested code goes out only on DRIVE frames of an engaged, fault-free, latched car;
 every other frame carries 0x00 (1x: EPS V12's release; it is also the only byte 3 the SSV3 board latches on). The effort
 trim only while the code is above 1x. The V12 telemetry burst and the SSV3 latch wait are off in this harness (MultCar
@@ -15,7 +17,6 @@ import pytest
 
 from opendbc.car import structs
 from opendbc.car.carlog import carlog
-from opendbc.car.honda.hondacan import honda_checksum
 from opendbc.car.honda.meps import torque_mult as M
 from opendbc.car.honda.meps import ssv3_latch as M_LATCH
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, TorqueMult, parse_code, parse_lat_scale, scale_effort
@@ -53,7 +54,8 @@ class MultCar(Car):
       SAFETY.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat))
     cs = self.ci.update([(self.t, frames)])
     self.ci.CS.out = structs.CarState(vEgo=self.v, steeringAngleDeg=cs.steeringAngleDeg, steeringRateDeg=0.0,
-                                      steerFaultTemporary=self.fault_temp, steerFaultPermanent=self.fault_perm).as_reader()
+                                      steerFaultTemporary=self.fault_temp, steerFaultPermanent=self.fault_perm,
+                                      steeringPressed=bool(getattr(self, "pressed", False))).as_reader()
     cc = structs.CarControl(latActive=lat)
     cc.actuators.steeringAngleDeg = float(desired)
     _, sends = self.ci.apply(cc.as_reader(), self.t)
@@ -115,77 +117,40 @@ def test_only_the_declared_t2f_accord_has_it():
   assert accord(angle=False).CC.torque_mult is None and rdx().CC.torque_mult is None
 
 
-# --- the code byte ---
+# --- V13-BOOST interface: the raw multiplier is never sent ---
 
 @pytest.mark.parametrize("code", range(8))
-def test_code_on_every_drive_frame_checksum_and_panda(code):
-  car = MultCar(accord(), code=code, v=8.0)
-  frames = []
-  for i in range(150):
-    dat, ok = car.step(i >= 20, 3.0)
-    assert ok, (code, dat.hex())
-    frames.append(dat)
-  assert all(len(f) == 5 and honda_checksum_ok(f) for f in frames)
-  assert all((f[4] & 0xF) == seeded_checksum(f) == honda_checksum(0xE4, None, bytearray(f)) for f in frames)
-  assert all(f[3] == (0xA0 | code if drive(f) and code else 0x00) for f in frames)   # STANDBY and 1x: 0x00
-  assert sum(drive(f) for f in frames) > 100
-  counters = [(f[4] >> 4) & 3 for f in frames]
-  assert all(b == (a + 1) % 4 for a, b in zip(counters, counters[1:], strict=False))   # counter keeps advancing
+def test_multiplier_file_is_ignored_on_the_car(code):
+  """Any multiplier file: no 0xA0-0xA7 byte ever, no effort trim (2 deg wheel, 8 deg plan: the full 6 deg), one carlog line."""
+  lines = []
 
+  class Grab(logging.Handler):
+    def emit(self, record):
+      lines.append(record.getMessage())
+  h = Grab()
+  carlog.addHandler(h)
+  try:
+    car = MultCar(accord(), code=code, scale=0.5, v=8.0, wheel=2.0)
+    frames = []
+    for i in range(300):
+      car.wheel = 2.0
+      dat, ok = car.step(i >= 20, 8.0)
+      assert ok, dat.hex()
+      frames.append(dat)
+  finally:
+    carlog.removeHandler(h)
+  assert all(f[3] == 0x00 for f in frames) and all(honda_checksum_ok(f) for f in frames)
+  assert car.mult.code == 0 and car.mult.scale == 1.0 and car.mult.reason == M.FLAG_ABSENT
+  assert target_deg(frames[-1]) - 2.0 == pytest.approx(6.0, abs=0.15)
+  assert sum(x.startswith(f"EPS torque mult file ignored (code {code})") for x in lines) == 1
+
+
+# --- the code byte (unit level) ---
 
 def test_invalid_file_content_is_1x_not_absent():
   assert parse_code(None) is None
   for text, code in (("0", 0), ("3", 3), ("7\n", 7), ("8", 0), ("", 0), ("x", 0), ("-1", 0), ("33", 0)):
     assert parse_code(text) == code, text
-
-
-def test_never_while_disengaged_and_cleared_on_the_disengage_frame():
-  car = MultCar(accord(), code=7, v=8.0)
-  for _ in range(50):
-    dat, ok = car.step(False, 3.0)
-    assert ok and dat[3] == 0x00 and car.mult.code == 0 and car.mult.reason == M.NOT_STEERING
-  for _ in range(50):
-    dat, ok = car.step(True, 3.0)
-  assert ok and dat[3] == 0xA7 and car.mult.factor == 6.0
-  dat, ok = car.step(False, 3.0)                                                 # disengage: the same tick
-  assert ok and dat[3] == 0x00 and not drive(dat) and car.mult.reason == M.NOT_STEERING
-
-
-@pytest.mark.parametrize("which", ["fault_temp", "fault_perm"])
-def test_cleared_on_any_steer_fault(which):
-  car = MultCar(accord(), code=5, v=8.0)
-  for _ in range(50):
-    dat, _ = car.step(True, 3.0)
-  assert dat[3] == 0xA5
-  setattr(car, which, True)
-  dat, ok = car.step(True, 3.0)
-  assert ok and dat[3] == 0x00 and car.mult.reason == M.STEER_FAULT and car.mult.scale == 1.0
-  setattr(car, which, False)
-  dat, _ = car.step(True, 3.0)
-  assert dat[3] == 0xA5
-
-
-def test_cleared_while_ref_unlatched():
-  car = MultCar(accord(), code=4, v=8.0)
-  for _ in range(50):
-    dat, _ = car.step(True, 3.0)
-  assert dat[3] == 0xA4
-  car.ref_latched = 0
-  seen = [car.step(True, 3.0) for _ in range(30)]
-  assert all(ok and dat[3] == 0x00 for dat, ok in seen)
-  assert car.ci.CS.eps_reset_watch.ref_latched is False
-
-
-@pytest.mark.parametrize("code,scale,byte,reason", [(None, 0.5, 0x00, M.FLAG_ABSENT), (0, 0.5, 0x00, M.REQUESTED_1X),
-                                                    (6, None, 0x00, M.SCALE_INVALID), (2, None, 0x00, M.SCALE_INVALID)])
-def test_operator_files_take_effect_on_the_next_frame(code, scale, byte, reason):
-  car = MultCar(accord(), code=7, v=8.0)
-  for _ in range(50):
-    dat, _ = car.step(True, 3.0)
-  assert dat[3] == 0xA7
-  car.set(code, scale)
-  dat, ok = car.step(True, 3.0)
-  assert ok and dat[3] == byte and car.mult.reason == reason
 
 
 def test_decision_matrix():
@@ -245,56 +210,6 @@ def held_efforts(car, plan, frames, wheel):
     assert ok
     out.append(target_deg(dat) - wheel if drive(dat) else 0.0)
   return out
-
-
-@pytest.mark.parametrize("code,expected", [(None, 6.0), (0, 6.0), (2, 6.0), (3, 3.0), (7, 3.0)])
-def test_trim_applies_only_while_the_code_is_above_1x(code, expected):
-  """A held wheel at 2 deg, the plan at 8 deg (below the dwell trigger): trim 0.5 halves the effort only at codes 3-7."""
-  car = MultCar(accord(), code=code, scale=0.5, v=8.0, wheel=2.0)
-  e = held_efforts(car, 8.0, 300, 2.0)
-  assert e[-1] == pytest.approx(expected, abs=0.15) and e[-1] > 0
-
-
-def test_trim_switch_in_and_out_moves_at_most_one_step_and_passes_panda():
-  car = MultCar(accord(), code=7, scale=1.0, v=8.0, wheel=2.0)
-  outs = []
-  for i in range(400):
-    car.wheel = 2.0
-    car.set(7, 0.2 if 150 <= i < 250 else 1.0)
-    dat, ok = car.step(True, 20.0)
-    assert ok
-    outs.append(car.ci.CC.angle_sender.out_angle)
-  steps = [abs(b - a) for a, b in zip(outs, outs[1:], strict=False)]
-  assert max(steps) <= 4.0 * 0.6 + 1e-6                     # the sender's per-frame step bound at 8 m/s
-  assert outs[240] - 2.0 == pytest.approx(0.2 * (outs[140] - 2.0), rel=0.1)
-
-
-# --- logging ---
-
-def test_carlog_lines_config_on_periodic_off_with_reason():
-  lines = []
-
-  class Grab(logging.Handler):
-    def emit(self, record):
-      lines.append(record.getMessage())
-  h = Grab()
-  carlog.addHandler(h)
-  try:
-    car = MultCar(accord(), code=7, scale=0.5, v=8.0)
-    for _ in range(250):
-      car.step(True, 3.0)
-    car.fault_temp = True
-    car.step(True, 3.0)
-  finally:
-    carlog.removeHandler(h)
-  ml = [x for x in lines if x.startswith("EPS torque mult")]
-  assert ml[0] == "EPS torque mult config: code 7 (6x), lat scale 0.5, min speed 0 m/s"
-  assert sum(x.startswith("EPS torque mult on: code 7 (6x), scale 0.500") for x in ml) == 1
-  assert sum(x.startswith("EPS torque mult: code 7 (6x)") for x in ml) >= 1      # periodic while on
-  assert ml[-1].startswith("EPS torque mult off: reason steer_fault")
-
-
-# --- speed gate (12-10): codes above 1x only above /data/HondaEpsMultMinSpeed (default 6 m/s) ---
 
 def test_speed_gate_defaults_and_parse():
   assert M.MIN_SPEED_FLAG == "/data/HondaEpsMultMinSpeed" and M.DEFAULT_MIN_SPEED == 6.0
@@ -378,56 +293,3 @@ def test_net_gain_is_continuous_through_the_gate(code, scale):
   down = abs(full - 1.0) * M.DT_CTRL / M.RAMP_DOWN_S
   steps = [abs(b - a) for a, b in zip(gains, gains[1:], strict=False)]
   assert max(steps) <= max(up, down) + 1e-9
-
-
-def test_no_angle_scheduling_in_the_gate():
-  """Same speeds, any wheel angle / effort: the same codes and trims (speed alone decides)."""
-  def run(wheel):
-    car = MultCar(accord(), code=3, scale=1.0, min_speed=6.0, v=4.0, wheel=wheel)
-    out = []
-    for i in range(300):
-      car.v = 4.0 if i < 60 else 9.0
-      car.step(True, wheel + 5.0)
-      out.append((car.mult.code, round(car.mult.scale, 9)))
-    return out
-  assert run(0.0) == run(90.0) == run(-200.0)
-
-
-def test_gate_frames_pass_panda_through_a_speed_sweep():
-  car = MultCar(accord(), code=3, scale=1.0, min_speed=6.0, v=3.0)
-  rng = random.Random(11)
-  codes = set()
-  for i in range(1500):
-    car.v = 6.0 + 3.0 * math.sin(i / 120.0)
-    dat, ok = car.step(True, 10.0 * math.sin(i / 50.0) + rng.uniform(-1, 1))
-    assert ok, (i, dat.hex())
-    assert dat[3] in (0x00, 0xA3)
-    codes.add(dat[3])
-    car.wheel = target_deg(dat) if drive(dat) else car.wheel
-  assert codes == {0x00, 0xA3}
-
-
-def test_carlog_speed_gate_lines():
-  lines = []
-
-  class Grab(logging.Handler):
-    def emit(self, record):
-      lines.append(record.getMessage())
-  h = Grab()
-  carlog.addHandler(h)
-  try:
-    car = MultCar(accord(), code=3, scale=1.0, min_speed=6.0, v=4.0)
-    for i in range(400):
-      car.v = 4.0 if i < 50 or i >= 250 else 8.0
-      car.step(True, 3.0)
-  finally:
-    carlog.removeHandler(h)
-  ml = [x for x in lines if x.startswith("EPS torque mult")]
-  assert ml[0] == "EPS torque mult config: code 3 (2x), lat scale 1.0, min speed 6 m/s"
-  assert sum(x.startswith("EPS torque mult speed gate open: v 8.00 m/s, min 6 m/s") for x in ml) == 1
-  assert sum(x.startswith("EPS torque mult speed gate closed: v 4.00 m/s, min 6 m/s") for x in ml) == 1
-  assert sum(x.startswith("EPS torque mult on: code 3 (2x)") for x in ml) == 1
-  assert ml[-1].startswith("EPS torque mult off: reason low_speed")
-  i_open = next(i for i, x in enumerate(ml) if "speed gate open" in x)
-  i_on = next(i for i, x in enumerate(ml) if x.startswith("EPS torque mult on"))
-  assert i_open < i_on
