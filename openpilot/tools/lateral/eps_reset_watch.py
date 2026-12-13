@@ -393,9 +393,9 @@ class TeleStats:
     fields = {}
     for (tt, dat), m in zip(self.frames, modes, strict=True):
       d = decode_6a5_v12(dat)
-      for name, _, _ in TELE_LAYOUT[int(m)]:
+      for name, _, _ in TELE_LAYOUT.get(int(m), ()):
         fields.setdefault((int(m), name), []).append(d[name])
-      for k in ("arm", "engage", "mixen", "fresh"):
+      for k in ("arm", "engage", "mixen", "mfresh"):
         fields.setdefault((-1, k), []).append(int(d[k]))
     print("V12 fields (min / p1 / p50 / p99 / max, frames):")
     for (m, name), vals in sorted(fields.items()):

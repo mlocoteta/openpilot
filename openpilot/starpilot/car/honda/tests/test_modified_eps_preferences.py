@@ -41,11 +41,11 @@ class TestModifiedEpsPreferences(unittest.TestCase):
                                                          "tele_next"})   # no override settings
 
   def test_boost_files(self):
-    # EPS V13 boost (opendbc meps/boost.py): off unless the lever file holds 1-3; 8 m/s, A 90 deg, B 30 deg, B unarmed
+    # EPS V13 boost (opendbc meps/boost.py): off unless the lever file holds 1-3; 8 m/s, 40 deg (V13-BOOST spec), B 30 deg, B unarmed
     d = Path(self.temporary.name)
     lever, speed, angle, arm, bang = (str(d / n) for n in ("HondaEpsBoost", "HondaEpsBoostMaxSpeed", "HondaEpsBoostMaxAngle",
                                                           "HondaEpsBoostLeverBArmed", "HondaEpsBoostLeverBMaxAngle"))
-    self.assertEqual((boost_lever(lever), boost_max_speed(speed), boost_max_angle(angle)), (0, 8.0, 90.0))
+    self.assertEqual((boost_lever(lever), boost_max_speed(speed), boost_max_angle(angle)), (0, 8.0, 40.0))
     self.assertEqual((boost_b_armed(arm), boost_b_max_angle(bang)), (False, 30.0))
     for content, expected in (("1\n", True), ("0", False), ("yes", False)):
       Path(arm).write_text(content)

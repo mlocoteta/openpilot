@@ -43,7 +43,7 @@ def ssv3_latch_parsed(CP) -> bool:
 
 
 def eps_limit_diag_parsed(CP) -> bool:
-  """0x6A5 EPS_LIMIT_DIAG is parsed on an angle-interlock car whose platform DBC defines it (_meps_angle_v2.dbc)."""
+  """0x6A5 EPS_TELEMETRY (8 raw bytes) is parsed on an angle-interlock car whose platform DBC defines it (_meps_angle_v2.dbc)."""
   return EpsCalStatus(CP).enabled and EPS_LIMIT_DIAG_MSG in CANDBC(DBC[CP.carFingerprint][Bus.pt]).name_to_msg
 
 
@@ -413,7 +413,7 @@ class CarState(CarStateBase):
       pt_messages.append((EPS_CAL_STATUS_MSG, math.nan))   # optional: only switch-capable EPS builds send it
       pt_messages.append((EPS_LINEAR_ANGLE_MSG, math.nan))  # optional: only linear-angle builds (0x0C on) send it
     if eps_limit_diag_parsed(CP):
-      pt_messages.append((EPS_LIMIT_DIAG_MSG, math.nan))    # optional: only the DIAG EPS firmware sends it
+      pt_messages.append((EPS_LIMIT_DIAG_MSG, math.nan))    # optional: only the telemetry EPS firmware sends it
     if ti_qualified(CP):
       pt_messages += ti_can_messages()
     parsers = {

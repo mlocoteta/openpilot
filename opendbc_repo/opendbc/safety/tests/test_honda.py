@@ -1480,81 +1480,80 @@ class TestHondaNidecFitAngleSafety(_HondaAngleStandardTests, TestHondaNidecPcmAl
 class TestHondaNidecAccord9gAngleSafety(TestHondaNidecFitAngleSafety):
   """
     Accord 9G (T2F EPS, build 0x15) on its own profile 9: the profile rule on the Nidec alt-SCM hooks, plus 0xE4 byte 3 as
-    the EPS selector: 0xA0 | code (torque multiplier, car/honda/meps/torque_mult.py) or 0xB0 | mode (EPS V12 telemetry
-    select, modes 0-9, car/honda/meps/telemetry.py) or 0xC0 | lever (EPS V13 boost, car/honda/meps/boost.py) only on a DRIVE
-    frame while lateral is allowed, 0x00 / 0xA0 otherwise, anything else blocked. Every other profile keeps byte 3 == 0.
+    the EPS V13-BOOST selector (fork interface spec 2026-12-13): on a DRIVE frame while lateral is allowed only 0x00,
+    0xB0-0xB9 (telemetry mode select), 0xC0 (boost off) and 0xC1 (Lever A); 0xC2 / 0xC3 (Lever B) stay blocked
+    (HONDA_BOOST_LEVER_B_ALLOWED 0); 0xA0-0xA7 (raw multiplier), 0xBA-0xBF, 0xC4-0xCF and everything else blocked.
+    STANDBY or no lateral: 0x00 only. Every other profile keeps byte 3 == 0.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_ACCORD_9G]
   SAFETY_PARAM = HondaSafetyFlags.NIDEC_ALT | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  DRIVE_OK = frozenset({0x00, 0xC0, 0xC1} | {0xB0 | m for m in range(10)})
 
   def test_profile_is_9(self):
     self.assertEqual(self.PROFILE.index, 9)
 
-  def test_mult_code_on_drive_frames_with_lateral(self):
-    for b3 in [0x00] + [0xA0 | c for c in range(8)]:
+  def test_whitelist_on_drive_frames_with_lateral(self):
+    for b3 in sorted(self.DRIVE_OK):
       self._start(0, 10.)
       self.assertTrue(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))
       self.assertTrue(self._tx(self._raw_e4(self._step(10.) - 1, 0x4C, b3)), hex(b3))
 
-  def test_mult_malformed_byte3_blocked_on_drive(self):
-    for b3 in (0x01, 0x07, 0x20, 0x80, 0xA8, 0xAF, 0xBA, 0xBF, 0x90, 0x97, 0xC4, 0xCF, 0xE0, 0xE3, 0xF1, 0xFF, 0x60):
+  def test_raw_multiplier_always_blocked(self):
+    """0xA0-0xA7 bypasses every boost interlock in the firmware: never, DRIVE or STANDBY, lateral or not."""
+    for allowed in (True, False):
+      for b2 in (0x4C, 0x0D):
+        for b3 in range(0xA0, 0xA8):
+          self._start(0, 10.)
+          self.safety.set_controls_allowed(allowed)
+          self.assertFalse(self._tx(self._raw_e4(0, b2, b3)), (allowed, hex(b2), hex(b3)))
+
+  def test_lever_b_blocked(self):
+    """0xC2 / 0xC3 (Lever B x2, A+B) are not cleared: the compile-time path HONDA_BOOST_LEVER_B_ALLOWED stays off."""
+    for b3 in (0xC2, 0xC3):
       self._start(0, 10.)
       self.assertFalse(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))
 
-  def test_mult_only_1x_without_lateral_or_on_standby(self):
+  def test_reserved_selectors_blocked(self):
+    """0xBA-0xBF (no such mode) and 0xC4-0xCF (the firmware masks d3 & 3: 0xC5 = Lever A, 0xC7 = both) are blocked."""
+    for b3 in list(range(0xBA, 0xC0)) + list(range(0xC4, 0xD0)):
+      self._start(0, 10.)
+      self.assertFalse(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))
+
+  def test_malformed_byte3_blocked_on_drive(self):
+    for b3 in (0x01, 0x07, 0x20, 0x80, 0xA8, 0xAF, 0x90, 0x97, 0xD0, 0xE0, 0xE3, 0xF1, 0xFF, 0x60):
+      self._start(0, 10.)
+      self.assertFalse(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))
+
+  def test_only_zero_without_lateral_or_on_standby(self):
     for allowed in (False, True):
       self._start(0, 10.)
       self.safety.set_controls_allowed(allowed)
-      for b3 in (0x00, 0xA0):
-        self.assertTrue(self._tx(self._raw_e4(0, 0x0D, b3)), (allowed, hex(b3)))
-      for b3 in [0xA0 | c for c in range(1, 8)] + [0xB0 | m for m in range(10)] + [0xC0 | lv for lv in range(4)] + [0x01, 0xA8, 0xBA, 0xF1]:
+      self.assertTrue(self._tx(self._raw_e4(0, 0x0D, 0x00)), allowed)
+      for b3 in [0xA0 | c for c in range(8)] + [0xB0 | m for m in range(10)] + [0xC0 | lv for lv in range(4)] + [0x01, 0xA8, 0xBA, 0xF1]:
         self.assertFalse(self._tx(self._raw_e4(0, 0x0D, b3)), (allowed, hex(b3)))
     self.safety.set_controls_allowed(False)
-    for b3 in (0x00, 0xA0, 0xA3, 0xA7, 0xB0, 0xB1, 0xB7, 0xB9, 0xC0, 0xC3):
+    for b3 in (0x00, 0xA0, 0xA3, 0xA7, 0xB0, 0xB1, 0xB7, 0xB8, 0xB9, 0xC0, 0xC1, 0xC3):
       self.assertFalse(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))         # no DRIVE frame at all without lateral
 
-  def test_tele_mode_on_drive_frames_with_lateral(self):
-    for b3 in [0xB0 | m for m in range(10)]:
-      self._start(0, 10.)
-      self.assertTrue(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))
-      self.assertTrue(self._tx(self._raw_e4(self._step(10.) - 1, 0x4C, b3)), hex(b3))
-
   def test_byte3_allow_list_exhaustive(self):
-    """All 256 byte-3 values: DRIVE with lateral takes exactly {0x00, 0xA0-0xA7, 0xB0-0xB9, 0xC0-0xC3}; STANDBY exactly
-    {0x00, 0xA0}."""
-    drive_ok = {0x00} | {0xA0 | c for c in range(8)} | {0xB0 | m for m in range(10)} | {0xC0 | lv for lv in range(4)}
+    """All 256 byte-3 values: DRIVE with lateral takes exactly {0x00, 0xB0-0xB9, 0xC0, 0xC1}; STANDBY exactly {0x00}; no
+    DRIVE frame passes without lateral."""
     for b3 in range(256):
       self._start(0, 10.)
-      self.assertEqual(self._tx(self._raw_e4(0, 0x4C, b3)), b3 in drive_ok, hex(b3))
+      self.assertEqual(self._tx(self._raw_e4(0, 0x4C, b3)), b3 in self.DRIVE_OK, hex(b3))
       self._start(0, 10.)
-      self.assertEqual(self._tx(self._raw_e4(0, 0x0D, b3)), b3 in (0x00, 0xA0), hex(b3))
-
-  def test_tele_mode_does_not_relax_the_angle_rule(self):
-    self._start(0, 20.)
-    step = self._step(20.)
-    self.assertTrue(self._tx(self._raw_e4(0, 0x4C, 0xB1)))
-    self.assertFalse(self._tx(self._raw_e4(3 * step + 1, 0x4C, 0xB1)))
-    self.assertFalse(self._tx(self._raw_e4(self._lim(20.) + 10, 0x4C, 0xB7)))
-
-  def test_boost_byte_on_drive_frames_with_lateral(self):
-    for b3 in [0xC0 | lv for lv in range(4)]:
+      self.assertEqual(self._tx(self._raw_e4(0, 0x0D, b3)), b3 == 0x00, hex(b3))
       self._start(0, 10.)
+      self.safety.set_controls_allowed(False)
+      self.assertEqual(self._tx(self._raw_e4(0, 0x0D, b3)), b3 == 0x00, hex(b3))
+
+  def test_selector_does_not_relax_the_angle_rule(self):
+    for b3 in (0xB1, 0xB8, 0xB9, 0xC0, 0xC1):
+      self._start(0, 20.)
+      step = self._step(20.)
       self.assertTrue(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))
-      self.assertTrue(self._tx(self._raw_e4(self._step(10.) - 1, 0x4C, b3)), hex(b3))
-
-  def test_boost_byte_does_not_relax_the_angle_rule(self):
-    self._start(0, 20.)
-    step = self._step(20.)
-    self.assertTrue(self._tx(self._raw_e4(0, 0x4C, 0xC3)))
-    self.assertFalse(self._tx(self._raw_e4(3 * step + 1, 0x4C, 0xC3)))
-    self.assertFalse(self._tx(self._raw_e4(self._lim(20.) + 10, 0x4C, 0xC1)))
-
-  def test_mult_code_does_not_relax_the_angle_rule(self):
-    self._start(0, 20.)
-    step = self._step(20.)
-    self.assertTrue(self._tx(self._raw_e4(0, 0x4C, 0xA7)))
-    self.assertFalse(self._tx(self._raw_e4(3 * step + 1, 0x4C, 0xA7)))      # over one jerk step, code or not
-    self.assertFalse(self._tx(self._raw_e4(self._lim(20.) + 10, 0x4C, 0xA7)))
+      self.assertFalse(self._tx(self._raw_e4(3 * step + 1, 0x4C, b3)), hex(b3))   # over one jerk step, selector or not
+      self.assertFalse(self._tx(self._raw_e4(self._lim(20.) + 10, 0x4C, b3)), hex(b3))
 
   def test_other_profiles_keep_byte3_zero(self):
     for profile in (ANGLE_PROFILES[HONDA_CAR.HONDA_FIT], ANGLE_PROFILES[HONDA_CAR.ACURA_RDX_3G]):

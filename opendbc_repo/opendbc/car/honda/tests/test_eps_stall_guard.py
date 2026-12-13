@@ -151,19 +151,21 @@ def test_dwell_cap_lifts_once_the_capped_wheel_follows_and_returns_on_a_stall():
 # --- 0x6A5 arm decode ---
 
 class DiagCp:
+  """A CANParser stand-in for 0x6A5 EPS_TELEMETRY (8 raw bytes; only B7 varies here)."""
   def __init__(self):
     self.t = 0
-    self.ts_nanos = {"EPS_LIMIT_DIAG": {"FRAME_COUNTER": 0}}
-    self.vl = {"EPS_LIMIT_DIAG": {"DELIVERED_TORQUE": 0, "IQ_PEAK": 0, "EC2A_PEAK": 0, "FAULT_CODE": 0, "FRAME_COUNTER": 0,
-                                  "LIMIT_OVERLOAD": 0, "LIMIT_DIVERGENCE": 0, "LIMIT_SATURATION": 0, "LIMIT_FAULT": 0}}
-    self.vl_all = {"EPS_LIMIT_DIAG": {"FRAME_COUNTER": []}}
+    self.ts_nanos = {"EPS_TELEMETRY": {"B7": 0}}
+    self.vl = {"EPS_TELEMETRY": {f"B{i}": 0 for i in range(8)}}
+    self.vl_all = {"EPS_TELEMETRY": {f"B{i}": [] for i in range(8)}}
 
   def push(self, b7s):
     if b7s:
       self.t += 10_000_000
-      self.ts_nanos["EPS_LIMIT_DIAG"]["FRAME_COUNTER"] = self.t
-      self.vl["EPS_LIMIT_DIAG"]["FRAME_COUNTER"] = b7s[-1]
-    self.vl_all["EPS_LIMIT_DIAG"]["FRAME_COUNTER"] = list(b7s)
+      self.ts_nanos["EPS_TELEMETRY"]["B7"] = self.t
+      self.vl["EPS_TELEMETRY"]["B7"] = b7s[-1]
+    for i in range(7):
+      self.vl_all["EPS_TELEMETRY"][f"B{i}"] = [0] * len(b7s)
+    self.vl_all["EPS_TELEMETRY"]["B7"] = list(b7s)
 
 
 def test_arm_from_a_v12_tag_stream():

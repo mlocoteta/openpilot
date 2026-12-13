@@ -1,13 +1,16 @@
-"""EPS firmware V12 debug telemetry (T2F Accord, angle mode): the 0xE4 byte-3 selector, the 0x6A5 mode decode, the per-drive
-mode choice, and the burst / re-burst state machine CarController runs. Spec: analysis-2017accord
-notes/HANDOFF-2026-12-10-v12-CLOSEOUT.md (dash rwd 6ab5aa84..., plus fc8453e0...).
+"""EPS firmware V12/V13 telemetry (T2F Accord, angle mode): the 0xE4 byte-3 mode select, the 0x6A5 decode, the per-drive
+mode choice, and the re-select rule CarController runs. Specs: analysis-2017accord notes/HANDOFF-2026-12-10-v12-CLOSEOUT.md
+(V12) and the V13-BOOST fork interface spec 2026-12-13 (authoritative where they differ).
 
-0xE4 byte 3 on V12 (three disjoint guards; the packer's Honda checksum covers byte 3, the counter keeps advancing):
-  0x00         release the multiplier to true 1x (STAGED_CODE = 0, FRESH = 0); does NOT reset the telemetry mode
-  0xA0 | code  multiplier code (meps/torque_mult.py), sent continuously to hold a factor
-  0xB0 | mode  telemetry mode select, BURST ONLY: BURST_FRAMES frames, then back to 0x00 / 0xA0 | code. A continuous 0xB0
-               stream refreshes FRESH and would keep a stale multiplier alive, so a burst is never longer and never more
-               often than REBURST_GAP_S.
+0xE4 byte 3 (V13-BOOST fork interface spec 2026-12-13, analysis-2017accord specs/openpilot-V13-BOOST-fork-interface-
+2026-12-13.md; the packer's Honda checksum covers byte 3, the counter keeps advancing): one value per frame, picked by
+CarController's priority scheduler (meps/boost.py schedule_byte3):
+  1. 0xB0 | mode  when the 0x6A5 tag's mode differs from the wanted mode, at most once per RESELECT_GAP_S (TeleSelect below).
+                  Latched in the EPS until an EPS reset (which drops it to mode 0); a select frame does not interrupt a boost
+  2. 0xC0 | lever the boost stream while it is wanted and its gates pass (meps/boost.py)
+  3. 0xC0         for CLEAR_FRAMES frames after the boost ends (0x00 is NOT boost-off)
+  4. 0x00         stock
+The raw multiplier 0xA0 | code (meps/torque_mult.py) is never sent: it bypasses every boost interlock and panda blocks it.
 V11 ignores 0xB0 | mode (its guard is (byte 3 & 0xF8) == 0xA0), so a V11 EPS just never shows the mode in its tag.
 
 EPS firmware V13 (analysis-2017accord notes/HANDOFF-2026-12-12-v13-flash-gate.md, builds/build_v13_rstdisc_mode8_t2f.py and
@@ -16,18 +19,19 @@ build_v13_boost_t2f.py) widens the selector guard to (byte 3 & 0xF0) == 0xB0, mo
   mode 9 BOOST    the boost view (BOOST_REQ, BOOST_EFF, BOOST_STATE, the multiplier code in force, the hold limiter 0x6b64,
                   the multiplier FRESH countdown); only the V13-BOOST image has it (meps/boost.py)
 The B7 tag carries the mode's high bit in bit 7: mode = (b7 & 7) | (b7 >> 7) << 3 (modes 0-7 keep bit 7 = 0, the V12 tag).
-A V12 EPS does not take 0xB8 / 0xB9 (its tag never confirms; TeleSelect gives up after MAX_REBURSTS).
+A V12 EPS does not take 0xB8 / 0xB9 (its tag never confirms: TeleSelect keeps one select per 100 ms, harmless there).
 
-0x6A5 on V12 (src 0, ~246 Hz): read B7 first. B7 = mode | arm << 3 | engage << 4 | mixen << 5 | (FRESH > 0) << 6, where bits
-2:0 are TELE_MODE (on V11 they were the live multiplier code; on V12 the live code is mode 7 B0). 16-bit fields are hi byte
-first; a rare +-256 "tear" is possible (the EPS writes hi and lo separately). An EPS reset zeroes TELE_MODE, so the tag snaps
-to mode 0: CarController re-bursts the selected mode when the tag disagrees.
+0x6A5 (src 0, ~246 Hz, no checksum; meps/limit_diag.py keeps the 8 raw bytes, the DBC has no fields): read B7 first.
+  mode = (b7 & 7) | ((b7 >> 7) & 1) << 3, arm = (b7 >> 3) & 1 (anti-stall cutter armed), engage = (b7 >> 4) & 1,
+  mixen = (b7 >> 5) & 1, mfresh = (b7 >> 6) & 1. 16-bit fields are high byte first; a rare +-256 "tear" is possible (the EPS
+writes hi and lo separately). An EPS reset zeroes the mode, so the tag snaps to mode 0: TeleSelect re-selects on the very
+first 0x6A5 frame that shows it (mode 8's reset-cause bytes must be read right after the reset).
 
 Per drive (openpilot side, starpilot/car/honda/modified_eps.py, once per card start = once per onroad start):
   /data/HondaEpsTeleMode   "0".."9": that mode on every drive (wins over the cycle); 8 / 9 need EPS V13
   /data/HondaEpsTeleCycle  present: CYCLE_ORDER[i], i read from /data/HondaEpsTeleMode.next (absent / invalid = 0), then
                            i + 1 written back, so the next onroad start uses the next mode
-  neither                  mode 0 (HEADROOM, the V11 frame), one initial burst per drive and no re-bursts
+  neither                  mode 0 (HEADROOM, the EPS's power-on mode): a select only when the tag shows another mode
 """
 from opendbc.car import DT_CTRL
 
@@ -44,18 +48,15 @@ MODE_NAMES = {0: "HEADROOM", 1: "INNER", 2: "MIXIN", 3: "CLAMPS", 4: "PIDTERMS",
 # then its probes 0 (headroom / demand), 6 (serial vs 0xE4 source), 7 (Vq + live code), 3 / 5 (clamp rails / chatter), then
 # the two it does not name (2 mix inputs, 4 PID terms)
 # Modes 8 and 9 are pin-only (/data/HondaEpsTeleMode = 8 / 9), not in the cycle: both exist only on V13 (on V12 the tag never
-# confirms and the drive would burn its re-bursts), mode 8 is a targeted reset-cause drive and mode 9 only reads anything with
+# confirms), mode 8 is a targeted reset-cause drive and mode 9 only reads anything with
 # the boost enabled (meps/boost.py), so cycling them would spend two of every ten drives on empty views.
 CYCLE_ORDER = (1, 0, 6, 7, 3, 5, 2, 4)
 
 SRC_DEFAULT, SRC_FIXED, SRC_CYCLE = "default", "fixed", "cycle"
 
-BURST_FRAMES = 4          # 3-5 per the closeout
-REBURST_GAP_S = 1.0       # at most one burst per second
-TAG_MISMATCH_S = 0.25     # the tag must disagree this long (fresh frames, DRIVE) before a re-burst
-TAG_STALE_S = 0.1         # no new 0x6A5 for this long: the tag is unknown, no re-burst
-MAX_REBURSTS = 30         # per drive; then give up (a V11 EPS never shows the mode)
-TAG_LOG_GAP_S = 1.0
+RESELECT_GAP_S = 0.1      # at most one mode-select frame per ~100 ms (spec)
+TAG_STALE_S = 0.1         # no new 0x6A5 for this long: the tag is unknown, no re-select
+SELECT_LOG_GAP_S = 5.0    # select log lines while the tag keeps disagreeing (a V12 EPS never shows mode 8 / 9)
 
 
 def parse_mode(text: str | None) -> int | None:
@@ -104,7 +105,7 @@ def tag_mode(b7: int) -> int:
 
 def tag(b7: int) -> dict:
   b7 = int(b7)
-  return dict(mode=tag_mode(b7), arm=bool(b7 & 0x08), engage=bool(b7 & 0x10), mixen=bool(b7 & 0x20), fresh=bool(b7 & 0x40))
+  return dict(mode=tag_mode(b7), arm=bool(b7 & 0x08), engage=bool(b7 & 0x10), mixen=bool(b7 & 0x20), mfresh=bool(b7 & 0x40))
 
 
 def _s16(d, i):
@@ -131,12 +132,14 @@ LAYOUT = {
   6: (("driver", "s16", 0), ("serial", "s16", 2), ("clamped", "s16", 4), ("engaged", "s8", 6)),
   7: (("staged_code", "u8", 0), ("fresh_count", "u8", 1), ("vq", "s16", 2), ("engage_cell", "u8", 4),
       ("placeholder_src_flag", "u8", 5), ("placeholder_debounce", "u8", 6)),
-  # V13 mode 8 RSTDISC (build_v13_rstdisc_mode8_t2f.py row 8: gp+0x50CD 58B5 4D63 4928 567B 567A 67C4)
-  8: (("debounce", "u8", 0), ("r3_flag", "u8", 1), ("kick_disable", "u8", 2), ("tick_lo", "u8", 3), ("supply", "u16", 4),
-      ("brownout", "u8", 6)),
-  # V13-BOOST mode 9 BOOST (build_v13_boost_t2f.py row 9: gp+0x6BB4 6BB7 6BB8 6BAD 6B65 6B64 6BAE)
-  9: (("boost_req", "u8", 0), ("boost_eff", "u8", 1), ("boost_state", "u8", 2), ("staged_code", "u8", 3),
-      ("hold_limit", "u16", 4), ("mult_fresh", "u8", 6)),
+  # V13 mode 8 RSTDISC, log only (spec): B0 undervoltage debounce 0-3, B1 R3 trip flag, B2 watchdog-kick-disable, B3 tick
+  # low byte (frozen = the ISR hung), B4:B5 supply ADC, B6 brown-out counter (non-zero right after a reset = soft R3/DTC
+  # reset, zero = hard reset)
+  8: (("uv_debounce", "u8", 0), ("r3_trip", "u8", 1), ("wdt_kick_disable", "u8", 2), ("tick_lo", "u8", 3),
+      ("supply_adc", "u16", 4), ("brownout", "u8", 6)),
+  # V13-BOOST mode 9 BOOST (spec): B0 REQ (what the EPS heard), B1 EFF (what is active), B2 REQ | EFF << 2, B3 MULT (3 = x2
+  # applied), B4:B5 the 0x6b64 derate counter (s16), B6 multiplier freshness
+  9: (("req", "u8", 0), ("eff", "u8", 1), ("state", "u8", 2), ("mult", "u8", 3), ("derate", "s16", 4), ("mfresh_count", "u8", 6)),
 }
 _READ = {"s16": _s16, "u16": _u16, "s8": _s8, "u8": lambda d, i: d[i]}
 
@@ -146,41 +149,51 @@ def decode_6a5_v12(dat) -> dict:
   if len(dat) != 8:
     raise ValueError(f"0x6A5 is 8 bytes, got {len(dat)}")
   out = tag(dat[7])
-  for name, kind, off in LAYOUT[out["mode"]]:
+  for name, kind, off in LAYOUT.get(out["mode"], ()):   # 10-15: no layout (the firmware clamps a mode > 9 to 0)
     out[name] = _READ[kind](dat, off)
   if out["mode"] == 7:
     out["code"] = out["staged_code"] & 0x7
   elif out["mode"] == 9:
-    out["code"] = out["staged_code"] & 0x7
-    out["req_a"], out["req_b"] = bool(out["boost_req"] & 1), bool(out["boost_req"] & 2)
-    out["eff_a"], out["eff_b"] = bool(out["boost_eff"] & 1), bool(out["boost_eff"] & 2)
+    out["derate_torque"] = derate_torque(out["derate"])
   return out
 
 
-class TeleSelect:
-  """Per frame, after the torque multiplier's commit: whether this frame's byte 3 is a telemetry select (0xB0 | mode).
+DERATE_FULL = 0x7FFF        # counter at full authority -> 3839
+DERATE_FLOOR = 0x12AC       # counter at the floor -> 1996
 
-  step(drive, ready, b7, b7_new) -> the byte 3 to send instead of the multiplier byte, or None.
-    drive  this frame goes out as DRIVE (bursts only ride DRIVE frames: the EPS parses them, and the SSV3 board has latched)
-    ready  the SSV3 angle latch is confirmed (meps/ssv3_latch.py), so the board no longer needs byte 3 = 0x00
-    b7     the latest 0x6A5 B7 (None: no 0x6A5 seen), b7_new: a new 0x6A5 arrived since the last frame
-  The initial burst goes out on the first ready DRIVE frame of the drive. Afterwards (fixed / cycle source only) a tag that
-  disagrees with the mode for TAG_MISMATCH_S of fresh DRIVE frames triggers a re-burst, at most every REBURST_GAP_S and
-  MAX_REBURSTS per drive. Log lines are queued on `logs` for CarController to send through carlog."""
+
+def derate_ceiling(c: int) -> int:
+  """The 0x6b64 derate counter -> the held-turn ceiling: min(0x5447, 0x24eb + ((c * 0x5eba) >> 16))."""
+  return min(0x5447, 0x24EB + ((int(c) * 0x5EBA) >> 16))
+
+
+def derate_torque(c: int) -> int:
+  """The derate counter -> the torque the ceiling allows: ceiling * 0x2d90 >> 16 (3839 at 0x7fff, 1996 at 0x12ac)."""
+  return (derate_ceiling(c) * 0x2D90) >> 16
+
+
+class TeleSelect:
+  """The telemetry mode select, per frame, highest priority in the byte-3 scheduler (meps/boost.py schedule_byte3).
+
+  step(drive, ready, b7, b7_new, tag_valid) -> 0xB0 | mode to send this frame, or None.
+    drive      this frame goes out as DRIVE (panda allows a select only there, with lateral allowed)
+    ready      the SSV3 angle latch is confirmed (meps/ssv3_latch.py), so the board no longer needs byte 3 = 0x00
+    b7         the latest 0x6A5 B7 (None: no 0x6A5 seen); b7_new: a new 0x6A5 arrived since the last frame
+    tag_valid  B7 is a V12/V13 tag, not the DIAG build's rolling counter (meps/limit_diag.EpsLimitDiag.tag_layout)
+  Rule (spec): when the fresh tag's mode differs from the wanted mode, send 0xB0 | mode, at most once per RESELECT_GAP_S.
+  With no tag yet, one initial select goes out (mode != 0 only: mode 0 is the EPS's own power-on mode). After an EPS reset
+  the tag drops to mode 0 and the very next ready DRIVE frame re-selects (the last select is long past). Log lines are
+  queued on `logs`."""
   def __init__(self, mode: int = 0, source: str = SRC_DEFAULT):
     self.mode = valid_mode(mode)
     self.source = source
-    self.burst_left = 0
-    self.bursts = 0
-    self.rebursts = 0
+    self.selects = 0
     self.initial_done = False
     self.confirmed = False
-    self.gave_up = False
-    self.since_burst_s = 1e9
-    self.mismatch_s = 0.0
+    self.since_select_s = 1e9
     self.stale_s = 1e9
     self.tag_mode = None
-    self.tag_log_s = 1e9
+    self.select_log_s = 1e9
     self.logs: list[str] = []
 
   def configure(self, mode: int, source: str) -> None:
@@ -188,61 +201,42 @@ class TeleSelect:
     if (valid_mode(mode), source) != (self.mode, self.source):
       self.__init__(mode, source)
 
-  def _start_burst(self, reason: str) -> None:
-    self.burst_left = BURST_FRAMES
-    self.bursts += 1
-    self.since_burst_s = 0.0
-    self.mismatch_s = 0.0
-    tag_txt = "none" if self.tag_mode is None else str(self.tag_mode)
-    self.logs.append(f"EPS tele burst: mode {self.mode} ({MODE_NAMES[self.mode]}), {reason}, tag mode {tag_txt}, "
-                     f"bursts {self.bursts}, rebursts {self.rebursts}")
+  @property
+  def tag_fresh(self) -> bool:
+    return self.tag_mode is not None and self.stale_s <= TAG_STALE_S + 1e-9
 
-  def step(self, drive: bool, ready: bool, b7: int | None, b7_new: bool) -> int | None:
-    self.since_burst_s += DT_CTRL
-    self.tag_log_s += DT_CTRL
-    if b7_new and b7 is not None:
+  def step(self, drive: bool, ready: bool, b7: int | None, b7_new: bool, tag_valid: bool = True) -> int | None:
+    self.since_select_s += DT_CTRL
+    self.select_log_s += DT_CTRL
+    if b7_new and b7 is not None and tag_valid:
       self.stale_s = 0.0
       m = tag_mode(b7)
-      if m != self.tag_mode and self.tag_log_s >= TAG_LOG_GAP_S:
-        self.tag_log_s = 0.0
-        self.logs.append(f"EPS tele tag: mode {m}, selected {self.mode} ({MODE_NAMES[self.mode]}), source {self.source}")
+      if m != self.tag_mode:
+        if self.confirmed and m != self.mode:
+          self.logs.append(f"EPS tele tag: mode {m} (selected {self.mode}, {MODE_NAMES[self.mode]}): EPS reset? re-selecting")
+          self.confirmed = False
       self.tag_mode = m
-      if m == self.mode and self.initial_done and not self.confirmed:
+      if m == self.mode and not self.confirmed and self.selects:
         self.confirmed = True
-        self.logs.append(f"EPS tele mode confirmed: tag mode {m} ({MODE_NAMES[m]}) after {self.since_burst_s:.2f} s")
+        self.logs.append(f"EPS tele mode confirmed: tag mode {m} ({MODE_NAMES[m]}) {self.since_select_s:.2f} s after select "
+                         f"{self.selects}")
     else:
       self.stale_s += DT_CTRL
 
-    if self.burst_left > 0:
-      if drive:
-        self.burst_left -= 1
-        return tele_byte3(self.mode)
-      self.burst_left = 0   # disengaged mid-burst: cut it short; the tag check decides whether to repeat it
-      return None
     if not (drive and ready):
-      self.mismatch_s = 0.0
       return None
-    if not self.initial_done:
-      self.initial_done = True
-      self._start_burst("initial")
-      self.burst_left -= 1
-      return tele_byte3(self.mode)
-    if self.source == SRC_DEFAULT or self.gave_up:
-      return None
-    fresh = self.tag_mode is not None and self.stale_s <= TAG_STALE_S
-    if fresh and self.tag_mode != self.mode:
-      self.mismatch_s += DT_CTRL
+    if self.tag_fresh:
+      self.initial_done = True       # a tag was seen: no blind initial select is needed any more
+      want = self.tag_mode != self.mode
     else:
-      self.mismatch_s = 0.0
-    if self.mismatch_s >= TAG_MISMATCH_S - 1e-6 and self.since_burst_s >= REBURST_GAP_S - 1e-6:
-      if self.rebursts >= MAX_REBURSTS:
-        self.gave_up = True
-        self.logs.append(f"EPS tele mode: giving up after {self.rebursts} rebursts, tag stays mode {self.tag_mode} "
-                         f"(selected {self.mode}; V11 EPS?)")
-        return None
-      self.rebursts += 1
-      self.confirmed = False
-      self._start_burst("reburst")
-      self.burst_left -= 1
-      return tele_byte3(self.mode)
-    return None
+      want = not self.initial_done and self.mode != 0
+    if not want or self.since_select_s < RESELECT_GAP_S - 1e-6:
+      return None
+    self.initial_done = True
+    self.selects += 1
+    self.since_select_s = 0.0
+    if self.select_log_s >= SELECT_LOG_GAP_S - 1e-6 or self.selects == 1:
+      self.select_log_s = 0.0
+      tag_txt = str(self.tag_mode) if self.tag_fresh else "none"
+      self.logs.append(f"EPS tele select: mode {self.mode} ({MODE_NAMES[self.mode]}), tag mode {tag_txt}, selects {self.selects}")
+    return tele_byte3(self.mode)
