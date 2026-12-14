@@ -51,9 +51,13 @@ class ModifiedEpsSettings:
   boost_max_angle: float = BOOST_DEFAULT_MAX_ANGLE  # /data/HondaEpsBoostMaxAngle (deg): Lever A only at or below this |angle|
   boost_b_armed: bool = False            # /data/HondaEpsBoostLeverBArmed ("1"): Lever B allowed; else levers 2 / 3 run as A
   boost_b_max_angle: float = BOOST_DEFAULT_B_MAX_ANGLE  # /data/HondaEpsBoostLeverBMaxAngle (deg): Lever B's angle limit
-  tele_mode: int = 0                     # EPS V12/V13 0x6A5 telemetry mode for this drive (meps/telemetry.py), 0-9 (8, 9: V13)
+  tele_mode: int = 0                     # EPS V12-V15 0x6A5 telemetry mode for this drive (meps/telemetry.py), 0-11 (8, 9: V13; 10, 11: V15)
   tele_source: str = "default"           # "fixed" (/data/HondaEpsTeleMode), "cycle" (/data/HondaEpsTeleCycle) or "default"
   tele_next: int | None = None           # cycle only: the mode the next drive will use
+  stuck_backoff: bool = True             # /data/HondaEpsStuckBackoff ("0" = off): T2F Accord V15 stuck-wheel back-off (meps/v15.py)
+  arm_drop: bool = True                  # /data/HondaEpsArmDrop ("0" = off): T2F Accord V15 arm-chatter request drop (meps/v15.py)
+  zero_speed: bool = False               # /data/HondaEpsZeroSpeed ("1" = on): T2F Accord steers down to 0 (no Min Steer Speed
+                                         # gate, no 3 mph HUD gate); OFF until a 0-speed EPS build is confirmed on the car
 
 
 DEFAULT_SETTINGS = ModifiedEpsSettings()

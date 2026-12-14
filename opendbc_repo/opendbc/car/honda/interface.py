@@ -300,6 +300,13 @@ class CarInterface(CarInterfaceBase):
 
     return ret
 
+  def update(self, can_packets):
+    # T2F Accord: log every UDS / diagnostic frame on the bus and who sent it (meps/v15.DiagWatch); log only
+    diag_watch = getattr(self.CS, 'diag_watch', None)
+    if diag_watch is not None and diag_watch.enabled:
+      diag_watch.scan(can_packets)
+    return super().update(can_packets)
+
   @staticmethod
   def init(CP, can_recv, can_send, communication_control=None):
     if CP.flags & HondaFlags.BOSCH and not (CP.flags & HondaFlags.BOSCH_RADARLESS) and CP.openpilotLongitudinalControl:

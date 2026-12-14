@@ -123,13 +123,14 @@ static int honda_nidec_brake(const CANPacket_t *msg) {
 //    only as STANDBY (0x0D with a zero target); byte 3 always 0, except the T2F Accord's torque multiplier byte below
 //  - T2F Accord (profile 9) only: byte 3 is the EPS V13-BOOST selector (fork interface spec 2026-12-13, rwd-xray
 //    analysis-2017accord specs/openpilot-V13-BOOST-fork-interface-2026-12-13.md). Allowed only on a DRIVE frame while
-//    lateral is allowed: 0x00 (stock), 0xB0-0xB9 (telemetry mode 0-9 select, car/honda/meps/telemetry.py), 0xC0 (boost off)
+//    lateral is allowed: 0x00 (stock), 0xB0-0xBB (telemetry mode 0-11 select, car/honda/meps/telemetry.py; 0xBA / 0xBB are
+//    the EPS V15-CHOPSRC read-only modes 10 / 11, desktop df87ac34 2026-12-14), 0xC0 (boost off)
 //    and 0xC1 (boost Lever A, car/honda/meps/boost.py). 0xC2 / 0xC3 (Lever B x2, A+B) sit behind
 //    HONDA_BOOST_LEVER_B_ALLOWED, which stays 0 until the firmware owner clears Lever B. Always blocked: 0xA0-0xA7 (the raw
-//    multiplier, bypasses every boost interlock), 0xBA-0xBF, 0xC4-0xCF (the firmware takes d3 & 3: 0xC5 = Lever A, 0xC7 =
+//    multiplier, bypasses every boost interlock), 0xBC-0xBF, 0xC4-0xCF (the firmware takes d3 & 3: 0xC5 = Lever A, 0xC7 =
 //    both) and everything else. A STANDBY frame (0x0D, zero target), lateral allowed or not, may carry 0x00 or a
-//    telemetry select 0xB0-0xB9 only (V14-NOSTALL handoff 2026-12-14: the EPS's 0xE4 hook reads byte 3 on every frame
-//    that passes DLC + counter + checksum and a 0xB0-0xB9 byte only picks the 0x6A5 view, so mode 8 can be selected at
+//    telemetry select 0xB0-0xBB only (V14-NOSTALL handoff 2026-12-14: the EPS's 0xE4 hook reads byte 3 on every frame
+//    that passes DLC + counter + checksum and a 0xB0-0xBB byte only picks the 0x6A5 view, so mode 8 can be selected at
 //    drive start and right after an EPS reset while openpilot is not steering); 0xA0-0xA7 and 0xC0-0xCF stay blocked
 //    there. Any other non-steering frame: byte 3 must be 0x00. Every other profile keeps byte 3 == 0.
 //  - steering needs a measured angle (0x14A, an RX check in this mode) no older than 50 ms
@@ -331,10 +332,10 @@ static void honda_angle_optional_rx(const CANPacket_t *msg) {
   }
 }
 
-// T2F Accord 0xE4 byte 3 on a DRIVE frame with lateral allowed: 0x00, 0xB0-0xB9, 0xC0, 0xC1 (+ 0xC2 / 0xC3 only with
-// HONDA_BOOST_LEVER_B_ALLOWED). Nothing else, in particular never 0xA0-0xA7, 0xBA-0xBF or 0xC4-0xCF.
+// T2F Accord 0xE4 byte 3 on a DRIVE frame with lateral allowed: 0x00, 0xB0-0xBB, 0xC0, 0xC1 (+ 0xC2 / 0xC3 only with
+// HONDA_BOOST_LEVER_B_ALLOWED). Nothing else, in particular never 0xA0-0xA7, 0xBC-0xBF or 0xC4-0xCF.
 static bool honda_accord_byte3_ok(uint8_t b3) {
-  bool ok = (b3 == 0x00U) || ((b3 >= 0xB0U) && (b3 <= 0xB9U)) || (b3 == 0xC0U) || (b3 == 0xC1U);
+  bool ok = (b3 == 0x00U) || ((b3 >= 0xB0U) && (b3 <= 0xBBU)) || (b3 == 0xC0U) || (b3 == 0xC1U);
 #if HONDA_BOOST_LEVER_B_ALLOWED
   ok = ok || (b3 == 0xC2U) || (b3 == 0xC3U);
 #endif
@@ -342,9 +343,9 @@ static bool honda_accord_byte3_ok(uint8_t b3) {
 }
 
 // T2F Accord 0xE4 byte 3 on a STANDBY frame (0x0D, zero target), lateral allowed or not: 0x00 or a telemetry mode select
-// 0xB0-0xB9. Never the multiplier (0xA0-0xA7) or a boost byte (0xC0-0xCF).
+// 0xB0-0xBB. Never the multiplier (0xA0-0xA7) or a boost byte (0xC0-0xCF).
 static bool honda_accord_standby_byte3_ok(uint8_t b3) {
-  return (b3 == 0x00U) || ((b3 >= 0xB0U) && (b3 <= 0xB9U));
+  return (b3 == 0x00U) || ((b3 >= 0xB0U) && (b3 <= 0xBBU));
 }
 
 // real-time rate limit: the standard angle brands' window (lateral.h rt_angle_rate_limit_check): at most
@@ -382,7 +383,7 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
   const bool lateral = lateral_controls_allowed() || grace;
   bool violation = false;
   if (honda_angle_profile == HONDA_ANGLE_PROFILE_ACCORD_9G) {
-    // EPS V13-BOOST selector: the whitelist on a DRIVE frame while lateral is allowed, 0x00 / 0xB0-0xB9 on STANDBY,
+    // EPS V13-BOOST selector: the whitelist on a DRIVE frame while lateral is allowed, 0x00 / 0xB0-0xBB on STANDBY,
     // else 0x00
     if (lateral && steering) {
       violation |= !honda_accord_byte3_ok(b3);

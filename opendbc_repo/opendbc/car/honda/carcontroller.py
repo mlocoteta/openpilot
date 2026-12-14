@@ -15,6 +15,7 @@ from opendbc.car.honda.meps.dwell_limit import LOG_EVERY_S as DWELL_LOG_EVERY_S,
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, LOG_EVERY_S as MULT_LOG_EVERY_S, TorqueMult
 from opendbc.car.honda.meps.telemetry import MODE_NAMES as TELE_MODE_NAMES, TeleSelect, decode_6a5_v12, tag_mode as tele_tag_mode
 from opendbc.car.honda.meps.boost import Boost, Mode9Monitor, schedule_byte3
+from opendbc.car.honda.meps.v15 import ArmDrop, Byte3Log, CapLog, EngageLog, Mode10Monitor, StuckBackoff
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -34,6 +35,7 @@ from opendbc.car.vehicle_model import VehicleModel
 # STEER_STATUS values panda's stock-AOL policy steers on (honda_stock_aol.h eps_lateral, non-TJA); any other withdraws lateral
 EPS_STATUS_LATERAL_OK = (0, 3, 4)
 B7_LOG_EVERY_S = 30.0   # 0x6A5 B7 arm / engage counts, one carlog line per this long
+RESTART_DEG = 5.0       # override release: the sent angle this far from the wheel -> one STANDBY frame, restart from the wheel
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 LongCtrlState = structs.CarControl.Actuators.LongControlState
@@ -173,6 +175,21 @@ class CarController(CarControllerBase):
     # same car: the anti-stall arm guard (meps/stall_guard.py), on unless /data/HondaEpsStallGuard is "0"
     self.stall_guard = StallGuard() if self.dwell_limiter is not None else None
     self.angle_sender = AngleModeSender(angle_profile(CP), self.dwell_limiter, self.stall_guard) if angle_mode(CP) else None
+    # same car, V15 fork side (meps/v15.py, 2026-12-14): stuck-wheel back-off, arm-chatter request drop, clean restart after
+    # an override, engage / effort-cap / byte-3 / mode-10-11 logs. The EPS-silence and diag-traffic watches live in CarState.
+    self.v15 = self.dwell_limiter is not None and self.angle_sender is not None
+    self.stuck = StuckBackoff() if self.v15 else None
+    if self.v15:
+      self.angle_sender.stuck = self.stuck
+    self.arm_drop = ArmDrop() if self.v15 else None
+    self.engage_log = EngageLog() if self.v15 else None
+    self.cap_log = CapLog() if self.v15 else None
+    self.byte3_log = Byte3Log() if self.v15 else None
+    self.mode10 = Mode10Monitor() if self.v15 else None
+    self.v15_reason = ""
+    self.v15_pressed = False
+    self.v15_silence_returns = 0
+    self.v15_zero_speed_logged = None
     self.dwell_episode = None   # (start frame, peak accumulator, lowest ceiling) of the limiting episode in progress
     # same car (T2F Accord, angle mode): the EPS torque multiplier code in 0xE4 byte 3 (meps/torque_mult.py); byte 3 stays
     # 0x00 (today's frame) unless the operator flag file exists
@@ -293,6 +310,57 @@ class CarController(CarControllerBase):
       return False
     return lkas_active
 
+  def _v15_gate(self, CS, mset, lkas_active: bool) -> bool:
+    """T2F Accord V15 fork side: the request is dropped while the EPS is silent, while a stuck-wheel hand-back or an arm
+    drop holds it off, and for one frame on an override release whose sent angle has drifted from the wheel (the restart
+    from the measured angle). CS.v15_handback carries the hand-back text so CarState faults it (alert names it)."""
+    s = self.angle_sender
+    if mset.zero_speed != self.v15_zero_speed_logged:
+      self.v15_zero_speed_logged = mset.zero_speed
+      carlog.warning(f"EPS zero-speed steering {'ON (/data/HondaEpsZeroSpeed)' if mset.zero_speed else 'off'}: Min Steer Speed "
+                     f"{0 if mset.zero_speed else mset.min_steer_speed_mph} mph")
+    self.stuck.tick()
+    for line in self.stuck.logs:
+      carlog.warning(line)
+    self.stuck.logs.clear()
+    diag = getattr(CS, 'eps_limit_diag', None)
+    batch = diag.batch if diag is not None else []
+    tag_ok = bool(diag is not None and diag.present and getattr(diag, 'tag_layout', True))
+    dropping = self.arm_drop.step(batch, tag_ok and mset.arm_drop, s.sent_active, CS.out.vEgo, CS.out.steeringAngleDeg)
+    for line in self.arm_drop.logs:
+      carlog.warning(line)
+    self.arm_drop.logs.clear()
+    silence = getattr(CS, 'eps_silence', None)
+    silent = silence is not None and silence.silent
+    handback = ("EPS stall: steering handed back" if self.stuck.handback else
+                "EPS fault pin chatter: steering paused" if dropping and mset.arm_drop else "")
+    CS.v15_handback = handback
+    pressed = bool(CS.out.steeringPressed)
+    release = self.v15_pressed and not pressed
+    self.v15_pressed = pressed
+    restart = (release and s.sent_active and lkas_active and
+               abs(s.out_angle - float(CS.out.steeringAngleDeg)) > RESTART_DEG)
+    if restart:
+      carlog.warning(f"EPS override release: sent {s.out_angle:.1f} deg, wheel {float(CS.out.steeringAngleDeg):.1f} deg: one "
+                     f"STANDBY frame, restart from the wheel")
+    if silent:
+      self.v15_reason = "EPS silent"
+    elif handback:
+      self.v15_reason = handback
+    elif restart:
+      self.v15_reason = "override release restart"
+    return bool(lkas_active and not silent and not handback and not restart)
+
+  def _v15_after_sender(self, CS, sent: bool, desired_deg: float, angle_ready: bool) -> None:
+    s = self.angle_sender
+    wheel, v = float(CS.out.steeringAngleDeg), float(CS.out.vEgo)
+    CS.v15_lat = bool(sent)
+    reason = self.v15_reason or ("EPS not ready" if not angle_ready else "sender refused (wheel beyond the limit)")
+    self.engage_log.step(bool(sent), wheel, float(desired_deg), v, reason)
+    g = self.stall_guard
+    limited = bool(sent and g is not None and g.limited)
+    self.cap_log.step(limited, s.guard_req_effort, s.out_angle - wheel, s.guard_ceiling, wheel, v)
+
   def _mode8_frame(self, t_ns: int, dat, reset_count: int) -> None:
     """Mode 8 (RSTDISC) evidence for the V14-NOSTALL drive: the drive's baseline B6 (brown-out counter, expected 0) on the
     first mode-8 frame, and B6 / B0 / B1 / B2 / B4:B5 on the first mode-8 frame after each EPS reset (0x6A2 reset or the tag
@@ -340,6 +408,8 @@ class CarController(CarControllerBase):
     for t, dat in diag.batch:
       m.frame(t, dat, self.boost.last_c_sent)
       mode = tele_tag_mode(dat[7])
+      if tag_ok and self.mode10 is not None and mode in (10, 11):
+        self.mode10.frame(dat, CS.out.vEgo, CS.out.steeringAngleDeg)
       if tag_ok:
         self._b7_summary(dat[7])
         if self.mode8_prev_mode == 8 and mode != 8 and self.mode8_after_reset is None:
@@ -362,6 +432,11 @@ class CarController(CarControllerBase):
       carlog.warning(f"EPS B7: {n} frames, engaged {eng}, armed while engaged {arm_eng} "
                      f"({100.0 * arm_eng / eng if eng else 0.0:.1f}%), armed while not engaged {arm_idle}")
       self.b7_stats = [0, 0, 0, 0]
+    if self.mode10 is not None:
+      self.mode10.tick()
+      for line in self.mode10.logs:
+        carlog.warning(line)
+      self.mode10.logs.clear()
     if m.stop:
       self.boost.fault_stop(m.stop)
     for line in m.logs:
@@ -397,12 +472,18 @@ class CarController(CarControllerBase):
         tag_valid = diag.tag_layout
       rw = getattr(CS, 'eps_reset_watch', None)
       reset_count = rw.reset_count if rw is not None and rw.active else None
+      silence = getattr(CS, 'eps_silence', None)
+      if silence is not None and silence.returns != self.v15_silence_returns:
+        self.v15_silence_returns = silence.returns
+        t.force_reselect("EPS back after a silence")
       select = t.step(bool(sent), ready, b7, b7_new, tag_valid, standby=not sent, reset_count=reset_count)
       for line in t.logs:
         carlog.warning(line)
       t.logs.clear()
     boost_b3 = self.boost.commit(bool(sent), ready) if self.boost is not None else None
     byte3 = schedule_byte3(bool(sent) and ready, select, boost_b3, standby=not sent)
+    if self.byte3_log is not None:
+      self.byte3_log.step(byte3, bool(sent))
     if latch is not None:
       latch.update(bool(sent and byte3 == 0))
       for line in latch.logs:
@@ -534,9 +615,16 @@ class CarController(CarControllerBase):
       limited_torque = 0.0
       mset = current_settings(self.modified_eps_settings)
       self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
-      lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
+      min_mph = 0 if (self.v15 and mset.zero_speed) else mset.min_steer_speed_mph
+      below_min = below_min_steer_speed(CS.out.vEgo, min_mph)
+      lkas_active = bool(CC.latActive and not below_min)
       if self.tele is not None:
-        lkas_active = self._eps_status_gate(CS, lkas_active)
+        status_ok = self._eps_status_gate(CS, lkas_active)
+        self.v15_reason = ("lateral off" if not CC.latActive else "below Min Steer Speed" if below_min else
+                           f"EPS status {getattr(CS, 'eps_status_raw', '?')}" if lkas_active and not status_ok else "")
+        lkas_active = status_ok
+      if self.v15:
+        lkas_active = self._v15_gate(CS, mset, lkas_active)
     else:
       limited_torque = rate_limit(torque_cmd, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
                                   self.params.STEER_DELTA_UP * DT_CTRL)
@@ -630,7 +718,10 @@ class CarController(CarControllerBase):
         CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s,
         dwell_limit=settings.dwell_limit, lat_scale=lat_scale, stall_aware=settings.dwell_stall_aware,
         stall_guard=settings.stall_guard, arm=self._eps_arm(CS), stall_rate=settings.dwell_stall_rate,
-        guard_fire_s=settings.stall_guard_fire_s, fast_engage=bool(settings.fast_engage and self.dwell_limiter is not None))
+        guard_fire_s=settings.stall_guard_fire_s, fast_engage=bool(settings.fast_engage and self.dwell_limiter is not None),
+        stuck_backoff=bool(self.v15 and settings.stuck_backoff))
+      if self.v15:
+        self._v15_after_sender(CS, sent, desired_angle, angle_ready)
       if self.dwell_limiter is not None:
         self._log_dwell(CS)
       if self.stall_guard is not None:
@@ -757,7 +848,10 @@ class CarController(CarControllerBase):
         can_sends.append(hondacan.create_acc_hud(self.packer, self.CAN.pt, self.CP, CC.enabled, pcm_speed, pcm_accel,
                                                  hud_control, hud_v_cruise, CS.is_metric, CS.acc_hud))
 
-      steering_available = CS.out.cruiseState.available and CS.out.vEgo > max(self.params.STEER_GLOBAL_MIN_SPEED, self.CP.minSteerSpeed)
+      hud_min_speed = max(self.params.STEER_GLOBAL_MIN_SPEED, self.CP.minSteerSpeed)
+      if self.v15 and current_settings(self.modified_eps_settings).zero_speed:
+        hud_min_speed = -1.0   # /data/HondaEpsZeroSpeed: steering to 0, so the 3 mph HUD gate goes too
+      steering_available = CS.out.cruiseState.available and CS.out.vEgo > hud_min_speed
       # the cluster shows outline lanes once the driver has turned the wheel for 0.5 s and fills them 1 s after letting
       # go, so a nudge mid-lane does not blink them
       overridden = self.override_frames >= 50 or (-100 < self.override_frames < 0)

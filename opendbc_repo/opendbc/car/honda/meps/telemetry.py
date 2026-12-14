@@ -41,9 +41,11 @@ TELE_NEXT_FILE = "/data/HondaEpsTeleMode.next"
 
 TELE_GUARD = 0xB0
 TELE_GUARD_MASK = 0xF0    # V13's guard (mode = low nibble); V12 masked 0xF8, the same bytes for modes 0-7
-MAX_MODE = 9
+MAX_MODE = 11
 MODE_NAMES = {0: "HEADROOM", 1: "INNER", 2: "MIXIN", 3: "CLAMPS", 4: "PIDTERMS", 5: "PID-IO", 6: "PATHS", 7: "STATE",
-              8: "RSTDISC", 9: "BOOST"}
+              8: "RSTDISC", 9: "BOOST", 10: "CHOP-I", 11: "CHOP-S"}
+# V15-CHOPSRC (desktop df87ac34, 2026-12-14): modes 10 / 11 (0xE4 byte 3 0xBA / 0xBB), pin-only like 8 / 9. A V14 EPS tags a
+# 0xBA frame as mode 10 too (the tag is the raw TELE_MODE) but sends mode-0 content: meps/v15.build_is_v15 tells them apart.
 # the closeout's schedule, one mode per drive: home mode 1 (inner loop: grinding ripple, anti-stall cut, reset slam) first,
 # then its probes 0 (headroom / demand), 6 (serial vs 0xE4 source), 7 (Vq + live code), 3 / 5 (clamp rails / chatter), then
 # the two it does not name (2 mix inputs, 4 PID terms)
@@ -60,11 +62,11 @@ SELECT_LOG_GAP_S = 5.0    # select log lines while the tag keeps disagreeing (a 
 
 
 def parse_mode(text: str | None) -> int | None:
-  """A mode file's content: "0".."9" -> that mode, anything else (absent, text, out of range) -> None."""
+  """A mode file's content: "0".."11" -> that mode, anything else (absent, text, out of range) -> None."""
   if text is None:
     return None
   t = text.strip()
-  return int(t) if len(t) == 1 and t in "0123456789" else None
+  return int(t) if t.isascii() and t.isdigit() and len(t) <= 2 and int(t) <= MAX_MODE and str(int(t)) == t else None
 
 
 def parse_index(text: str | None) -> int:
@@ -88,7 +90,7 @@ def pick_drive_mode(mode_text: str | None, cycle_present: bool, next_text: str |
 
 
 def valid_mode(mode) -> int:
-  """0..MAX_MODE, anything else 0 (the firmware's own clamp: mode > 9 -> 0)."""
+  """0..MAX_MODE, anything else 0 (the firmware's own clamp: V13/V14 mode > 9 -> 0, V15 mode > 11 -> 0)."""
   m = int(mode)
   return m if 0 <= m <= MAX_MODE else 0
 
@@ -140,6 +142,10 @@ LAYOUT = {
   # V13-BOOST mode 9 BOOST (spec): B0 REQ (what the EPS heard), B1 EFF (what is active), B2 REQ | EFF << 2, B3 MULT (3 = x2
   # applied), B4:B5 the 0x6b64 derate counter (s16), B6 multiplier freshness
   9: (("req", "u8", 0), ("eff", "u8", 1), ("state", "u8", 2), ("mult", "u8", 3), ("derate", "s16", 4), ("mfresh_count", "u8", 6)),
+  # V15-CHOPSRC mode 10 CHOP-I: iq_ref, iq_meas, LKAS cmd (6d94), STATUS d63b (bit 6 P64 low = FAULT, bit 7 P66, bit 5 bridge)
+  10: (("iq_ref", "s16", 0), ("iq_meas", "s16", 2), ("lkas_cmd", "s16", 4), ("status", "u8", 6)),
+  # V15-CHOPSRC mode 11 CHOP-S: STATUS, Vq, the rate PID's low-passed rate feedback (eb8c), base assist (d814)
+  11: (("status", "u8", 0), ("vq", "s16", 1), ("rate_fb", "s16", 3), ("base_assist", "s16", 5)),
 }
 _READ = {"s16": _s16, "u16": _u16, "s8": _s8, "u8": lambda d, i: d[i]}
 
@@ -149,12 +155,15 @@ def decode_6a5_v12(dat) -> dict:
   if len(dat) != 8:
     raise ValueError(f"0x6A5 is 8 bytes, got {len(dat)}")
   out = tag(dat[7])
-  for name, kind, off in LAYOUT.get(out["mode"], ()):   # 10-15: no layout (the firmware clamps a mode > 9 to 0)
+  for name, kind, off in LAYOUT.get(out["mode"], ()):   # 12-15: no layout (the firmware clamps them to 0)
     out[name] = _READ[kind](dat, off)
   if out["mode"] == 7:
     out["code"] = out["staged_code"] & 0x7
   elif out["mode"] == 9:
     out["derate_torque"] = derate_torque(out["derate"])
+  elif out["mode"] in (10, 11):
+    st = out["status"]
+    out.update(p64=(st >> 6) & 1, p66=(st >> 7) & 1, bridge=(st >> 5) & 1)
   return out
 
 
@@ -206,7 +215,19 @@ class TeleSelect:
     self.reset_pending = False   # an EPS reset was seen and the tag has not confirmed the mode since
     self.selects_at_reset = 0    # a confirm after a reset needs a select sent after it
     self.resets = 0
+    self.force_now = False       # force_reselect: skip the 100 ms gap once
     self.logs: list[str] = []
+
+  def force_reselect(self, why: str) -> None:
+    """An event that may have reset the EPS's mode without a 0x6A2 reset count (the EPS came back after a silence):
+    re-select on the next frame that may carry it, as after a reset."""
+    if self.mode == 0:
+      return
+    self.reset_pending = True
+    self.force_now = True
+    self.selects_at_reset = self.selects
+    self.confirmed = False
+    self.logs.append(f"EPS tele: {why}: re-selecting mode {self.mode} ({MODE_NAMES[self.mode]}) on the next frame")
 
   def configure(self, mode: int, source: str) -> None:
     """The per-drive choice can only change on a new drive (card restart); a change here restarts the state."""
@@ -221,7 +242,8 @@ class TeleSelect:
            reset_count: int | None = None) -> int | None:
     self.since_select_s += DT_CTRL
     self.select_log_s += DT_CTRL
-    fresh_reset = False
+    fresh_reset = self.force_now
+    self.force_now = False
     if reset_count is not None:
       if self.reset_count is not None and reset_count != self.reset_count and self.mode != 0:
         fresh_reset = True

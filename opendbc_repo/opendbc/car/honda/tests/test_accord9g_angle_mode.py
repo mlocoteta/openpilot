@@ -160,5 +160,7 @@ def test_sender_through_an_override_passes_panda(v):
     _, dat, ok, target = car.step(True, plan, pressed=pressed, torque=3000. if pressed else 0.)
     assert ok, (v, i, target)
     b2.append(dat[2])
-  assert set(b2[21:]) == {DRIVE}   # DRIVE through the press: the EPS owns the override law (no op-side release)
+  # DRIVE through the press: the EPS owns the override law (no op-side release). V15 fork side (2026-12-14): on the release,
+  # the sent angle far from the wheel restarts from the wheel through exactly one STANDBY frame
+  assert [i for i, b in enumerate(b2) if i >= 21 and b != DRIVE] in ([400], [401]), [i for i, b in enumerate(b2) if i >= 21 and b != DRIVE]
   assert target == pytest.approx(plan, abs=0.06)

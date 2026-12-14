@@ -35,7 +35,8 @@ def test_files_and_cycle_order():
 def test_pick_drive_mode():
   assert T.pick_drive_mode(None, False, None) == (0, T.SRC_DEFAULT, None)
   assert T.pick_drive_mode("5\n", True, "3") == (5, T.SRC_FIXED, None)            # a fixed mode wins, counter untouched
-  assert T.pick_drive_mode("10", False, None) == (0, T.SRC_DEFAULT, None)         # invalid fixed file = no file (0-9 valid)
+  assert T.pick_drive_mode("12", False, None) == (0, T.SRC_DEFAULT, None)         # invalid fixed file = no file (0-11 valid)
+  assert T.pick_drive_mode("10", False, None) == (10, T.SRC_FIXED, None)          # V15-CHOPSRC mode 10
   assert T.pick_drive_mode(None, True, None) == (1, T.SRC_CYCLE, 1)
   assert T.pick_drive_mode(None, True, "x") == (1, T.SRC_CYCLE, 1)
   assert T.pick_drive_mode(None, True, "-3") == (1, T.SRC_CYCLE, 1)

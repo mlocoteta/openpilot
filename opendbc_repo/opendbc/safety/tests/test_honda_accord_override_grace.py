@@ -108,7 +108,7 @@ class TestAccordOverrideGrace(unittest.TestCase):
     self.assertFalse(self.e4(0))
 
   def test_grace_frame_keeps_every_angle_and_byte3_rule(self):
-    for target, b3 in ((300, 0), (0, 0xA0), (0, 0xC2), (0, 0xBA)):
+    for target, b3 in ((300, 0), (0, 0xA0), (0, 0xC2), (0, 0xBC)):
       with self.subTest(target=target, b3=hex(b3)):
         self.setUp()
         self.status(2)

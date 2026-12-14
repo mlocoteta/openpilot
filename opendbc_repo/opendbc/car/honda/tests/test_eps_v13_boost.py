@@ -29,10 +29,11 @@ ALLOWED = {0x00, 0xC0, 0xC1} | {0xB0 | m for m in range(10)}
 
 # --- 0x6A5 decode: modes 8 and 9 ---
 
-def test_selector_range_0_to_9():
-  assert T.MAX_MODE == 9 and T.MODE_NAMES[8] == "RSTDISC" and T.MODE_NAMES[9] == "BOOST"
-  assert [T.tele_byte3(m) for m in range(10)] == [0xB0 | m for m in range(10)]
-  assert T.tele_byte3(10) == T.tele_byte3(-1) == 0xB0          # out of range = the firmware's clamp, mode 0
+def test_selector_range_0_to_11():
+  # V15-CHOPSRC (2026-12-14) added modes 10 / 11 (0xBA / 0xBB); 12+ is still the firmware's clamp to mode 0
+  assert T.MAX_MODE == 11 and T.MODE_NAMES[8] == "RSTDISC" and T.MODE_NAMES[9] == "BOOST" and T.MODE_NAMES[10] == "CHOP-I"
+  assert [T.tele_byte3(m) for m in range(12)] == [0xB0 | m for m in range(12)]
+  assert T.tele_byte3(12) == T.tele_byte3(-1) == 0xB0          # out of range = the firmware's clamp, mode 0
   assert T.pick_drive_mode("8\n", True, "3") == (8, T.SRC_FIXED, None)
   assert T.pick_drive_mode("9", False, None) == (9, T.SRC_FIXED, None)
   assert 8 not in T.CYCLE_ORDER and 9 not in T.CYCLE_ORDER
@@ -72,7 +73,7 @@ def test_boost_files_and_defaults():
   assert B.BOOST_MAX_SPEED_FLAG == "/data/HondaEpsBoostMaxSpeed" and B.BOOST_MAX_ANGLE_FLAG == "/data/HondaEpsBoostMaxAngle"
   s = ModifiedEpsSettings()
   assert s.boost_lever == 0 and s.boost_max_speed == B.DEFAULT_MAX_SPEED == 8.0
-  assert s.boost_max_angle == B.DEFAULT_MAX_ANGLE == 40.0                      # spec: first test window <= 40 deg
+  assert s.boost_max_angle == B.DEFAULT_MAX_ANGLE == 175.0                     # V14 handoff item 4: widened from 40 deg
   assert s.boost_b_max_angle == B.DEFAULT_B_MAX_ANGLE == 30.0 and s.boost_b_armed is False
   assert B.LEVER_B_CLEARED is False and B.CLEAR_FRAMES in (2, 3)
 
@@ -81,8 +82,8 @@ def test_parse():
   assert [B.parse_lever(t) for t in (None, "0", "1", "2\n", " 3 ", "4", "x", "-1", "")] == [0, 0, 1, 2, 3, 0, 0, 0, 0]
   assert B.parse_max_speed(None) == 8.0 and B.parse_max_speed("5") == 5.0 and B.parse_max_speed("99") == B.MAX_SPEED_CAP
   assert B.parse_max_speed("0") == B.parse_max_speed("-2") == B.parse_max_speed("nan") == B.parse_max_speed("x") == 8.0
-  assert B.parse_max_angle(None) == 40.0 and B.parse_max_angle("30") == 30.0 and B.parse_max_angle("400") == B.MAX_ANGLE_CAP
-  assert B.parse_max_angle("inf") == 40.0
+  assert B.parse_max_angle(None) == 175.0 and B.parse_max_angle("30") == 30.0 and B.parse_max_angle("400") == B.MAX_ANGLE_CAP
+  assert B.parse_max_angle("inf") == 175.0
 
 
 def test_schedule_priority():

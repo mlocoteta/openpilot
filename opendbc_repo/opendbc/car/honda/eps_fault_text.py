@@ -80,14 +80,16 @@ class FaultTextPublisher:
     self.path, self.clock = path, clock
     self.text, self.written = "", None
 
-  def update(self, eps_cal_status, linear_angle=None) -> None:
+  def update(self, eps_cal_status, linear_angle=None, override: str = "") -> None:
+    """override: a T2F Accord V15 fork-side text that wins over the interlock's (the EPS went silent, or a stuck / arm
+    hand-back holds the request off; meps/v15.py)."""
     fault = getattr(eps_cal_status, "fault", "") if getattr(eps_cal_status, "enabled", False) else ""
     la_fault = getattr(linear_angle, "fault_reason", "") if linear_angle is not None and getattr(linear_angle, "enabled", False) else ""
     if la_fault == "linear_angle_not_aligned" and fault.partition(" ")[0] in _RECENTER_MASKS:
       fault = la_fault   # an unlatched reference is the root cause; the recovery is the driver's (straighten the wheel)
     elif not fault:
       fault = la_fault   # otherwise the interlock's fault names the root cause first
-    text = describe(fault, int(getattr(eps_cal_status, "build_id", 0)))
+    text = override or describe(fault, int(getattr(eps_cal_status, "build_id", 0)))
     now = self.clock()
     if text == self.text and (not text or (self.written is not None and now - self.written < REFRESH_S)):
       return

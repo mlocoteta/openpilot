@@ -16,6 +16,7 @@ from opendbc.car.honda.meps.stall_guard import FIRE_S, FIRE_S_FLAG, FIRE_S_MAX, 
 from opendbc.car.honda.meps.torque_mult import (MIN_SPEED_FLAG, MULT_FLAG, MULT_LAT_SCALE_FLAG, parse_code, parse_lat_scale,
                                                  parse_min_speed)
 from opendbc.car.honda.meps.telemetry import CYCLE_ORDER, TELE_CYCLE_FLAG, TELE_MODE_FLAG, TELE_NEXT_FILE, pick_drive_mode
+from opendbc.car.honda.meps.v15 import ARM_DROP_FLAG, STUCK_FLAG, ZERO_SPEED_FLAG
 from opendbc.car.honda.modified_eps import ANGLE_RATE_LIMIT_MAX_DEG_S, DEFAULT_SETTINGS, ModifiedEpsSettings
 
 REFRESH_NS = 1_000_000_000
@@ -45,6 +46,12 @@ def flag_on(path: str) -> bool:
   Accord's dwell stall-aware rule (/data/HondaEpsDwellStallAware) and stall guard (/data/HondaEpsStallGuard):
   ssh `echo 0 > <file>` turns it off within a second, `rm` it to turn it back on."""
   return dwell_limit_on(path)
+
+
+def flag_set(path: str) -> bool:
+  """An off-by-default switch file: on only while it holds "1" (/data/HondaEpsZeroSpeed)."""
+  present, text = _read_text(path)
+  return present and (text or "").strip() == "1"
 
 
 def flag_number(path: str, default: float, lo: float, hi: float) -> float:
@@ -121,7 +128,7 @@ def boost_max_speed(path: str = BOOST_MAX_SPEED_FLAG) -> float:
 
 
 def boost_max_angle(path: str = BOOST_MAX_ANGLE_FLAG) -> float:
-  """The boost's angle window (deg, wheel and planned target): absent / invalid = 40, a number > 0 is clamped to 180."""
+  """The boost's angle window (deg, wheel and planned target): absent / invalid = 175, a number > 0 is clamped to 180."""
   present, text = _read_text(path)
   return parse_max_angle(text if present else None)
 
@@ -146,7 +153,9 @@ def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = M
                   stall_rate_flag: str = STALL_RATE_FLAG, fire_s_flag: str = FIRE_S_FLAG,
                   fast_engage_flag: str = FAST_ENGAGE_FLAG, boost_flag: str = BOOST_FLAG,
                   boost_speed_flag: str = BOOST_MAX_SPEED_FLAG, boost_angle_flag: str = BOOST_MAX_ANGLE_FLAG,
-                  boost_arm_flag: str = BOOST_B_ARM_FLAG, boost_b_angle_flag: str = BOOST_B_MAX_ANGLE_FLAG) -> ModifiedEpsSettings:
+                  boost_arm_flag: str = BOOST_B_ARM_FLAG, boost_b_angle_flag: str = BOOST_B_MAX_ANGLE_FLAG,
+                  stuck_flag: str = STUCK_FLAG, arm_drop_flag: str = ARM_DROP_FLAG,
+                  zero_speed_flag: str = ZERO_SPEED_FLAG) -> ModifiedEpsSettings:
   d = DEFAULT_SETTINGS
   return ModifiedEpsSettings(
     min_steer_speed_mph=int(_number(params, "HondaMinSteerSpeed", d.min_steer_speed_mph, 0, 45)),
@@ -168,6 +177,9 @@ def read_settings(params, dwell_flag: str = DWELL_LIMIT_FLAG, mult_flag: str = M
     boost_max_angle=boost_max_angle(boost_angle_flag),
     boost_b_armed=boost_b_armed(boost_arm_flag),
     boost_b_max_angle=boost_b_max_angle(boost_b_angle_flag),
+    stuck_backoff=flag_on(stuck_flag),
+    arm_drop=flag_on(arm_drop_flag),
+    zero_speed=flag_set(zero_speed_flag),
   )
 
 
@@ -175,7 +187,7 @@ def drive_tele_mode(mode_flag: str = TELE_MODE_FLAG, cycle_flag: str = TELE_CYCL
                     next_file: str = TELE_NEXT_FILE) -> tuple[int, str, int | None]:
   """The EPS V12 telemetry mode for this drive (opendbc meps/telemetry.py), called once per card start (= onroad start):
   (mode, source, the mode the next drive will use or None).
-    /data/HondaEpsTeleMode "0".."9": that mode every drive (wins; the cycle counter is left alone); 8 reset cause and
+    /data/HondaEpsTeleMode "0".."11": that mode every drive (wins; the cycle counter is left alone); 8 reset cause and
       9 boost view need EPS V13 and are pin-only (not in the cycle)
     /data/HondaEpsTeleCycle present: the next mode of CYCLE_ORDER (1, 0, 6, 7, 3, 5, 2, 4); the position is kept in
       /data/HondaEpsTeleMode.next and advanced here (written atomically), so each onroad start moves one mode on

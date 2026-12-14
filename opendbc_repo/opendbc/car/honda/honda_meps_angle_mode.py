@@ -238,6 +238,11 @@ class AngleModeSender:
     self.sent_active = False
     self.linear = profile is not None   # linear-angle EPS (0x0C on): desired / measured / limits are rack-linear (CarController sets it)
     self.out_angle = 0.0      # the angle actually sent (= apply_angle once the effort fade is done)
+    # T2F Accord V15 fork side (meps/v15.StuckBackoff, CarController sets it): the outward effort ceiling at a stuck wheel
+    self.stuck = None
+    # the stall guard's last frame, for CarController's cap log: requested effort, ceiling, limited
+    self.guard_req_effort = 0.0
+    self.guard_ceiling = float("inf")
     self.ramp_x = 0.0         # engage progress of the limit ramp and the effort fade (monotonic while steering)
     self.fade_x = 0.0
 
@@ -246,7 +251,7 @@ class AngleModeSender:
              rate_limit_deg_s: float = 0.0, effort_fade: bool = True, dwell_limit: bool = True,
              lat_scale: float = 1.0, stall_aware: bool = False, stall_guard: bool = False,
              arm: bool | None = None, stall_rate: float = STALL_RATE_DEG_S, guard_fire_s: float = GUARD_FIRE_S,
-             fast_engage: bool = False) -> tuple[int, bool]:
+             fast_engage: bool = False, stuck_backoff: bool = False) -> tuple[int, bool]:
     active = bool(lat_active and angle_ready)
     if active and not self.sent_active and abs(float(measured_deg)) > std_angle_limit(v_ego, self.linear, self.profile):
       # no engage while the wheel is beyond panda's 3.6 m/s^2 angle: the first target must be within one step of the
@@ -257,6 +262,8 @@ class AngleModeSender:
       self.dwell.reset()
     if self.guard is not None and not (active and stall_guard):
       self.guard.reset()
+    if self.stuck is not None and not (active and stuck_backoff):
+      self.stuck.reset()
     if not active:
       self.apply_angle, self.apply_rate = float(measured_deg), float(measured_rate_deg_s)
       self.out_angle = float(measured_deg)
@@ -309,7 +316,12 @@ class AngleModeSender:
     if self.guard is not None and stall_guard:
       # after the dwell ceiling: the arm guard's ceiling (inf unless it fired), same rule, before the step walk below
       ceiling = self.guard.step(arm, True, out - float(measured_deg), float(v_ego), float(measured_deg), fire_s=guard_fire_s)
+      self.guard_req_effort, self.guard_ceiling = out - float(measured_deg), ceiling
       out = self.guard.apply(out, float(measured_deg), ceiling)
+    if self.stuck is not None and stuck_backoff:
+      # T2F Accord V15 (meps/v15.StuckBackoff): a wheel stuck at a large angle at low speed gets its outward effort walked
+      # down to 0 instead of held; only shrinks it, before the step walk below
+      out = self.stuck.step(out, float(measured_deg), float(measured_rate_deg_s), float(v_ego))
     if lat_scale < 1.0:
       # EPS torque multiplier above 1x (meps/torque_mult.py): the EPS's current per degree of effort is raised by the firmware,
       # so the effort is scaled down by the operator's trim; only shrinks it, sign kept, before the step walk
