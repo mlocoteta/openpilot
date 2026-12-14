@@ -221,7 +221,8 @@ class V12Car(MultCar):
     # what the board and the EPS do with this frame
     if self.board and self.latch_on_drive and drive(dat) and dat[3] == 0 and honda_checksum_ok(dat):
       self.board_latched = True
-    if drive(dat) and 0xB0 <= dat[3] <= 0xB9 and self.eps_follows:
+    # the EPS's 0xE4 hook reads byte 3 on every frame that passes DLC / counter / checksum, DRIVE or STANDBY
+    if 0xB0 <= dat[3] <= 0xB9 and self.eps_follows:
       self.eps_mode = dat[3] & 0xF
     return dat, ok
 
@@ -240,20 +241,25 @@ def test_ss_status_is_parsed_on_the_angle_accord_only():
   assert accord(angle=False).CS.ssv3_latch is None
 
 
-def test_select_waits_for_the_ssv3_latch_and_the_multiplier_file_never_sends_a_code():
+def test_select_rides_on_standby_before_the_latch_and_the_multiplier_file_never_sends_a_code():
+  """V14-NOSTALL (2026-12-14): the select goes out on a STANDBY frame at drive start (panda profile 9 allows 0xB0-0xB9 there;
+  the board ignores byte 3 and never latches on STANDBY), so every DRIVE frame carries 0x00 and the board latches on the
+  first one. Before, the select waited for the latch on a DRIVE frame."""
   car = V12Car(accord(), code=3, v=8.0, tele_mode=1, tele_source="cycle")
   frames = collect(car, 30, lat=False) + collect(car, 400)
-  d = [f for f in frames if drive(f)]
-  first = next(i for i, f in enumerate(d) if f[3])
-  assert first >= int(L.HOLD_S / 0.01) - 1 and d[first][3] == 0xB1           # 0x00 until the latch is confirmed
-  assert [f[3] for f in d if f[3]] == [0xB1]                                  # one select: the EPS took it
-  assert car.board_latched and car.eps_mode == 1
-  assert all(f[3] == 0x00 for f in frames if not drive(f)) and all(honda_checksum_ok(f) for f in frames)
+  sel = [i for i, f in enumerate(frames) if f[3]]
+  assert [frames[i][3] for i in sel] == [0xB1] and not drive(frames[sel[0]]) and sel[0] < 30   # one select, on STANDBY
+  assert all(f[3] == 0x00 for f in frames if drive(f))
+  assert car.board_latched and car.eps_mode == 1 and all(honda_checksum_ok(f) for f in frames)
 
 
-def test_board_that_never_latches_keeps_byte3_zero():
+def test_board_that_never_latches_keeps_drive_byte3_zero():
+  """A board that never latches: DRIVE frames never carry anything but 0x00 (no select, no code there); the select can
+  only have gone out on a STANDBY frame."""
   car = V12Car(accord(), code=3, v=8.0, latch_on_drive=False, tele_mode=1, tele_source="cycle")
-  assert all(f[3] == 0 for f in collect(car, 600))
+  frames = collect(car, 600)
+  assert all(f[3] == 0 for f in frames if drive(f))
+  assert all(f[3] in (0x00, 0xB1) for f in frames if not drive(f))
 
 
 def test_no_files_is_mode_0_and_never_a_select():
