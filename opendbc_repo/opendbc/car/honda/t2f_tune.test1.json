@@ -1,0 +1,22 @@
+{
+  "cap_deg_low": 8.0,
+  "cap_deg_high": 3.0,
+  "cap_v_low": 8.0,
+  "cap_v_high": 12.0,
+
+  "guard_enable": true,
+  "guard_rate_dps": 3.0,
+  "guard_angle_deg": 40.0,
+  "guard_v_max": 12.0,
+  "guard_integ_on": 1000,
+  "guard_integ_off": 300,
+  "guard_dwell_s": 0.3,
+  "guard_bleed_deg": 0.5,
+  "guard_max_s": 3.0,
+
+  "arm_backoff_enable": true,
+  "arm_duty": 0.20,
+  "arm_window_s": 0.25,
+  "arm_hold_s": 1.0,
+  "arm_ramp_s": 0.5
+}

@@ -38,6 +38,10 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
     Below 9 m/s it is stall-aware (dwell_limit.STALL_AWARE_FLAG): a wheel still turning toward the target does not count
   - T2F Accord build 0x15 only: the stall guard (meps/stall_guard.py, flag file /data/HondaEpsStallGuard "0" = off) walks the
     effort down to 3 deg once the EPS's anti-stall arm flag (0x6A5 B7 bit 3) has been on ~0.1 s, holds it, then releases
+  - T2F Accord V15 only: angle_cap_guard.AngleCapGuard (Mat's live-tunable effort cap, stall-unwind guard on the 0x6A2
+    integrator, arm-burst backoff on the 0x6A5 arm bit; settings /data/t2f_tune.json). Runs every frame. While the file is in
+    force its effort limit replaces the dwell limit and the stall guard above (the stuck back-off and the arm drop still
+    apply); without the file the frame is today's and the module only reports
   - T2F Accord, EPS torque multiplier above 1x only (meps/torque_mult.py): the effort (target - wheel) scaled by the
     operator's trim (lat_scale in [0.1, 1]), after the dwell limit and before the per-frame step limit
   - override: nothing changes, the target stays the plan and the EPS lets go of the wheel by itself
@@ -240,6 +244,12 @@ class AngleModeSender:
     self.out_angle = 0.0      # the angle actually sent (= apply_angle once the effort fade is done)
     # T2F Accord V15 fork side (meps/v15.StuckBackoff, CarController sets it): the outward effort ceiling at a stuck wheel
     self.stuck = None
+    # T2F Accord V15 (angle_cap_guard.AngleCapGuard, CarController sets it): the live-tunable effort cap / stall-unwind guard /
+    # arm-burst backoff. update() runs every frame. Only while /data/t2f_tune.json is in force (tune.loaded) does its output
+    # replace the dwell limit and the stall guard; without the file it only reports (status) and the frame is today's.
+    self.angle_guard = None
+    self.acg_tuned = False    # this frame's effort came from AngleCapGuard
+    self.acg_req_effort = 0.0  # this frame's requested effort (trajectory - wheel) before any effort limit
     # the stall guard's last frame, for CarController's cap log: requested effort, ceiling, limited
     self.guard_req_effort = 0.0
     self.guard_ceiling = float("inf")
@@ -251,7 +261,8 @@ class AngleModeSender:
              rate_limit_deg_s: float = 0.0, effort_fade: bool = True, dwell_limit: bool = True,
              lat_scale: float = 1.0, stall_aware: bool = False, stall_guard: bool = False,
              arm: bool | None = None, stall_rate: float = STALL_RATE_DEG_S, guard_fire_s: float = GUARD_FIRE_S,
-             fast_engage: bool = False, stuck_backoff: bool = False) -> tuple[int, bool]:
+             fast_engage: bool = False, stuck_backoff: bool = False, acg_integ: int = 0,
+             acg_arm: bool = False) -> tuple[int, bool]:
     active = bool(lat_active and angle_ready)
     if active and not self.sent_active and abs(float(measured_deg)) > std_angle_limit(v_ego, self.linear, self.profile):
       # no engage while the wheel is beyond panda's 3.6 m/s^2 angle: the first target must be within one step of the
@@ -265,6 +276,11 @@ class AngleModeSender:
     if self.stuck is not None and not (active and stuck_backoff):
       self.stuck.reset()
     if not active:
+      if self.angle_guard is not None:
+        # every frame, steering or not, so its timers reset; the output is not used (STANDBY)
+        self.angle_guard.update(float(desired_deg), float(measured_deg), float(measured_rate_deg_s), float(v_ego), False,
+                                int(acg_integ), bool(acg_arm))
+      self.acg_tuned, self.acg_req_effort = False, 0.0
       self.apply_angle, self.apply_rate = float(measured_deg), float(measured_rate_deg_s)
       self.out_angle = float(measured_deg)
       self.active_frames, self.sent_active = 0, False
@@ -308,12 +324,31 @@ class AngleModeSender:
       x = self.fade_x
       w = x * x * (3.0 - 2.0 * x)
       out = float(measured_deg) + w * (self.apply_angle - float(measured_deg))
-    if self.dwell is not None and dwell_limit:
+    self.acg_req_effort = out - float(measured_deg)
+    self.acg_tuned = False
+    if self.angle_guard is not None:
+      # the effort cap of /data/t2f_tune.json (angle_cap_guard.py): target = this frame's trajectory (after the engage fade,
+      # before any effort limit). Always run (status, timers); its output only counts while the file is in force.
+      capped = self.angle_guard.update(out, float(measured_deg), float(measured_rate_deg_s), float(v_ego), True,
+                                       int(acg_integ), bool(acg_arm))
+      if self.angle_guard.tune.loaded:
+        self.acg_tuned = True
+        out = capped
+        # the file's cap replaces the dwell ceiling (8 deg) and the stall guard's 3 deg hold, so neither re-clamps it
+        if self.dwell is not None:
+          self.dwell.reset()
+        if self.guard is not None:
+          if self.guard.active:
+            self.guard.logs.append("EPS stall guard off: /data/t2f_tune.json owns the effort cap")
+            self.guard.active = False
+          self.guard.reset()
+          self.guard_req_effort, self.guard_ceiling = self.acg_req_effort, float("inf")
+    if self.dwell is not None and dwell_limit and not self.acg_tuned:
       # effort ceiling (target - wheel) after a long dwell at a large angle; only shrinks it, sign kept. Before the step walk
       # below, so the sent angle still moves at most one EPS jump / panda jerk step per frame.
       out = self.dwell.apply(out, float(measured_deg), wheel_rate_deg_s=float(measured_rate_deg_s), v_ego=float(v_ego),
                              stall_aware=stall_aware, stall_rate=stall_rate)
-    if self.guard is not None and stall_guard:
+    if self.guard is not None and stall_guard and not self.acg_tuned:
       # after the dwell ceiling: the arm guard's ceiling (inf unless it fired), same rule, before the step walk below
       ceiling = self.guard.step(arm, True, out - float(measured_deg), float(v_ego), float(measured_deg), fire_s=guard_fire_s)
       self.guard_req_effort, self.guard_ceiling = out - float(measured_deg), ceiling

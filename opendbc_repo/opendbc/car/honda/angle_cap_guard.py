@@ -1,0 +1,271 @@
+#!/usr/bin/env python
+"""Fork-side angle-error cap + stall-unwind guard + arm-burst backoff, all LIVE-TUNABLE.
+
+2017 Accord EPS (39990-T2F-L310) running the angle mod (15bD) + our caves.
+
+WHAT IT DOES
+------------
+The fork sends the EPS an angle command on 0xE4. Today it is always measured angle +/- 3.0 deg
+(EVIDENCE, routes 73/77), so the in-EPS angle loop only ever sees a 3 deg error and has to climb on its
+integrator. This module replaces that fixed cap with three stages, each driven by a settings file:
+
+  1. CAP      error = clamp(target - measured, +/-cap(v)), cap interpolated over vEgo.
+  2. GUARD    stall-unwind (spec: reports/2026-12-14-eps-reset-cause.md section 5, item 1).
+              Trigger: |rate| < guard_rate_dps AND |angle| > guard_angle_deg AND v < guard_v_max
+                       AND |0x6A2 integrator| >= guard_integ_on, held for guard_dwell_s.
+              Action:  command = measured angle, bled guard_bleed_deg toward centre, until
+                       |integrator| < guard_integ_off (or guard_max_s elapses).
+  3. BACKOFF  arm-burst backoff (same report, item 2). If the 0x6A5 B7 arm bit duty over
+              arm_window_s >= arm_duty, the error cap ramps to 0 and holds for arm_hold_s, then ramps
+              back over arm_ramp_s.
+
+It only ever REDUCES |commanded - measured| relative to `target`; it never adds error past the cap and
+never changes the error's sign (except the guard's small bleed toward centre).
+
+HOW TO UNDO / TUNE WITHOUT A REBUILD
+------------------------------------
+Settings live in a plain JSON file on the device (default /data/t2f_tune.json). It is re-read whenever
+its mtime changes (checked at most once per second). Edit it over ssh, e.g.
+
+    echo '{"cap_deg_low": 3, "cap_deg_high": 3, "guard_enable": false, "arm_backoff_enable": false}' \
+        > /data/t2f_tune.json
+
+  * File missing, unreadable, or malformed  -> LEGACY behaviour: flat 3.0 deg cap, guard off, backoff
+    off. That is bit-for-bit today's cap. A bad edit can never leave the car on a half-parsed config:
+    the whole file is rejected and the previous good config is kept (legacy if there was none).
+  * Unknown keys are ignored; missing keys take the legacy default; every value is clamped to a hard
+    range (see LIMITS) so a typo cannot command, e.g., a 300 deg cap.
+
+STATUS FOR LOGGING
+------------------
+`self.status` is a dict refreshed every update(): requested error, sent error, active cap, which stage
+is limiting, guard/backoff state, config generation. Put it on the wire/log so a drive shows whether the
+new cap was actually in force (the reset report asks for requested-vs-sent on every frame).
+
+EVIDENCE vs BELIEF
+------------------
+EVIDENCE: the 3 deg cap, the integrator wind rate (~1000-1200 counts/s at stall), the guard thresholds'
+exposure on route 73 (true 3.7 s of 351 s; integrator crossed 1000 1.3-1.4 s before the seg 2/83 resets),
+the arm bit location (0x6A5 B7 bit 3, every mode).
+BELIEF: that a larger low-speed cap moves the wheel further before the hold clamp (~11.2k) pins it, and
+that the guard/backoff reduce resets. The V15 drive is the test.
+"""
+import json
+import os
+import time
+
+DT = 0.01  # carcontroller runs at 100 Hz
+
+LEGACY = {
+    # cap vs speed: cap_deg_low at/below cap_v_low, cap_deg_high at/above cap_v_high, linear between
+    "cap_deg_low": 3.0,
+    "cap_deg_high": 3.0,
+    "cap_v_low": 8.0,
+    "cap_v_high": 12.0,
+    # stall-unwind guard
+    "guard_enable": False,
+    "guard_rate_dps": 3.0,
+    "guard_angle_deg": 40.0,
+    "guard_v_max": 12.0,
+    "guard_integ_on": 1000,
+    "guard_integ_off": 300,
+    "guard_dwell_s": 0.3,
+    "guard_bleed_deg": 0.5,
+    "guard_max_s": 3.0,
+    # arm-burst backoff
+    "arm_backoff_enable": False,
+    "arm_duty": 0.20,
+    "arm_window_s": 0.25,
+    "arm_hold_s": 1.0,
+    "arm_ramp_s": 0.5,
+}
+
+# hard ranges: (min, max). Anything outside is clamped, so a typo cannot produce a huge cap.
+LIMITS = {
+    "cap_deg_low": (0.0, 15.0),
+    "cap_deg_high": (0.0, 15.0),
+    "cap_v_low": (0.0, 40.0),
+    "cap_v_high": (0.0, 40.0),
+    "guard_rate_dps": (0.0, 30.0),
+    "guard_angle_deg": (0.0, 500.0),
+    "guard_v_max": (0.0, 40.0),
+    "guard_integ_on": (0, 32767),
+    "guard_integ_off": (0, 32767),
+    "guard_dwell_s": (0.0, 5.0),
+    "guard_bleed_deg": (0.0, 3.0),
+    "guard_max_s": (0.1, 10.0),
+    "arm_duty": (0.0, 1.0),
+    "arm_window_s": (0.05, 2.0),
+    "arm_hold_s": (0.0, 5.0),
+    "arm_ramp_s": (0.0, 5.0),
+}
+
+DEFAULT_PATH = "/data/t2f_tune.json"
+
+
+def _clip(x, lo, hi):
+    return lo if x < lo else hi if x > hi else x
+
+
+def parse_config(raw):
+    """Return a full, range-clamped config from a dict, or raise ValueError."""
+    if not isinstance(raw, dict):
+        raise ValueError("config must be a JSON object")
+    cfg = dict(LEGACY)
+    for k, default in LEGACY.items():
+        if k not in raw:
+            continue
+        v = raw[k]
+        if isinstance(default, bool):
+            if not isinstance(v, bool):
+                raise ValueError(f"{k} must be true/false")
+            cfg[k] = v
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:  # rejects NaN
+            raise ValueError(f"{k} must be a number")
+        lo, hi = LIMITS[k]
+        v = _clip(v, lo, hi)
+        cfg[k] = int(v) if isinstance(default, int) else float(v)
+    if cfg["cap_v_high"] < cfg["cap_v_low"]:
+        cfg["cap_v_high"] = cfg["cap_v_low"]
+    if cfg["guard_integ_off"] > cfg["guard_integ_on"]:
+        cfg["guard_integ_off"] = cfg["guard_integ_on"]
+    return cfg
+
+
+class TuneFile:
+    """Mtime-polled JSON settings. Keeps the last good config; legacy if none ever loaded."""
+
+    def __init__(self, path=DEFAULT_PATH, poll_s=1.0, clock=time.monotonic):
+        self.path = path
+        self.poll_s = poll_s
+        self.clock = clock
+        self.cfg = dict(LEGACY)
+        self.generation = 0       # bumps on every successful (re)load
+        self.error = None         # last parse error, for logging
+        # fork (2026-12-14): True while a file's config is in force (a good parse, file still present). The fork's
+        # 0xE4 path only hands the effort limit to AngleCapGuard while this is True; otherwise today's chain runs.
+        self.loaded = False
+        self._mtime = None
+        self._next_poll = -1e9
+        self.poll(force=True)
+
+    def poll(self, force=False):
+        now = self.clock()
+        if not force and now < self._next_poll:
+            return self.cfg
+        self._next_poll = now + self.poll_s
+        try:
+            mtime = os.stat(self.path).st_mtime_ns
+        except OSError:
+            if self._mtime is not None:   # file was deleted -> back to legacy
+                self.cfg, self._mtime, self.error = dict(LEGACY), None, None
+                self.loaded = False
+                self.generation += 1
+            return self.cfg
+        if mtime == self._mtime:
+            return self.cfg
+        self._mtime = mtime
+        try:
+            with open(self.path, "r") as f:
+                self.cfg = parse_config(json.load(f))
+            self.loaded = True
+            self.error = None
+            self.generation += 1
+        except (OSError, ValueError) as e:   # json.JSONDecodeError is a ValueError
+            self.error = str(e)[:120]         # keep previous good cfg
+        return self.cfg
+
+
+class AngleCapGuard:
+    def __init__(self, tune=None):
+        self.tune = tune if tune is not None else TuneFile()
+        self._dwell = 0.0
+        self.guard_active = False
+        self._guard_t = 0.0
+        self._arm_hist = []          # recent arm bits, newest last
+        self._backoff_t = None       # time since backoff started, None = inactive
+        self.status = {}
+
+    def _cap_for_speed(self, c, v):
+        lo, hi = c["cap_v_low"], c["cap_v_high"]
+        if v <= lo or hi <= lo:
+            return c["cap_deg_low"] if v <= lo else c["cap_deg_high"]
+        if v >= hi:
+            return c["cap_deg_high"]
+        f = (v - lo) / (hi - lo)
+        return c["cap_deg_low"] + f * (c["cap_deg_high"] - c["cap_deg_low"])
+
+    def _backoff_scale(self, c, arm):
+        """1.0 = no backoff, 0.0 = full backoff (error forced to 0)."""
+        if not c["arm_backoff_enable"]:
+            self._arm_hist.clear()
+            self._backoff_t = None
+            return 1.0
+        n = max(1, int(round(c["arm_window_s"] / DT)))
+        self._arm_hist.append(1 if arm else 0)
+        del self._arm_hist[:-n]
+        duty = sum(self._arm_hist) / n
+        if duty >= c["arm_duty"] and len(self._arm_hist) == n:
+            self._backoff_t = 0.0                      # (re)start: hold from now
+        if self._backoff_t is None:
+            return 1.0
+        t = self._backoff_t
+        self._backoff_t += DT
+        if t < c["arm_hold_s"]:
+            return 0.0
+        r = c["arm_ramp_s"]
+        if r <= 0 or t >= c["arm_hold_s"] + r:
+            self._backoff_t = None
+            return 1.0
+        return (t - c["arm_hold_s"]) / r
+
+    def _guard(self, c, lat_active, angle, rate, v, integ):
+        if not (c["guard_enable"] and lat_active):
+            self._dwell, self.guard_active, self._guard_t = 0.0, False, 0.0
+            return False
+        if self.guard_active:
+            self._guard_t += DT
+            if abs(integ) < c["guard_integ_off"] or self._guard_t >= c["guard_max_s"]:
+                self.guard_active, self._guard_t, self._dwell = False, 0.0, 0.0
+            return self.guard_active
+        cond = (abs(rate) < c["guard_rate_dps"] and abs(angle) > c["guard_angle_deg"]
+                and v < c["guard_v_max"] and abs(integ) >= c["guard_integ_on"])
+        self._dwell = self._dwell + DT if cond else 0.0
+        if self._dwell >= c["guard_dwell_s"] - 1e-9:
+            self.guard_active, self._guard_t = True, 0.0
+        return self.guard_active
+
+    def update(self, target_deg, measured_deg, rate_dps, v_ego, lat_active, integ=0, arm=False):
+        """Return the angle (deg) to put on 0xE4.
+
+        target_deg   : the fork's desired wheel angle (before any cap)
+        measured_deg : measured steering angle (same frame/sign convention as target)
+        rate_dps     : measured steering rate, deg/s
+        v_ego        : m/s
+        lat_active   : CC.latActive
+        integ        : 0x6A2 angle-loop integrator (signed counts); 0 if not decoded
+        arm          : 0x6A5 B7 bit 3 (P64 arm), bool
+        """
+        c = self.tune.poll()
+        req_err = target_deg - measured_deg
+        cap = self._cap_for_speed(c, v_ego)
+        scale = self._backoff_scale(c, arm) if lat_active else 1.0
+        guard = self._guard(c, lat_active, measured_deg, rate_dps, v_ego, integ)
+
+        if guard:
+            # hold the measured angle, nudged toward centre: never push further into the stall
+            bleed = c["guard_bleed_deg"]
+            err = -bleed if measured_deg > 0 else bleed if measured_deg < 0 else 0.0
+            stage = "guard"
+        else:
+            eff_cap = cap * scale
+            err = _clip(req_err, -eff_cap, eff_cap)
+            stage = "backoff" if scale < 1.0 else ("cap" if err != req_err else "none")
+
+        self.status = {
+            "req_err": req_err, "sent_err": err, "cap": cap, "scale": scale,
+            "stage": stage, "guard": guard, "gen": self.tune.generation,
+            "cfg_err": self.tune.error,
+        }
+        return measured_deg + err
