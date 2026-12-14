@@ -351,6 +351,18 @@ static bool honda_accord_standby_byte3_ok(uint8_t b3) {
 // real-time rate limit: the standard angle brands' window (lateral.h rt_angle_rate_limit_check): at most
 // 100 Hz * 250 ms * 1.2 + 1 = 31 steering frames per 250 ms, so the target moves at most 31 x the per-frame step
 // (jerk/EPS jump) per window. openpilot sends 100 Hz: 25 per window.
+// T2F Accord (profile 9) hard-override grace (V14-NOSTALL 2026-12-14, Mat approved): the stock-AOL policy withdraws lateral
+// on the EPS status frame that reports 2 (hard driver override); the host learns it from the same frame, so its DRIVE frame
+// for the next slot is already on the wire (route 73: 94 blocked, each a 10 ms hole at the EPS). Exactly one DRIVE frame
+// may still pass, only when: the status edge 0/3/4 -> 2 was <= 15 ms ago, it is the first 0xE4 since that edge (any 0xE4
+// consumes it), the previous 0xE4 was a valid DRIVE frame (not from the wheel), and lateral would be allowed with every
+// other input unchanged. The frame still goes through every angle / byte-3 rule. The 2nd frame is blocked as before.
+static bool honda_angle_override_grace(bool steering) {
+  bool grace = honda_stock_aol_take_override_grace();
+  grace = grace && steering && (honda_angle_profile == HONDA_ANGLE_PROFILE_ACCORD_9G) && !honda_angle_from_wheel;
+  return grace;
+}
+
 static bool honda_angle_tx_violation(const CANPacket_t *msg) {
   static const AngleSteeringLimits RT_LIMITS = {
     .frequency = 100U,
@@ -367,11 +379,13 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
   const bool steering = b2 == 0x4CU;
   const bool standby = (b2 == 0x0DU) && (target == 0);
   const uint8_t b3 = msg->data[3];
+  const bool grace = honda_angle_override_grace(steering);   // consumes the one-frame grace (if armed) on any 0xE4
+  const bool lateral = lateral_controls_allowed() || grace;
   bool violation = false;
   if (honda_angle_profile == HONDA_ANGLE_PROFILE_ACCORD_9G) {
     // EPS V13-BOOST selector: the whitelist on a DRIVE frame while lateral is allowed, 0x00 / 0xB0-0xB9 on STANDBY,
     // else 0x00
-    if (lateral_controls_allowed() && steering) {
+    if (lateral && steering) {
       violation |= !honda_accord_byte3_ok(b3);
     } else if (standby) {
       violation |= !honda_accord_standby_byte3_ok(b3);
@@ -382,7 +396,7 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
     violation |= b3 != 0U;
   }
 
-  if (!lateral_controls_allowed() || !steering) {
+  if (!lateral || !steering) {
     violation |= (target != 0) || request || payload;
     violation |= marker && !standby;   // the marker only as STANDBY when not steering
     // not steering: the real-time window starts over (as the torque check resets its window)
@@ -420,7 +434,7 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
   // not steering, or a violation: the next target must be within one step of the wheel, measured when it is checked
   // (the standard resets the last target to the measured angle here; checking against the samples current at the next
   // frame follows a wheel that moves in between)
-  honda_angle_from_wheel = violation || !lateral_controls_allowed() || !steering;
+  honda_angle_from_wheel = violation || !lateral || !steering;
   return violation;
 }
 

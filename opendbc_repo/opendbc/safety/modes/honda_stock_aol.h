@@ -38,6 +38,12 @@ static void honda_stock_aol_set_flag(uint16_t bit, bool value) {
 
 static uint32_t honda_stock_aol_grant_ts = 0U;
 static uint8_t honda_stock_aol_eps = 0U;
+// Hard driver override grace (T2F Accord angle EPS, V14-NOSTALL 2026-12-14): set on the EPS status frame that changes a
+// lateral status (0 / 3 / 4) to 2 (hard override); honda.h lets exactly the next 0xE4 through as if lateral were still
+// allowed (see honda_angle_override_grace), because the host's frame for that slot was already on its way.
+#define HONDA_STOCK_OVERRIDE_GRACE_US 15000U
+static bool honda_stock_aol_override_grace = false;
+static uint32_t honda_stock_aol_override_ts = 0U;
 static uint32_t honda_stock_aol_main_ts = 0U;
 // 9 entries: the Nidec baseline (5) + the Clarity angle-mode STEERING_SENSORS check + the pedal interceptor + the stock
 // AOL EPS/gear pair. Every other configuration uses at most 8, as before.
@@ -73,6 +79,8 @@ static void honda_stock_aol_grant(void) {
 
 static void honda_stock_aol_reset(void) {
   honda_stock_aol_clear();
+  honda_stock_aol_override_grace = false;
+  honda_stock_aol_override_ts = 0U;
   honda_stock_aol_set_flag(HONDA_STOCK_ENABLED, false);
   honda_stock_aol_set_flag(HONDA_STOCK_SESSION, false);
   honda_stock_aol_set_flag(HONDA_STOCK_REQUEST_SEEN, false);
@@ -131,13 +139,14 @@ static uint8_t honda_stock_aol_request_mask(void) {
   return request;
 }
 
-static uint8_t honda_stock_aol_permission_mask(void) {
+// eps_as_lateral: evaluate as if the EPS status still allowed lateral (only for the one-frame override grace)
+static uint8_t honda_stock_aol_permission(bool eps_as_lateral) {
   const uint8_t request = honda_stock_aol_request_mask();
   uint8_t permission = 0U;
   // A temporary EPS fault (2/6, e.g. a hard driver override) withdraws lateral only;
   // longitudinal stays with controls_allowed as in stock openpilot.
-  const bool eps_lateral = (honda_stock_aol_eps == 0U) || (honda_stock_aol_eps == 3U) || (honda_stock_aol_eps == 4U) ||
-    (honda_stock_aol_flag(HONDA_STOCK_TJA) && (honda_stock_aol_eps == 1U));
+  const bool eps_lateral = eps_as_lateral || (honda_stock_aol_eps == 0U) || (honda_stock_aol_eps == 3U) ||
+    (honda_stock_aol_eps == 4U) || (honda_stock_aol_flag(HONDA_STOCK_TJA) && (honda_stock_aol_eps == 1U));
   const bool eps_known = eps_lateral || (honda_stock_aol_eps == 2U) || (honda_stock_aol_eps == 6U);
   if (acc_main_on && honda_stock_aol_flag(HONDA_STOCK_DRIVE) && eps_known) {
     if (eps_lateral && (controls_allowed || honda_stock_aol_flag(HONDA_STOCK_TOKEN))) {
@@ -148,6 +157,23 @@ static uint8_t honda_stock_aol_permission_mask(void) {
     }
   }
   return permission;
+}
+
+static uint8_t honda_stock_aol_permission_mask(void) {
+  return honda_stock_aol_permission(false);
+}
+
+// the one-frame hard-override grace: armed by the 0/3/4 -> 2 EPS status edge no longer than HONDA_STOCK_OVERRIDE_GRACE_US
+// ago, and lateral would still be allowed with every other input as it is now. Consumes the grace (one frame only).
+static bool honda_stock_aol_take_override_grace(void) {
+  bool ok = false;
+  if (honda_stock_aol_override_grace) {
+    honda_stock_aol_override_grace = false;
+    ok = (honda_stock_aol_eps == 2U) &&
+      (safety_get_ts_elapsed(microsecond_timer_get(), honda_stock_aol_override_ts) <= HONDA_STOCK_OVERRIDE_GRACE_US) &&
+      ((honda_stock_aol_permission(true) & 1U) != 0U);
+  }
+  return ok;
 }
 
 static bool honda_stock_aol_selected(const CANPacket_t *msg, const RxCheck *check) {
@@ -203,10 +229,17 @@ static void honda_stock_aol_rx(const CANPacket_t *msg, unsigned int pt_bus, bool
       honda_stock_aol_set_flag(HONDA_STOCK_LKAS_PREVIOUS, lkas);
     }
     if (honda_stock_aol_selected(msg, honda_stock_aol_eps_check())) {
+      const uint8_t eps_before = honda_stock_aol_eps;
       honda_stock_aol_eps = (msg->addr == 0x18FU) ?
         (honda_stock_aol_flag(HONDA_STOCK_TWN) ? (msg->data[5] & 15U) :
          ((GET_LEN(msg) == 6U) ? (msg->data[4] & 15U) : ((msg->data[4] >> 4U) & 15U))) :
         ((msg->data[1] >> 4U) & 15U);
+      // the hard-override edge only (a lateral status to 2); any other status frame disarms it
+      honda_stock_aol_override_grace = (honda_stock_aol_eps == 2U) &&
+        ((eps_before == 0U) || (eps_before == 3U) || (eps_before == 4U));
+      if (honda_stock_aol_override_grace) {
+        honda_stock_aol_override_ts = microsecond_timer_get();
+      }
       if ((honda_stock_aol_eps != 0U) && (honda_stock_aol_eps != 2U) && (honda_stock_aol_eps != 3U) &&
           (honda_stock_aol_eps != 4U) && (honda_stock_aol_eps != 6U) &&
           !(honda_stock_aol_flag(HONDA_STOCK_TJA) && (honda_stock_aol_eps == 1U))) {
