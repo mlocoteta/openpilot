@@ -15,7 +15,8 @@ from opendbc.car.honda.meps.dwell_limit import LOG_EVERY_S as DWELL_LOG_EVERY_S,
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, LOG_EVERY_S as MULT_LOG_EVERY_S, TorqueMult
 from opendbc.car.honda.meps.telemetry import MODE_NAMES as TELE_MODE_NAMES, TeleSelect, decode_6a5_v12, tag_mode as tele_tag_mode
 from opendbc.car.honda.meps.boost import Boost, Mode9Monitor, schedule_byte3
-from opendbc.car.honda.meps.v15 import ArmDrop, Byte3Log, CapLog, EngageLog, Mode10Monitor, StuckBackoff
+from opendbc.car.honda.meps.v15 import AcgLog, ArmDrop, Byte3Log, CapLog, EngageLog, Mode10Monitor, StuckBackoff
+from opendbc.car.honda.angle_cap_guard import AngleCapGuard
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -181,6 +182,12 @@ class CarController(CarControllerBase):
     self.stuck = StuckBackoff() if self.v15 else None
     if self.v15:
       self.angle_sender.stuck = self.stuck
+    # same car (2026-12-14): Mat's live-tunable effort cap / stall-unwind guard / arm-burst backoff (angle_cap_guard.py,
+    # settings /data/t2f_tune.json). Without the file the 0xE4 frame is today's and the module only reports (AcgLog).
+    self.angle_guard = AngleCapGuard() if self.v15 else None
+    self.acg_log = AcgLog() if self.v15 else None
+    if self.v15:
+      self.angle_sender.angle_guard = self.angle_guard
     self.arm_drop = ArmDrop() if self.v15 else None
     self.engage_log = EngageLog() if self.v15 else None
     self.cap_log = CapLog() if self.v15 else None
@@ -282,6 +289,12 @@ class CarController(CarControllerBase):
     diag = getattr(CS, 'eps_limit_diag', None)
     return diag.arm() if diag is not None and diag.enabled else None
 
+  @staticmethod
+  def _eps_integ(CS) -> int:
+    """The 0x6A2 angle-loop integrator (signed latch counts, meps/reset_watch.py), 0 when not decoded (not build 0x15)."""
+    rw = getattr(CS, 'eps_reset_watch', None)
+    return int(rw.integrator) if rw is not None and rw.active else 0
+
   def _log_lowpass(self, on: bool, hz: float) -> None:
     """carlog line for the command low-pass config at start and whenever it changes (tools/lateral/eps_reset_watch.py
     replays the filter offline from it)."""
@@ -360,6 +373,13 @@ class CarController(CarControllerBase):
     g = self.stall_guard
     limited = bool(sent and g is not None and g.limited)
     self.cap_log.step(limited, s.guard_req_effort, s.out_angle - wheel, s.guard_ceiling, wheel, v)
+    if self.angle_guard is not None:
+      self.acg_log.config(self.angle_guard.tune)
+      stuck = bool(sent and self.stuck is not None and self.stuck.limited)
+      self.acg_log.step(bool(sent), self.angle_guard.status, s.acg_tuned, s.acg_req_effort, s.out_angle - wheel, stuck, v)
+      for line in self.acg_log.logs:
+        carlog.warning(line)
+      self.acg_log.logs.clear()
 
   def _mode8_frame(self, t_ns: int, dat, reset_count: int) -> None:
     """Mode 8 (RSTDISC) evidence for the V14-NOSTALL drive: the drive's baseline B6 (brown-out counter, expected 0) on the
@@ -719,7 +739,8 @@ class CarController(CarControllerBase):
         dwell_limit=settings.dwell_limit, lat_scale=lat_scale, stall_aware=settings.dwell_stall_aware,
         stall_guard=settings.stall_guard, arm=self._eps_arm(CS), stall_rate=settings.dwell_stall_rate,
         guard_fire_s=settings.stall_guard_fire_s, fast_engage=bool(settings.fast_engage and self.dwell_limiter is not None),
-        stuck_backoff=bool(self.v15 and settings.stuck_backoff))
+        stuck_backoff=bool(self.v15 and settings.stuck_backoff), acg_integ=self._eps_integ(CS),
+        acg_arm=bool(self._eps_arm(CS)))
       if self.v15:
         self._v15_after_sender(CS, sent, desired_angle, angle_ready)
       if self.dwell_limiter is not None:

@@ -530,3 +530,52 @@ class Mode10Monitor:
         self.logs.append(f"EPS mode10/11: {s['frames']} frames, P64 {s['p64']}, P66 {s['p66']}, onsets {self.p64_onsets}, "
                          f"max |iq_ref| {s['iq_ref_max']}, max |iq_meas| {s['iq_meas_max']}")
       self.stats = dict(frames=0, p64=0, p66=0, iq_ref_max=0, iq_meas_max=0)
+
+
+# ---------------------------------------------------------------- angle cap guard log
+ACG_BATCH = 10   # frames per carlog line: every frame's values, one line per 0.1 s
+
+
+class AcgLog:
+  """angle_cap_guard.AngleCapGuard status into the rlog (cloudlog). While steering, every frame's requested effort (the
+  sender's trajectory - wheel, before any effort limit), sent effort (the 0xE4 angle actually sent - wheel) and stage go
+  out, ACG_BATCH frames per line:
+    EPS acg g<gen> T|L cap <cap> v <v_ego>: req/sent/stage ...
+  T = /data/t2f_tune.json in force (the module's cap / guard / backoff limit the effort); L = no file, today's chain (dwell
+  limit + stall guard) limits it and the module only reports. Stage: n none, c cap, g stall-unwind guard, b arm backoff
+  (the module's stage; under L what it would have done), then k if the stuck back-off limited the frame too. A config line
+  at start and on every change (gen, loaded, cfg_err)."""
+  def __init__(self):
+    self.rows: list[str] = []
+    self.head = None
+    self.cfg_key = None
+    self.logs: list[str] = []
+
+  def config(self, tune) -> None:
+    key = (tune.generation, tune.loaded, tune.error)
+    if key == self.cfg_key:
+      return
+    self.cfg_key = key
+    c = tune.cfg
+    state = "in force" if tune.loaded else "absent or never parsed: legacy chain (dwell limit + stall guard)"
+    self.logs.append(f"EPS acg cfg: gen {tune.generation}, {tune.path} {state}, cap {c['cap_deg_low']:g}/{c['cap_deg_high']:g} "
+                     f"deg at {c['cap_v_low']:g}/{c['cap_v_high']:g} m/s, guard {int(c['guard_enable'])}, backoff "
+                     f"{int(c['arm_backoff_enable'])}, cfg_err {tune.error}")
+
+  def step(self, steering: bool, status: dict, tuned: bool, req_effort: float, sent_effort: float, stuck: bool,
+           v_ego: float) -> None:
+    if not steering:
+      self.flush()
+      return
+    if not self.rows:
+      self.head = (status.get("gen", 0), "T" if tuned else "L", status.get("cap", 0.0), v_ego)
+    st = str(status.get("stage", "none"))[:1] + ("k" if stuck else "")
+    self.rows.append(f"{req_effort:.1f}/{sent_effort:.1f}/{st}")
+    if len(self.rows) >= ACG_BATCH:
+      self.flush()
+
+  def flush(self) -> None:
+    if self.rows:
+      g, t, cap, v = self.head
+      self.logs.append(f"EPS acg g{g} {t} cap {cap:.1f} v {v:.1f}: " + " ".join(self.rows))
+      self.rows = []
