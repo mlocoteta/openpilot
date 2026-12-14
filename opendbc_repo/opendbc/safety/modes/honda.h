@@ -128,7 +128,11 @@ static int honda_nidec_brake(const CANPacket_t *msg) {
 //    and 0xC1 (boost Lever A, car/honda/meps/boost.py). 0xC2 / 0xC3 (Lever B x2, A+B) sit behind
 //    HONDA_BOOST_LEVER_B_ALLOWED, which stays 0 until the firmware owner clears Lever B. Always blocked: 0xA0-0xA7 (the raw
 //    multiplier, bypasses every boost interlock), 0xBA-0xBF, 0xC4-0xCF (the firmware takes d3 & 3: 0xC5 = Lever A, 0xC7 =
-//    both) and everything else. STANDBY / no lateral: byte 3 must be 0x00. Every other profile keeps byte 3 == 0.
+//    both) and everything else. A STANDBY frame (0x0D, zero target), lateral allowed or not, may carry 0x00 or a
+//    telemetry select 0xB0-0xB9 only (V14-NOSTALL handoff 2026-12-14: the EPS's 0xE4 hook reads byte 3 on every frame
+//    that passes DLC + counter + checksum and a 0xB0-0xB9 byte only picks the 0x6A5 view, so mode 8 can be selected at
+//    drive start and right after an EPS reset while openpilot is not steering); 0xA0-0xA7 and 0xC0-0xCF stay blocked
+//    there. Any other non-steering frame: byte 3 must be 0x00. Every other profile keeps byte 3 == 0.
 //  - steering needs a measured angle (0x14A, an RX check in this mode) no older than 50 ms
 //  - |target| <= the 3.6 m/s^2 angle: 0.9 x the EPS 4.0 m/s^2 table, extended as 1/v^2 below 5 and above 30 m/s,
 //    capped at 500 deg. No exemptions.
@@ -338,6 +342,12 @@ static bool honda_accord_byte3_ok(uint8_t b3) {
   return ok;
 }
 
+// T2F Accord 0xE4 byte 3 on a STANDBY frame (0x0D, zero target), lateral allowed or not: 0x00 or a telemetry mode select
+// 0xB0-0xB9. Never the multiplier (0xA0-0xA7) or a boost byte (0xC0-0xCF).
+static bool honda_accord_standby_byte3_ok(uint8_t b3) {
+  return (b3 == 0x00U) || ((b3 >= 0xB0U) && (b3 <= 0xB9U));
+}
+
 // real-time rate limit: the standard angle brands' window (lateral.h rt_angle_rate_limit_check): at most
 // 100 Hz * 250 ms * 1.2 + 1 = 31 steering frames per 250 ms, so the target moves at most 31 x the per-frame step
 // (jerk/EPS jump) per window. openpilot sends 100 Hz: 25 per window.
@@ -359,8 +369,15 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
   const uint8_t b3 = msg->data[3];
   bool violation = false;
   if (honda_angle_profile == HONDA_ANGLE_PROFILE_ACCORD_9G) {
-    // EPS V13-BOOST selector: the whitelist only on a DRIVE frame while lateral is allowed, else 0x00
-    violation |= (lateral_controls_allowed() && steering) ? !honda_accord_byte3_ok(b3) : (b3 != 0U);
+    // EPS V13-BOOST selector: the whitelist on a DRIVE frame while lateral is allowed, 0x00 / 0xB0-0xB9 on STANDBY,
+    // else 0x00
+    if (lateral_controls_allowed() && steering) {
+      violation |= !honda_accord_byte3_ok(b3);
+    } else if (standby) {
+      violation |= !honda_accord_standby_byte3_ok(b3);
+    } else {
+      violation |= b3 != 0U;
+    }
   } else {
     violation |= b3 != 0U;
   }

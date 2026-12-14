@@ -1483,11 +1483,13 @@ class TestHondaNidecAccord9gAngleSafety(TestHondaNidecFitAngleSafety):
     the EPS V13-BOOST selector (fork interface spec 2026-12-13): on a DRIVE frame while lateral is allowed only 0x00,
     0xB0-0xB9 (telemetry mode select), 0xC0 (boost off) and 0xC1 (Lever A); 0xC2 / 0xC3 (Lever B) stay blocked
     (HONDA_BOOST_LEVER_B_ALLOWED 0); 0xA0-0xA7 (raw multiplier), 0xBA-0xBF, 0xC4-0xCF and everything else blocked.
-    STANDBY or no lateral: 0x00 only. Every other profile keeps byte 3 == 0.
+    STANDBY (lateral allowed or not): 0x00 or a telemetry select 0xB0-0xB9 (V14-NOSTALL handoff 2026-12-14). No DRIVE
+    frame without lateral. Every other profile keeps byte 3 == 0.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_ACCORD_9G]
   SAFETY_PARAM = HondaSafetyFlags.NIDEC_ALT | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
   DRIVE_OK = frozenset({0x00, 0xC0, 0xC1} | {0xB0 | m for m in range(10)})
+  STANDBY_OK = frozenset({0x00} | {0xB0 | m for m in range(10)})
 
   def test_profile_is_9(self):
     self.assertEqual(self.PROFILE.index, 9)
@@ -1524,28 +1526,50 @@ class TestHondaNidecAccord9gAngleSafety(TestHondaNidecFitAngleSafety):
       self._start(0, 10.)
       self.assertFalse(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))
 
+  def test_standby_takes_only_zero_or_a_telemetry_select(self):
+    """STANDBY, lateral allowed or not: 0x00 and 0xB0-0xB9 (mode select) pass; the multiplier, every boost byte and the
+    rest stay blocked."""
+    for allowed in (False, True):
+      self._start(0, 10.)
+      self.safety.set_controls_allowed(allowed)
+      self.assertTrue(self._tx(self._raw_e4(0, 0x0D, 0x00)), allowed)
+      for b3 in [0xB0 | m for m in range(10)]:
+        self.assertTrue(self._tx(self._raw_e4(0, 0x0D, b3)), (allowed, hex(b3)))
+      for b3 in [0xA0 | c for c in range(8)] + [0xC0 | lv for lv in range(16)] + [0x01, 0xA8, 0xBA, 0xBF, 0xF1]:
+        self.assertFalse(self._tx(self._raw_e4(0, 0x0D, b3)), (allowed, hex(b3)))
+
+  def test_standby_select_needs_a_true_standby_frame(self):
+    """A select rides only on 0x0D with a zero target: a non-zero target, another marker or a torque-style byte 2 still
+    blocks it (and 0x00 there behaves as before)."""
+    self.safety.set_controls_allowed(False)
+    for b2, target in ((0x0D, 10), (0x0C, 0), (0x4D, 0), (0x8D, 0), (0x00, 0)):
+      self._start(0, 10.)
+      self.safety.set_controls_allowed(False)
+      self.assertFalse(self._tx(self._raw_e4(target, b2, 0xB8)), (hex(b2), target))
+
   def test_only_zero_without_lateral_or_on_standby(self):
     for allowed in (False, True):
       self._start(0, 10.)
       self.safety.set_controls_allowed(allowed)
       self.assertTrue(self._tx(self._raw_e4(0, 0x0D, 0x00)), allowed)
-      for b3 in [0xA0 | c for c in range(8)] + [0xB0 | m for m in range(10)] + [0xC0 | lv for lv in range(4)] + [0x01, 0xA8, 0xBA, 0xF1]:
+      for b3 in [0xA0 | c for c in range(8)] + [0xC0 | lv for lv in range(4)] + [0x01, 0xA8, 0xBA, 0xF1]:
         self.assertFalse(self._tx(self._raw_e4(0, 0x0D, b3)), (allowed, hex(b3)))
     self.safety.set_controls_allowed(False)
     for b3 in (0x00, 0xA0, 0xA3, 0xA7, 0xB0, 0xB1, 0xB7, 0xB8, 0xB9, 0xC0, 0xC1, 0xC3):
       self.assertFalse(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))         # no DRIVE frame at all without lateral
 
   def test_byte3_allow_list_exhaustive(self):
-    """All 256 byte-3 values: DRIVE with lateral takes exactly {0x00, 0xB0-0xB9, 0xC0, 0xC1}; STANDBY exactly {0x00}; no
-    DRIVE frame passes without lateral."""
+    """All 256 byte-3 values: DRIVE with lateral takes exactly {0x00, 0xB0-0xB9, 0xC0, 0xC1}; STANDBY exactly {0x00,
+    0xB0-0xB9}, lateral allowed or not; no DRIVE frame passes without lateral."""
     for b3 in range(256):
       self._start(0, 10.)
       self.assertEqual(self._tx(self._raw_e4(0, 0x4C, b3)), b3 in self.DRIVE_OK, hex(b3))
       self._start(0, 10.)
-      self.assertEqual(self._tx(self._raw_e4(0, 0x0D, b3)), b3 == 0x00, hex(b3))
+      self.assertEqual(self._tx(self._raw_e4(0, 0x0D, b3)), b3 in self.STANDBY_OK, hex(b3))
       self._start(0, 10.)
       self.safety.set_controls_allowed(False)
-      self.assertEqual(self._tx(self._raw_e4(0, 0x0D, b3)), b3 == 0x00, hex(b3))
+      self.assertEqual(self._tx(self._raw_e4(0, 0x0D, b3)), b3 in self.STANDBY_OK, hex(b3))
+      self.assertFalse(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))
 
   def test_selector_does_not_relax_the_angle_rule(self):
     for b3 in (0xB1, 0xB8, 0xB9, 0xC0, 0xC1):

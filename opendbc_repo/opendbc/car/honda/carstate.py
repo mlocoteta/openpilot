@@ -173,6 +173,9 @@ class CarState(CarStateBase):
     ret.seatbeltUnlatched = bool(cp.vl["SEATBELT_STATUS"]["SEATBELT_DRIVER_LAMP"] or not cp.vl["SEATBELT_STATUS"]["SEATBELT_DRIVER_LATCHED"])
 
     steer_status = self.steer_status_values[cp.vl["STEER_STATUS"]["STEER_STATUS"]]
+    # the raw status of the newest STEER_STATUS frame: panda's stock-AOL policy withdraws lateral on this very frame unless
+    # it reads 0 / 3 / 4 (opendbc/safety/modes/honda_stock_aol.h eps_lateral); carcontroller follows it on the same frame
+    self.eps_status_raw = int(cp.vl["STEER_STATUS"]["STEER_STATUS"])
     ret.steerFaultPermanent = steer_status not in ("NORMAL", "NO_TORQUE_ALERT_1", "NO_TORQUE_ALERT_2", "LOW_SPEED_LOCKOUT", "TMP_FAULT")
     if self.CP.flags & HondaFlags.BOSCH_ALT_RADAR:
       # TODO: See if this logic works for all other Honda

@@ -31,6 +31,10 @@ from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.lateral import apply_steer_angle_limits_vm
 from opendbc.car.vehicle_model import VehicleModel
 
+# STEER_STATUS values panda's stock-AOL policy steers on (honda_stock_aol.h eps_lateral, non-TJA); any other withdraws lateral
+EPS_STATUS_LATERAL_OK = (0, 3, 4)
+B7_LOG_EVERY_S = 30.0   # 0x6A5 B7 arm / engage counts, one carlog line per this long
+
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 SteerControlType = structs.CarParams.SteerControlType
@@ -182,6 +186,14 @@ class CarController(CarControllerBase):
     self.boost = Boost() if self.dwell_limiter is not None else None
     self.mode9 = Mode9Monitor() if self.boost is not None else None
     self.mode8_last = None
+    self.mode8_baseline = None     # B6 on the drive's first mode-8 frame
+    self.mode8_after_reset = None  # set by an EPS reset: the next mode-8 frame is logged as its B6 evidence
+    self.mode8_reset_count = None
+    self.mode8_prev_mode = None
+    self.b7_stats = [0, 0, 0, 0]   # frames, engaged, armed while engaged, armed while not engaged (since the last line)
+    self.b7_log_s = 0.0
+    self.eps_status_stops = 0
+    self.eps_status_log_frame = 0
     self.mult_ignored_logged = False
     self.boost_config = None
     self.tele_config = None
@@ -265,6 +277,52 @@ class CarController(CarControllerBase):
     latch = getattr(CS, 'ssv3_latch', None)
     return True if latch is None else latch.ready
 
+  def _eps_status_gate(self, CS, lkas_active: bool) -> bool:
+    """T2F Accord: STANDBY on the very frame the EPS reports a status panda's stock-AOL policy does not steer on
+    (STEER_STATUS not 0 / 3 / 4, e.g. 2 during a hard driver override). panda withdraws lateral on that 0x190 frame itself,
+    while carState -> controlsd -> carControl drops latActive 1-3 frames later, so those DRIVE frames were blocked (route
+    73: 95 rejected 0x4C frames, src 192, each one a 10 ms hole and a skipped counter at the EPS). Nothing else changes:
+    the next frame with an OK status steers again exactly as it would have once latActive returned."""
+    status = getattr(CS, 'eps_status_raw', 0)
+    ok = status in EPS_STATUS_LATERAL_OK
+    if lkas_active and not ok:
+      self.eps_status_stops += 1
+      if self.eps_status_stops == 1 or self.frame - self.eps_status_log_frame >= 500:
+        self.eps_status_log_frame = self.frame
+        carlog.warning(f"EPS status {status}: STANDBY this frame (panda withdraws lateral on it), stops {self.eps_status_stops}")
+      return False
+    return lkas_active
+
+  def _mode8_frame(self, t_ns: int, dat, reset_count: int) -> None:
+    """Mode 8 (RSTDISC) evidence for the V14-NOSTALL drive: the drive's baseline B6 (brown-out counter, expected 0) on the
+    first mode-8 frame, and B6 / B0 / B1 / B2 / B4:B5 on the first mode-8 frame after each EPS reset (0x6A2 reset or the tag
+    leaving mode 8). B6 up = undervoltage (R3) trip, B6 still 0 = hard reset (watchdog or reset pin)."""
+    d = decode_6a5_v12(dat)
+    fields = (f"B0 uv_debounce {d['uv_debounce']}, B1 r3_trip {d['r3_trip']}, B2 wdt_kick_disable {d['wdt_kick_disable']}, "
+              f"B4:B5 supply_adc {d['supply_adc']}, B3 tick_lo {d['tick_lo']}")
+    if self.mode8_baseline is None:
+      self.mode8_baseline = d['brownout']
+      carlog.warning(f"EPS mode8 baseline: B6 brownout {d['brownout']} (expected 0), {fields}")
+    if self.mode8_after_reset is not None:
+      n = self.mode8_after_reset
+      self.mode8_after_reset = None
+      b6 = d['brownout']
+      verdict = ("B6 rose: undervoltage (R3) trip" if b6 > self.mode8_baseline else
+                 "B6 unchanged: hard reset (watchdog or reset pin)")
+      carlog.warning(f"EPS mode8 after reset #{n}: B6 brownout {b6} (baseline {self.mode8_baseline}): {verdict}; {fields}")
+
+  def _b7_summary(self, b7: int) -> None:
+    """0x6A5 B7 bit 3 (anti-stall cutter armed) and bit 4 (LKAS engaged) per frame (the raw frames are in the rlog CAN): a
+    carlog count every B7_LOG_EVERY_S. V14-NOSTALL: armed should stay ~0 while engaged."""
+    st = self.b7_stats
+    st[0] += 1
+    if b7 & 0x10:
+      st[1] += 1
+      if b7 & 0x08:
+        st[2] += 1
+    elif b7 & 0x08:
+      st[3] += 1
+
   def _eps_frames(self, CS) -> None:
     """Every 0x6A5 frame of this update: the mode-9 alerts (a MULT == 3 stops the boost before this frame's byte 3 is
     picked) and the mode-8 reset-cause snapshot (log only)."""
@@ -272,9 +330,24 @@ class CarController(CarControllerBase):
     if diag is None or self.mode9 is None:
       return
     m = self.mode9
+    rw = getattr(CS, 'eps_reset_watch', None)
+    reset_count = rw.reset_count if rw is not None and rw.active else None
+    if reset_count is not None and self.mode8_reset_count is not None and reset_count != self.mode8_reset_count:
+      self.mode8_after_reset = reset_count
+    if reset_count is not None:
+      self.mode8_reset_count = reset_count
+    tag_ok = bool(getattr(diag, 'tag_layout', True))
     for t, dat in diag.batch:
       m.frame(t, dat, self.boost.last_c_sent)
-      if tele_tag_mode(dat[7]) == 8:
+      mode = tele_tag_mode(dat[7])
+      if tag_ok:
+        self._b7_summary(dat[7])
+        if self.mode8_prev_mode == 8 and mode != 8 and self.mode8_after_reset is None:
+          self.mode8_after_reset = f"{(reset_count or 0) + 1}?" if reset_count is not None else "?"   # tag drop, 0x6A2 may follow
+        self.mode8_prev_mode = mode
+      if mode == 8:
+        if tag_ok:
+          self._mode8_frame(t, dat, reset_count)
         snap = (dat[0], dat[1], dat[2], dat[6])
         if snap != self.mode8_last:
           self.mode8_last = snap
@@ -282,6 +355,13 @@ class CarController(CarControllerBase):
           carlog.warning(f"EPS mode8: uv_debounce {d['uv_debounce']}, r3_trip {d['r3_trip']}, wdt_kick_disable "
                          f"{d['wdt_kick_disable']}, tick_lo {d['tick_lo']}, supply_adc {d['supply_adc']}, brownout {d['brownout']}"
                          f" ({'soft R3/DTC' if d['brownout'] else 'hard'} reset signature)")
+    self.b7_log_s += DT_CTRL
+    if self.b7_log_s >= B7_LOG_EVERY_S - 1e-6 and self.b7_stats[0]:
+      self.b7_log_s = 0.0
+      n, eng, arm_eng, arm_idle = self.b7_stats
+      carlog.warning(f"EPS B7: {n} frames, engaged {eng}, armed while engaged {arm_eng} "
+                     f"({100.0 * arm_eng / eng if eng else 0.0:.1f}%), armed while not engaged {arm_idle}")
+      self.b7_stats = [0, 0, 0, 0]
     if m.stop:
       self.boost.fault_stop(m.stop)
     for line in m.logs:
@@ -315,12 +395,14 @@ class CarController(CarControllerBase):
         b7_new = diag.last_ts != self.tele_diag_ts
         self.tele_diag_ts = diag.last_ts
         tag_valid = diag.tag_layout
-      select = t.step(bool(sent), ready, b7, b7_new, tag_valid)
+      rw = getattr(CS, 'eps_reset_watch', None)
+      reset_count = rw.reset_count if rw is not None and rw.active else None
+      select = t.step(bool(sent), ready, b7, b7_new, tag_valid, standby=not sent, reset_count=reset_count)
       for line in t.logs:
         carlog.warning(line)
       t.logs.clear()
     boost_b3 = self.boost.commit(bool(sent), ready) if self.boost is not None else None
-    byte3 = schedule_byte3(bool(sent) and ready, select, boost_b3)
+    byte3 = schedule_byte3(bool(sent) and ready, select, boost_b3, standby=not sent)
     if latch is not None:
       latch.update(bool(sent and byte3 == 0))
       for line in latch.logs:
@@ -453,6 +535,8 @@ class CarController(CarControllerBase):
       mset = current_settings(self.modified_eps_settings)
       self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
       lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
+      if self.tele is not None:
+        lkas_active = self._eps_status_gate(CS, lkas_active)
     else:
       limited_torque = rate_limit(torque_cmd, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
                                   self.params.STEER_DELTA_UP * DT_CTRL)
