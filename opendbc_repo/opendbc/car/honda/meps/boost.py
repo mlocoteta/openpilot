@@ -14,8 +14,8 @@ Authoritative spec: V13-BOOST fork interface 2026-12-13 (analysis-2017accord spe
 Timing: the boost needs a continuous 0xC1 stream; each frame keeps it alive ~203 ms; it becomes active ~24 ms after the first
 frame. To stop: 0xC0 for 2-3 frames (CLEAR_FRAMES); a stopped stream also ends it, but only after ~203 ms.
 
-Per-frame priority (schedule_byte3), one data[3] per frame, only on a ready DRIVE frame (else 0x00; panda allows nothing
-else there):
+Per-frame priority (schedule_byte3), one data[3] per frame, on a ready DRIVE frame (a STANDBY frame carries only a mode
+select, else 0x00; panda allows nothing else there):
   1. the 0x6A5 mode != the wanted mode: 0xB0 | mode, at most once per ~100 ms (telemetry.TeleSelect); does not interrupt
      the boost (its ~203 ms freshness spans the frame)
   2. boost wanted and the gates pass: 0xC0 | lever (0xC1)
@@ -127,10 +127,13 @@ def is_boost_byte(b3: int) -> bool:
   return (int(b3) & GUARD_MASK) == GUARD
 
 
-def schedule_byte3(drive_ready: bool, select: int | None, boost: int | None) -> int:
-  """The spec's per-frame priority: a mode select, else the boost's byte (stream 0xC1 or the 0xC0 clear), else 0x00. Only a
-  ready DRIVE frame carries anything but 0x00."""
+def schedule_byte3(drive_ready: bool, select: int | None, boost: int | None, standby: bool = False) -> int:
+  """The spec's per-frame priority: a mode select, else the boost's byte (stream 0xC1 or the 0xC0 clear), else 0x00. A ready
+  DRIVE frame may carry any of them; a STANDBY frame only a telemetry select 0xB0-0xB9 (panda profile 9, V14-NOSTALL
+  handoff 2026-12-14); anything else 0x00."""
   if not drive_ready:
+    if standby and select is not None and 0xB0 <= select <= 0xB9:
+      return select
     return 0x00
   if select is not None:
     return select

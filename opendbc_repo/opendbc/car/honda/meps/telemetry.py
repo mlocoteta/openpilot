@@ -175,15 +175,23 @@ def derate_torque(c: int) -> int:
 class TeleSelect:
   """The telemetry mode select, per frame, highest priority in the byte-3 scheduler (meps/boost.py schedule_byte3).
 
-  step(drive, ready, b7, b7_new, tag_valid) -> 0xB0 | mode to send this frame, or None.
-    drive      this frame goes out as DRIVE (panda allows a select only there, with lateral allowed)
-    ready      the SSV3 angle latch is confirmed (meps/ssv3_latch.py), so the board no longer needs byte 3 = 0x00
-    b7         the latest 0x6A5 B7 (None: no 0x6A5 seen); b7_new: a new 0x6A5 arrived since the last frame
-    tag_valid  B7 is a V12/V13 tag, not the DIAG build's rolling counter (meps/limit_diag.EpsLimitDiag.tag_layout)
+  step(drive, ready, b7, b7_new, tag_valid, standby, reset_count) -> 0xB0 | mode to send this frame, or None.
+    drive        this frame goes out as DRIVE (panda allows a select there with lateral allowed)
+    ready        the SSV3 angle latch is confirmed (meps/ssv3_latch.py), so the board no longer needs DRIVE byte 3 = 0x00
+    b7           the latest 0x6A5 B7 (None: no 0x6A5 seen); b7_new: a new 0x6A5 arrived since the last frame
+    tag_valid    B7 is a V12/V13 tag, not the DIAG build's rolling counter (meps/limit_diag.EpsLimitDiag.tag_layout)
+    standby      this frame goes out as STANDBY (0x0D, zero target). V14-NOSTALL handoff 2026-12-14: panda (profile 9)
+                 lets a STANDBY frame carry 0xB0-0xB9 whether lateral is allowed or not, and the EPS's 0xE4 hook reads
+                 byte 3 on every frame that passes its checks. The SSV3 board ignores byte 3 and never latches on STANDBY,
+                 so no `ready` is needed there. Before this, selects went out only on ready DRIVE frames: route 72
+                 selected mode 8 33.7 s into the drive (2 s after lateral first engaged), route 75 not in its first
+                 minute, and route 73's three resets stayed in mode 0 for 8.7 / 27 / 2.2 s, until lateral came back
+    reset_count  meps/reset_watch's EPS reset count (0x6A2 gap > 60 ms, counter resumed at 1); None: not tracked
   Rule (spec): when the fresh tag's mode differs from the wanted mode, send 0xB0 | mode, at most once per RESELECT_GAP_S.
-  With no tag yet, one initial select goes out (mode != 0 only: mode 0 is the EPS's own power-on mode). After an EPS reset
-  the tag drops to mode 0 and the very next ready DRIVE frame re-selects (the last select is long past). Log lines are
-  queued on `logs`."""
+  With no tag yet, one initial select goes out (mode != 0 only: mode 0 is the EPS's own power-on mode). An EPS reset
+  (reset_count moved, or the tag dropped to another mode) re-selects on the very next frame that may carry it, without
+  waiting for the 100 ms gap or a fresh tag, and repeats every RESELECT_GAP_S until the tag confirms. Log lines are queued
+  on `logs`."""
   def __init__(self, mode: int = 0, source: str = SRC_DEFAULT):
     self.mode = valid_mode(mode)
     self.source = source
@@ -194,6 +202,10 @@ class TeleSelect:
     self.stale_s = 1e9
     self.tag_mode = None
     self.select_log_s = 1e9
+    self.reset_count = None
+    self.reset_pending = False   # an EPS reset was seen and the tag has not confirmed the mode since
+    self.selects_at_reset = 0    # a confirm after a reset needs a select sent after it
+    self.resets = 0
     self.logs: list[str] = []
 
   def configure(self, mode: int, source: str) -> None:
@@ -205,9 +217,21 @@ class TeleSelect:
   def tag_fresh(self) -> bool:
     return self.tag_mode is not None and self.stale_s <= TAG_STALE_S + 1e-9
 
-  def step(self, drive: bool, ready: bool, b7: int | None, b7_new: bool, tag_valid: bool = True) -> int | None:
+  def step(self, drive: bool, ready: bool, b7: int | None, b7_new: bool, tag_valid: bool = True, standby: bool = False,
+           reset_count: int | None = None) -> int | None:
     self.since_select_s += DT_CTRL
     self.select_log_s += DT_CTRL
+    fresh_reset = False
+    if reset_count is not None:
+      if self.reset_count is not None and reset_count != self.reset_count and self.mode != 0:
+        fresh_reset = True
+        self.resets += 1
+        self.reset_pending = True
+        self.selects_at_reset = self.selects
+        self.confirmed = False
+        self.logs.append(f"EPS tele: EPS reset #{reset_count} (0x6A2): re-selecting mode {self.mode} ({MODE_NAMES[self.mode]})"
+                         f" on the next frame")
+      self.reset_count = reset_count
     if b7_new and b7 is not None and tag_valid:
       self.stale_s = 0.0
       m = tag_mode(b7)
@@ -215,28 +239,39 @@ class TeleSelect:
         if self.confirmed and m != self.mode:
           self.logs.append(f"EPS tele tag: mode {m} (selected {self.mode}, {MODE_NAMES[self.mode]}): EPS reset? re-selecting")
           self.confirmed = False
+          self.reset_pending = True
+          self.selects_at_reset = self.selects
+          fresh_reset = True
       self.tag_mode = m
-      if m == self.mode and not self.confirmed and self.selects:
+      if m == self.mode and not self.confirmed and self.selects > self.selects_at_reset:
         self.confirmed = True
+        self.reset_pending = False
         self.logs.append(f"EPS tele mode confirmed: tag mode {m} ({MODE_NAMES[m]}) {self.since_select_s:.2f} s after select "
                          f"{self.selects}")
     else:
       self.stale_s += DT_CTRL
 
-    if not (drive and ready):
+    if not ((drive and ready) or (standby and not drive)):
       return None
-    if self.tag_fresh:
+    if self.reset_pending:
+      # right after an EPS reset: the tag may still show the old mode or be stale while the EPS reboots; select anyway
+      want = True
+      gap_ok = fresh_reset or self.since_select_s >= RESELECT_GAP_S - 1e-6
+    elif self.tag_fresh:
       self.initial_done = True       # a tag was seen: no blind initial select is needed any more
       want = self.tag_mode != self.mode
+      gap_ok = self.since_select_s >= RESELECT_GAP_S - 1e-6
     else:
       want = not self.initial_done and self.mode != 0
-    if not want or self.since_select_s < RESELECT_GAP_S - 1e-6:
+      gap_ok = self.since_select_s >= RESELECT_GAP_S - 1e-6
+    if not want or not gap_ok:
       return None
     self.initial_done = True
     self.selects += 1
     self.since_select_s = 0.0
-    if self.select_log_s >= SELECT_LOG_GAP_S - 1e-6 or self.selects == 1:
+    if self.select_log_s >= SELECT_LOG_GAP_S - 1e-6 or self.selects == 1 or fresh_reset:
       self.select_log_s = 0.0
       tag_txt = str(self.tag_mode) if self.tag_fresh else "none"
-      self.logs.append(f"EPS tele select: mode {self.mode} ({MODE_NAMES[self.mode]}), tag mode {tag_txt}, selects {self.selects}")
+      self.logs.append(f"EPS tele select: mode {self.mode} ({MODE_NAMES[self.mode]}), tag mode {tag_txt}, selects {self.selects}"
+                       f", on {'DRIVE' if drive else 'STANDBY'}")
     return tele_byte3(self.mode)
