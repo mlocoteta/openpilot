@@ -30,7 +30,7 @@ boost runs only while ALL hold:
   - not steeringPressed
   - no steerFaultTemporary / steerFaultPermanent, no EPS reset in the last RESET_HOLDOFF_S
   - vEgo <= BOOST_MAX_SPEED_FLAG (default DEFAULT_MAX_SPEED) and max(|wheel|, |planned target|) <= BOOST_MAX_ANGLE_FLAG
-    (default DEFAULT_MAX_ANGLE = 40 deg: all 7 earlier resets were at 3.6-13 m/s with angles > 40 deg)
+    (default DEFAULT_MAX_ANGLE = 175 deg since 2026-12-14; it was 40 deg for the first V13-BOOST test)
   - no mode-9 MULT == 3 fault this drive (Mode9Monitor: x2 applied without 0xC2 / 0xC3 -> stop at once, report, stay off)
 The existing effort guards (dwell limit / 0x6A2 + 0x6A5 stall guard, meps/dwell_limit.py, meps/stall_guard.py) are unchanged
 and run with the boost on or off.
@@ -58,7 +58,9 @@ LEVER_NAMES = {0: "off", 1: "A (hold)", 2: "B (x2)", 3: "A+B"}
 
 DEFAULT_MAX_SPEED = 8.0     # m/s
 MAX_SPEED_CAP = 12.0
-DEFAULT_MAX_ANGLE = 40.0    # deg, |wheel| and |planned target| (spec: first test window <= 40 deg)
+# deg, |wheel| and |planned target|. 40 (V13-BOOST first test window) -> 175 (V14 handoff item 4, 2026-12-14: the stuck turns
+# and resets were at 80-170 deg and 5-7 m/s, outside the old window). The lever itself stays off (/data/HondaEpsBoost 0).
+DEFAULT_MAX_ANGLE = 175.0
 MAX_ANGLE_CAP = 180.0
 DEFAULT_B_MAX_ANGLE = 30.0  # deg, Lever B
 B_MAX_ANGLE_CAP = 45.0

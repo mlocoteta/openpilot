@@ -14,6 +14,7 @@ from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, Lin
 from opendbc.car.honda.meps.reset_watch import EpsResetWatch
 from opendbc.car.honda.meps.limit_diag import MSG as EPS_LIMIT_DIAG_MSG, EpsLimitDiag
 from opendbc.car.honda.meps.dwell_limit import dwell_limit_car
+from opendbc.car.honda.meps.v15 import DiagWatch, EpsSilenceWatch
 from opendbc.car.honda.meps.ssv3_latch import SS_STATUS_MSG, Ssv3AngleLatch
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
@@ -59,6 +60,14 @@ class CarState(CarStateBase):
     self.eps_reset_watch = EpsResetWatch(self.linear_angle.enabled)
     # 0x6A5 limiter telemetry (DIAG EPS firmware only): logged, never a fault, never required
     self.eps_limit_diag = EpsLimitDiag(eps_limit_diag_parsed(CP))
+    # T2F Accord (V15 fork side, meps/v15.py): EPS-silence detector (0x6A2 + 0x6A4 gone > 1 s with the bus up) and the
+    # UDS / diagnostic traffic logger (fed raw CAN by interface.update); both log, the silence also faults
+    v15_car = dwell_limit_car(CP)
+    self.eps_silence = EpsSilenceWatch(v15_car)
+    self.diag_watch = DiagWatch(v15_car)
+    self.v15_last_6a5 = None    # newest 0x6A5 payload (for the silence line)
+    self.v15_lat = False        # CarController: the sender steered last frame
+    self.v15_handback = ""      # CarController: a stuck / arm hand-back holds the request off (the alert's text)
     # T2F Accord angle mode: the SSV3 board's build-6 angle latch (SS_STATUS byte 1 bit 5), so CarController holds 0xE4
     # byte 3 at 0x00 until the board has latched LKAS off (meps/ssv3_latch.py); receive-only, never a fault
     self.ssv3_latch = Ssv3AngleLatch() if ssv3_latch_parsed(CP) else None
@@ -243,6 +252,15 @@ class CarState(CarStateBase):
     if self.linear_angle.latched:
       ret.steeringAngleDeg = self.linear_angle.angle_deg
     self.eps_reset_watch.update(cp, self.eps_cal_status.build_id, ret.vEgo)
+    if self.eps_silence.enabled:
+      if self.eps_limit_diag.batch:
+        self.v15_last_6a5 = self.eps_limit_diag.batch[-1][1]
+      rw = self.eps_reset_watch
+      if self.eps_silence.update(cp, ret.vEgo, ret.steeringAngleDeg, self.v15_lat, self.v15_last_6a5,
+                                 rw.reset_count if rw.active else None):
+        ret.steerFaultTemporary = True
+      if self.v15_handback:
+        ret.steerFaultTemporary = True
 
     # instantaneous stalk states, before the hold in update_blinker_from_stalk
     self.left_stalk_raw = bool(cp.vl["SCM_FEEDBACK"]["LEFT_BLINKER"])

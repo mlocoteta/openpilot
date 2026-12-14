@@ -245,7 +245,8 @@ class ArmCar(V12Car):
   def set(self, code, scale, dwell=True, min_speed=0.0):
     self.ci.CC.modified_eps_settings = SimpleNamespace(current=lambda: ModifiedEpsSettings(
       dwell_limit=dwell, torque_mult_code=code, mult_lat_scale=scale, mult_min_speed=min_speed,
-      dwell_stall_aware=getattr(self, "aware", True), stall_guard=getattr(self, "guard", True)))
+      dwell_stall_aware=getattr(self, "aware", True), stall_guard=getattr(self, "guard", True),
+      arm_drop=False))   # the guard on its own; the V15 arm drop (meps/v15.py) has its own tests (test_eps_v15_fork.py)
 
   def frames(self):
     out = super().frames()

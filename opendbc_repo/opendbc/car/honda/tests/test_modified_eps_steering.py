@@ -55,7 +55,8 @@ def test_angle_mode_levels_are_the_old_levels_near_centre_and_not_settings():
                                                                 "torque_mult_code", "mult_lat_scale", "cmd_lowpass",
                                                          "cmd_lowpass_hz", "boost_lever", "boost_max_speed", "boost_max_angle", "boost_b_armed", "boost_b_max_angle", "mult_min_speed", "tele_mode", "tele_source",
                                                          "tele_next", "dwell_stall_aware", "dwell_stall_rate", "stall_guard",
-                                                         "stall_guard_fire_s", "fast_engage"}
+                                                         "stall_guard_fire_s", "fast_engage", "stuck_backoff", "arm_drop",
+                                                         "zero_speed"}
 
 
 def test_the_hold_restarts_when_the_torque_comes_back():
