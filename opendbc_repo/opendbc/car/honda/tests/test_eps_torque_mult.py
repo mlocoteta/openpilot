@@ -55,7 +55,8 @@ class MultCar(Car):
     cs = self.ci.update([(self.t, frames)])
     self.ci.CS.out = structs.CarState(vEgo=self.v, steeringAngleDeg=cs.steeringAngleDeg, steeringRateDeg=0.0,
                                       steerFaultTemporary=self.fault_temp, steerFaultPermanent=self.fault_perm,
-                                      steeringPressed=bool(getattr(self, "pressed", False))).as_reader()
+                                      steeringPressed=bool(getattr(self, "pressed", False)),
+                                      steeringTorque=float(getattr(self, "tq", 0.0))).as_reader()
     cc = structs.CarControl(latActive=lat)
     cc.actuators.steeringAngleDeg = float(desired)
     _, sends = self.ci.apply(cc.as_reader(), self.t)

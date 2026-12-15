@@ -1500,6 +1500,23 @@ class TestHondaNidecAccord9gAngleSafety(TestHondaNidecFitAngleSafety):
       self.assertTrue(self._tx(self._raw_e4(0, 0x4C, b3)), hex(b3))
       self.assertTrue(self._tx(self._raw_e4(self._step(10.) - 1, 0x4C, b3)), hex(b3))
 
+  def test_v15_mode_10_11_alternation_on_engaged_frames(self):
+    """Mat's handoff 2026-12-15 (telemetry modes 10/11 alternation): an engaged DRIVE stream that walks its target and
+    carries 0xBA / 0xBB every 25th frame (0x00 otherwise) is never blocked: no TX block on 0xE4 with byte 3 = 0xBB (or
+    0xBA) while steering, with the target moving on the select frames too. 0xC1 is not part of it."""
+    self._start(0, 10.)
+    target, sent = 0, []
+    for i in range(400):
+      target += 1 if (i // 100) % 2 == 0 else -1     # 0.1 deg per frame, out to 10 deg and back
+      b3 = (0xBA if (i // 25) % 2 == 0 else 0xBB) if i % 25 == 0 else 0x00
+      _advance(self)                                   # 100 Hz, as the car sends them
+      self._set_meas(target)
+      self.assertTrue(self._tx(self._raw_e4(target, 0x4C, b3)), (i, target, hex(b3)))
+      sent.append(b3)
+    self.assertEqual(sent.count(0xBB), 8)
+    self.assertEqual(sent.count(0xBA), 8)
+    self.assertNotIn(0xC1, sent)
+
   def test_raw_multiplier_always_blocked(self):
     """0xA0-0xA7 bypasses every boost interlock in the firmware: never, DRIVE or STANDBY, lateral or not."""
     for allowed in (True, False):

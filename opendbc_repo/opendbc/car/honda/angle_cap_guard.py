@@ -102,6 +102,56 @@ LIMITS = {
 
 DEFAULT_PATH = "/data/t2f_tune.json"
 
+# fork (2026-12-15, Mat's "override re-engage hysteresis + telemetry modes 10/11 alternation" handoff): the same file also
+# carries the fork's own rearm_* / tele_* settings. They never switch the effort chain: only a file holding at least one
+# angle-cap-guard key (any key of LEGACY: cap_*, guard_*, arm_backoff_* and the backoff's arm_* tuning) hands the effort
+# limit to AngleCapGuard (TuneFile.loaded). A file with only rearm_* / tele_* keys leaves the legacy chain in force.
+FORK_DEFAULTS = {
+    "rearm_enable": True,       # false = today's immediate re-engage after an override drop
+    "rearm_trigger_tq": 90.0,   # |steeringTorque| in the 0.1 s before the drop that marks it as a driver override
+    "rearm_tq": 60.0,           # |steeringTorque| must stay below this...
+    "rearm_hold_s": 0.5,        # ...for this long before lateral is requested again
+    "tele_modes": (10, 11),     # the 0x6A5 mode cycle (V15-CHOPSRC); [10] = route 7c's single mode-10 select
+    "tele_period_s": 0.25,      # time per mode
+}
+FORK_LIMITS = {
+    "rearm_trigger_tq": (0.0, 500.0),
+    "rearm_tq": (0.0, 500.0),
+    "rearm_hold_s": (0.0, 3.0),
+    "tele_period_s": (0.1, 5.0),
+}
+TELE_CYCLE_MODES = (10, 11)     # the only modes the cycle may hold (0xE4 byte 3 0xBA / 0xBB)
+
+
+def has_acg_keys(raw):
+    """True when the file holds at least one angle-cap-guard key (that, and only that, selects the acg chain)."""
+    return isinstance(raw, dict) and any(k in LEGACY for k in raw)
+
+
+def parse_fork_config(raw):
+    """The fork's rearm_* / tele_* keys: a full, range-clamped dict, or raise ValueError (the whole file is then rejected)."""
+    if not isinstance(raw, dict):
+        raise ValueError("config must be a JSON object")
+    cfg = dict(FORK_DEFAULTS)
+    if "rearm_enable" in raw:
+        if not isinstance(raw["rearm_enable"], bool):
+            raise ValueError("rearm_enable must be true/false")
+        cfg["rearm_enable"] = raw["rearm_enable"]
+    for k, (lo, hi) in FORK_LIMITS.items():
+        if k not in raw:
+            continue
+        v = raw[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+            raise ValueError(f"{k} must be a number")
+        cfg[k] = float(_clip(v, lo, hi))
+    if "tele_modes" in raw:
+        m = raw["tele_modes"]
+        if (not isinstance(m, list) or not 1 <= len(m) <= 8 or
+                any(isinstance(x, bool) or not isinstance(x, int) or x not in TELE_CYCLE_MODES for x in m)):
+            raise ValueError("tele_modes must be a list of 10 / 11 (1-8 entries)")
+        cfg["tele_modes"] = tuple(m)
+    return cfg
+
 
 def _clip(x, lo, hi):
     return lo if x < lo else hi if x > hi else x
@@ -145,7 +195,11 @@ class TuneFile:
         self.error = None         # last parse error, for logging
         # fork (2026-12-14): True while a file's config is in force (a good parse, file still present). The fork's
         # 0xE4 path only hands the effort limit to AngleCapGuard while this is True; otherwise today's chain runs.
+        # 2026-12-15: ... and the file holds at least one angle-cap-guard key (has_acg_keys); a rearm_* / tele_* only
+        # file is `present` (its fork settings apply) but not `loaded`.
         self.loaded = False
+        self.present = False
+        self.fork = dict(FORK_DEFAULTS)
         self._mtime = None
         self._next_poll = -1e9
         self.poll(force=True)
@@ -160,7 +214,8 @@ class TuneFile:
         except OSError:
             if self._mtime is not None:   # file was deleted -> back to legacy
                 self.cfg, self._mtime, self.error = dict(LEGACY), None, None
-                self.loaded = False
+                self.loaded = self.present = False
+                self.fork = dict(FORK_DEFAULTS)
                 self.generation += 1
             return self.cfg
         if mtime == self._mtime:
@@ -168,8 +223,11 @@ class TuneFile:
         self._mtime = mtime
         try:
             with open(self.path, "r") as f:
-                self.cfg = parse_config(json.load(f))
-            self.loaded = True
+                raw = json.load(f)
+            cfg, fork = parse_config(raw), parse_fork_config(raw)
+            self.cfg, self.fork = cfg, fork
+            self.loaded = has_acg_keys(raw)
+            self.present = True
             self.error = None
             self.generation += 1
         except (OSError, ValueError) as e:   # json.JSONDecodeError is a ValueError
