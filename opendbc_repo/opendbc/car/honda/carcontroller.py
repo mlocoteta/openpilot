@@ -15,8 +15,9 @@ from opendbc.car.honda.meps.dwell_limit import LOG_EVERY_S as DWELL_LOG_EVERY_S,
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, LOG_EVERY_S as MULT_LOG_EVERY_S, TorqueMult
 from opendbc.car.honda.meps.telemetry import MODE_NAMES as TELE_MODE_NAMES, TeleSelect, decode_6a5_v12, tag_mode as tele_tag_mode
 from opendbc.car.honda.meps.boost import Boost, Mode9Monitor, schedule_byte3
-from opendbc.car.honda.meps.v15 import AcgLog, ArmDrop, Byte3Log, CapLog, EngageLog, Mode10Monitor, StuckBackoff
-from opendbc.car.honda.angle_cap_guard import AngleCapGuard
+from opendbc.car.honda.meps.v15 import (AcgLog, ArmDrop, Byte3Log, CapLog, EngageLog, Mode10Monitor, RearmHold, StuckBackoff,
+                                         TELE_CONFIRM_S, TeleCycle)
+from opendbc.car.honda.angle_cap_guard import FORK_DEFAULTS, AngleCapGuard
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -193,6 +194,12 @@ class CarController(CarControllerBase):
     self.cap_log = CapLog() if self.v15 else None
     self.byte3_log = Byte3Log() if self.v15 else None
     self.mode10 = Mode10Monitor() if self.v15 else None
+    # same car (2026-12-15, Mat's handoff): no re-engage after a driver-override drop until the wheel torque has been low
+    # for rearm_hold_s (meps/v15.RearmHold), and the 0x6A5 mode 10 / 11 alternation (meps/v15.TeleCycle); both set from
+    # /data/t2f_tune.json rearm_* / tele_* (angle_cap_guard.FORK_DEFAULTS), which never switch the effort chain
+    self.rearm = RearmHold() if self.v15 else None
+    self.tele_cycle = TeleCycle() if self.v15 else None
+    self.tele_cycle_config = None
     self.v15_reason = ""
     self.v15_pressed = False
     self.v15_silence_returns = 0
@@ -348,6 +355,12 @@ class CarController(CarControllerBase):
     handback = ("EPS stall: steering handed back" if self.stuck.handback else
                 "EPS fault pin chatter: steering paused" if dropping and mset.arm_drop else "")
     CS.v15_handback = handback
+    tq = float(CS.out.steeringTorque)
+    self.rearm.observe(tq)
+    rearm_hold = self.rearm.gate(self._fork_cfg(), tq)
+    for line in self.rearm.logs:
+      carlog.warning(line)
+    self.rearm.logs.clear()
     pressed = bool(CS.out.steeringPressed)
     release = self.v15_pressed and not pressed
     self.v15_pressed = pressed
@@ -362,7 +375,13 @@ class CarController(CarControllerBase):
       self.v15_reason = handback
     elif restart:
       self.v15_reason = "override release restart"
-    return bool(lkas_active and not silent and not handback and not restart)
+    elif rearm_hold and lkas_active:
+      self.v15_reason = "EPS rearm hold"
+    return bool(lkas_active and not silent and not handback and not restart and not rearm_hold)
+
+  def _fork_cfg(self) -> dict:
+    """/data/t2f_tune.json rearm_* / tele_* (the defaults with no file), polled by AngleCapGuard once a second."""
+    return self.angle_guard.tune.fork if self.angle_guard is not None else FORK_DEFAULTS
 
   def _v15_after_sender(self, CS, sent: bool, desired_deg: float, angle_ready: bool) -> None:
     s = self.angle_sender
@@ -370,6 +389,12 @@ class CarController(CarControllerBase):
     CS.v15_lat = bool(sent)
     reason = self.v15_reason or ("EPS not ready" if not angle_ready else "sender refused (wheel beyond the limit)")
     self.engage_log.step(bool(sent), wheel, float(desired_deg), v, reason)
+    if self.engage_log.last_duration is not None and self.rearm.drop(self._fork_cfg(), reason, wheel, v):
+      self.engage_log.note_hold()
+    for line in self.rearm.logs:
+      carlog.warning(line)
+    self.rearm.logs.clear()
+    self.engage_log.tick(self.rearm.holds)
     g = self.stall_guard
     limited = bool(sent and g is not None and g.limited)
     self.cap_log.step(limited, s.guard_req_effort, s.out_angle - wheel, s.guard_ceiling, wheel, v)
@@ -496,7 +521,22 @@ class CarController(CarControllerBase):
       if silence is not None and silence.returns != self.v15_silence_returns:
         self.v15_silence_returns = silence.returns
         t.force_reselect("EPS back after a silence")
-      select = t.step(bool(sent), ready, b7, b7_new, tag_valid, standby=not sent, reset_count=reset_count)
+      c = self.tele_cycle
+      if c is not None and t.mode in (10, 11):
+        # V15: the drive's mode is 10 or 11 -> the 10 / 11 alternation (meps/v15.TeleCycle) owns the select
+        f = self._fork_cfg()
+        c.configure(f["tele_modes"], f["tele_period_s"])
+        if (c.modes, c.period_s) != self.tele_cycle_config:
+          self.tele_cycle_config = (c.modes, c.period_s)
+          carlog.warning(f"EPS tele cycle config: modes {list(c.modes)} every {c.period_s:g} s (drive mode {t.mode} from "
+                         f"{t.source}), confirm within {TELE_CONFIRM_S * 1000:.0f} ms")
+        select = c.step(bool((sent and ready) or not sent), b7, b7_new, tag_valid)
+        c.tick()
+        for line in c.logs:
+          carlog.warning(line)
+        c.logs.clear()
+      else:
+        select = t.step(bool(sent), ready, b7, b7_new, tag_valid, standby=not sent, reset_count=reset_count)
       for line in t.logs:
         carlog.warning(line)
       t.logs.clear()

@@ -39,6 +39,7 @@ from collections import deque
 
 from opendbc.car import DT_CTRL
 from opendbc.car.carlog import carlog
+from opendbc.car.honda.meps.telemetry import MODE_NAMES as TELE_MODE_NAMES, TAG_STALE_S, TELE_GUARD, tag_mode as tele_tag_mode
 
 STUCK_FLAG = "/data/HondaEpsStuckBackoff"   # "0" = off
 ARM_DROP_FLAG = "/data/HondaEpsArmDrop"      # "0" = off
@@ -365,26 +366,117 @@ class ArmDrop:
     return self.dropping
 
 
+# ---------------------------------------------------------------- override re-engage hysteresis (2026-12-15)
+REARM_LOOKBACK_S = 0.1      # the torque window before a drop that decides whether it was a driver override
+REARM_REASONS = {"EPS status 2": "status2", "override release restart": "override"}
+
+
+class RearmHold:
+  """Mat's handoff "override re-engage hysteresis" (route 7c: 62 of 109 disengagements were EPS status 2 with |tq| 103-137,
+  re-engaged ~40 ms later and dropped again 0.2 s later while the driver still held the wheel). After a disengagement whose
+  reason is EPS status 2 or the override release restart, with |steeringTorque| >= rearm_trigger_tq at any point in the
+  REARM_LOOKBACK_S before it, lateral is not requested again until |steeringTorque| < rearm_tq continuously for
+  rearm_hold_s (and every other re-engage condition holds: this only adds a gate). A status-2 drop with low torque keeps
+  today's behaviour. Settings: /data/t2f_tune.json rearm_* (angle_cap_guard.FORK_DEFAULTS), on with no file.
+  Per frame: observe(tq) first, gate(cfg, tq) -> True while it holds the request off, then drop(...) on a disengage."""
+  def __init__(self):
+    self.tq: deque[float] = deque(maxlen=round(REARM_LOOKBACK_S / DT_CTRL))
+    self.holding = False
+    self.held_s = 0.0
+    self.quiet_s = 0.0
+    self.peak = 0.0
+    self.low = math.inf
+    self.holds = 0
+    self.logs: list[str] = []
+
+  def observe(self, tq: float) -> None:
+    self.tq.append(abs(float(tq)))
+
+  def gate(self, cfg: dict, tq: float) -> bool:
+    if not self.holding:
+      return False
+    if not cfg["rearm_enable"]:
+      self._release("rearm_enable off")
+      return False
+    a = abs(float(tq))
+    self.held_s += DT_CTRL
+    self.peak, self.low = max(self.peak, a), min(self.low, a)
+    self.quiet_s = self.quiet_s + DT_CTRL if a < cfg["rearm_tq"] else 0.0
+    if self.quiet_s >= cfg["rearm_hold_s"] - 1e-9:
+      self._release("")
+      return False
+    return True
+
+  def _release(self, why: str) -> None:
+    self.holding = False
+    low = self.low if math.isfinite(self.low) else 0.0
+    self.logs.append(f"EPS rearm hold off: {self.held_s:.2f} s, peak tq {self.peak:.0f}, min tq {low:.0f}" +
+                     (f" ({why})" if why else ""))
+
+  def drop(self, cfg: dict, reason: str, wheel_deg: float, v_ego: float) -> bool:
+    """A disengagement this frame with `reason` (EngageLog's text). True when it starts a hold."""
+    kind = REARM_REASONS.get(reason)
+    if kind is None or not cfg["rearm_enable"] or self.holding:
+      return False
+    peak = max(self.tq) if self.tq else 0.0
+    if peak < cfg["rearm_trigger_tq"]:
+      return False
+    self.holding = True
+    self.holds += 1
+    self.held_s = self.quiet_s = 0.0
+    self.peak, self.low = peak, math.inf
+    self.logs.append(f"EPS rearm hold on: reason {kind}, tq {peak:.0f}, wheel {wheel_deg:.1f} deg, v_ego {v_ego:.1f} m/s")
+    return True
+
+
 # ---------------------------------------------------------------- logs
+SHORT_ENGAGE_S = 0.5
+
+
 class EngageLog:
   def __init__(self):
     self.active = False
     self.count = 0
     self.start_frame = 0
     self.frame = 0
+    self.short = 0          # engagements shorter than SHORT_ENGAGE_S, whole drive
+    self.win = [0, 0, 0]    # engages, short engagements, rearm holds in the current LOG_EVERY_S window
+    self.log_s = 0.0
+    self.last_duration = None
 
   def step(self, sent: bool, wheel_deg: float, desired_deg: float, v_ego: float, reason: str) -> None:
     self.frame += 1
+    self.last_duration = None
     if sent and not self.active:
       self.active = True
       self.count += 1
+      self.win[0] += 1
       self.start_frame = self.frame
       carlog.warning(f"EPS engage #{self.count}: wheel {wheel_deg:.1f} deg, desired {desired_deg:.1f} deg, "
                      f"v_ego {v_ego:.1f} m/s")
     elif not sent and self.active:
       self.active = False
-      carlog.warning(f"EPS disengage #{self.count} after {(self.frame - self.start_frame) * DT_CTRL:.2f} s: {reason}, "
+      dur = (self.frame - self.start_frame) * DT_CTRL
+      self.last_duration = dur
+      if dur < SHORT_ENGAGE_S - 1e-9:
+        self.short += 1
+        self.win[1] += 1
+      carlog.warning(f"EPS disengage #{self.count} after {dur:.2f} s: {reason}, "
                      f"wheel {wheel_deg:.1f} deg, v_ego {v_ego:.1f} m/s")
+
+  def note_hold(self) -> None:
+    self.win[2] += 1
+
+  def tick(self, total_holds: int, dt: float = DT_CTRL) -> None:
+    """The 30 s engage summary (only when something happened in the window)."""
+    self.log_s += dt
+    if self.log_s >= LOG_EVERY_S - 1e-6:
+      self.log_s = 0.0
+      e, s, h = self.win
+      if e or s or h:
+        carlog.warning(f"EPS engage summary: engages {e}, rearm holds {h}, short engagements (<{SHORT_ENGAGE_S:g} s) {s}; "
+                       f"drive: engages {self.count}, rearm holds {total_holds}, short {self.short}")
+      self.win = [0, 0, 0]
 
 
 class CapLog:
@@ -485,9 +577,15 @@ class Mode10Monitor:
     self.build_logged = False
     self.p64_prev = 0
     self.p64_onsets = 0
-    self.stats = dict(frames=0, p64=0, p66=0, iq_ref_max=0, iq_meas_max=0)
+    self.onsets_by_mode = {10: 0, 11: 0}
+    self.stats = self._fresh()
     self.log_s = 0.0
     self.logs: list[str] = []
+
+  @staticmethod
+  def _fresh() -> dict:
+    return {10: dict(frames=0, p64=0, p66=0, onsets=0, iq_ref_max=0, iq_meas_max=0),
+            11: dict(frames=0, p64=0, p66=0, onsets=0, vq_max=0, base_max=0)}
 
   def frame(self, dat: bytes, v_ego: float, wheel_deg: float) -> None:
     mode = (dat[7] & 7) | ((dat[7] >> 7) & 1) << 3
@@ -505,18 +603,24 @@ class Mode10Monitor:
           eq = sum(1 for b in self.build_frames if b[1] == b[5] == b[6])
           self.logs.append(f"EPS build check: {'V15-CHOPSRC' if v else 'NOT V15 (V14 mode-0 content under the mode-10 tag)'}"
                            f" from {len(self.build_frames)} engaged mode-10 frames, B1==B5==B6 in {eq}")
-    s = self.stats
+    s = self.stats[mode]
     s["frames"] += 1
     s["p64"] += d["p64"]
     s["p66"] += d["p66"]
     if mode == 10:
       s["iq_ref_max"] = max(s["iq_ref_max"], abs(d["iq_ref"]))
       s["iq_meas_max"] = max(s["iq_meas_max"], abs(d["iq_meas"]))
+    else:
+      s["vq_max"] = max(s["vq_max"], abs(d["vq"]))
+      s["base_max"] = max(s["base_max"], abs(d["base_assist"]))
+    # STATUS (d63b) is the same byte in both modes (mode 10 B6, mode 11 B0), so a rise is tracked across mode switches
     if d["p64"] and not self.p64_prev:
       self.p64_onsets += 1
+      self.onsets_by_mode[mode] += 1
+      s["onsets"] += 1
       if self.p64_onsets <= 20 or self.p64_onsets % 50 == 0:
         cur = (f"iq_ref {d['iq_ref']}, iq_meas {d['iq_meas']}, lkas_cmd {d['lkas_cmd']}" if mode == 10 else
-               f"vq {d['vq']}, rate_fb {d['rate_fb']}, base {d['base_assist']}")
+               f"Vq {d['vq']}, rate_fb {d['rate_fb']}, base {d['base_assist']}")
         self.logs.append(f"EPS P64 onset #{self.p64_onsets} (mode {mode}): {cur}, engage {d['engage']}, bridge {d['bridge']}, "
                          f"wheel {wheel_deg:.1f} deg, v_ego {v_ego:.1f} m/s")
     self.p64_prev = d["p64"]
@@ -525,11 +629,125 @@ class Mode10Monitor:
     self.log_s += dt
     if self.log_s >= LOG_EVERY_S - 1e-6:
       self.log_s = 0.0
-      s = self.stats
-      if s["frames"]:
-        self.logs.append(f"EPS mode10/11: {s['frames']} frames, P64 {s['p64']}, P66 {s['p66']}, onsets {self.p64_onsets}, "
-                         f"max |iq_ref| {s['iq_ref_max']}, max |iq_meas| {s['iq_meas_max']}")
-      self.stats = dict(frames=0, p64=0, p66=0, iq_ref_max=0, iq_meas_max=0)
+      a, b = self.stats[10], self.stats[11]
+      if a["frames"] or b["frames"]:
+        self.logs.append(f"EPS mode10/11: mode 10 {a['frames']} frames, P64 {a['p64']}, P66 {a['p66']}, onsets {a['onsets']}, "
+                         f"max |iq_ref| {a['iq_ref_max']}, max |iq_meas| {a['iq_meas_max']}; mode 11 {b['frames']} frames, "
+                         f"P64 {b['p64']}, P66 {b['p66']}, onsets {b['onsets']}, max |Vq| {b['vq_max']}, max |base| "
+                         f"{b['base_max']}; drive onsets {self.p64_onsets} (mode 10 {self.onsets_by_mode[10]}, mode 11 "
+                         f"{self.onsets_by_mode[11]})")
+      self.stats = self._fresh()
+
+
+# ---------------------------------------------------------------- modes 10 / 11 alternation (2026-12-15)
+TELE_CONFIRM_S = 0.05     # the B7 tag must show the selected mode within this, else one resend, then "select failed"
+TELE_CYCLE_FAIL_LOG = 20  # the first N failures get a line each, then every 100th (the 30 s summary counts them all)
+
+
+class TeleCycle:
+  """Mat's handoff "telemetry modes 10/11 alternation": every tele_period_s the next mode of tele_modes (default [10, 11],
+  /data/t2f_tune.json) is selected with one 0xE4 byte-3 frame (0xBA = mode 10, 0xBB = mode 11); byte 3 is 0x00 on every
+  other frame. The 0x6A5 B7 tag must show the mode within TELE_CONFIRM_S, else the select is resent once, then
+  `EPS tele select failed` is logged and the next slot tries again. A tag that leaves the wanted mode inside a slot (an
+  EPS reset or a silence) is re-selected the same way. A select goes out only while the tag is fresh (the EPS is talking)
+  and on a frame that may carry it: a ready DRIVE frame (route 7c latched mode 10 from one engaged 0xBA frame) or a
+  STANDBY frame (panda profile 9 allows 0xB0-0xBB there; the EPS reads byte 3 on every frame that passes its checks).
+  Active only while the drive's telemetry mode (/data/HondaEpsTeleMode, meps/telemetry.TeleSelect) is 10 or 11; it then
+  takes the place of TeleSelect's single select. [10] reproduces route 7c: one select, then nothing while the tag holds."""
+  def __init__(self, modes=(10, 11), period_s: float = 0.25):
+    self.modes = tuple(modes)
+    self.period_s = float(period_s)
+    self.idx = 0
+    self.slot_s = 0.0
+    self.want = self.modes[0]
+    self.pending = True
+    self.waiting = False
+    self.wait_s = 0.0
+    self.tries = 0
+    self.failed_slot = False
+    self.tag_mode = None
+    self.stale_s = 1e9
+    self.selects = self.confirms = self.resends = self.fails = 0
+    self.confirmed_modes: set[int] = set()
+    self.win = [0, 0, 0, 0]   # selects, confirms, resends, fails since the last summary
+    self.log_s = 0.0
+    self.logs: list[str] = []
+
+  def configure(self, modes, period_s: float) -> None:
+    if (tuple(modes), float(period_s)) != (self.modes, self.period_s):
+      self.__init__(modes, period_s)
+
+  @property
+  def tag_fresh(self) -> bool:
+    return self.tag_mode is not None and self.stale_s <= TAG_STALE_S + 1e-9
+
+  def _arm(self) -> None:
+    self.pending, self.waiting, self.tries, self.wait_s = True, False, 0, 0.0
+
+  def step(self, eligible: bool, b7: int | None, b7_new: bool, tag_valid: bool = True) -> int | None:
+    """Every frame. eligible: this frame may carry a select. Returns 0xBA / 0xBB to send this frame, or None."""
+    if b7_new and b7 is not None and tag_valid:
+      self.stale_s = 0.0
+      self.tag_mode = tele_tag_mode(b7)
+    else:
+      self.stale_s += DT_CTRL
+    self.slot_s += DT_CTRL
+    if self.slot_s >= self.period_s - 1e-9:
+      self.slot_s = 0.0
+      self.idx = (self.idx + 1) % len(self.modes)
+      self.want = self.modes[self.idx]
+      self.failed_slot = False
+      self._arm()          # a select still waiting for its confirm is superseded by the next mode (not a failure)
+    fresh = self.tag_fresh
+    if self.waiting:
+      self.wait_s += DT_CTRL
+      if fresh and self.tag_mode == self.want:
+        self.waiting = self.pending = False
+        self.confirms += 1
+        self.win[1] += 1
+        if self.want not in self.confirmed_modes:
+          self.confirmed_modes.add(self.want)
+          self.logs.append(f"EPS tele cycle: mode {self.want} confirmed by the B7 tag {self.wait_s * 1000:.0f} ms after "
+                           f"select {self.selects} (try {self.tries})")
+      elif self.wait_s >= TELE_CONFIRM_S - 1e-9:
+        self.waiting = False
+        if self.tries >= 2:
+          self._fail("no confirm")
+    elif not self.pending and not self.failed_slot and fresh and self.tag_mode != self.want:
+      self._arm()      # the tag left the wanted mode inside the slot (EPS reset / silence): select it again
+    if not (self.pending and not self.waiting and fresh and eligible):
+      return None
+    if self.tag_mode == self.want and self.tries == 0:
+      self.pending = False    # already there (a one-mode cycle): no frame needed
+      return None
+    self.tries += 1
+    self.selects += 1
+    self.win[0] += 1
+    if self.tries > 1:
+      self.resends += 1
+      self.win[2] += 1
+    self.waiting, self.wait_s = True, 0.0
+    return TELE_GUARD | self.want
+
+  def _fail(self, why: str) -> None:
+    self.pending = self.waiting = False
+    self.failed_slot = True
+    self.fails += 1
+    self.win[3] += 1
+    if self.fails <= TELE_CYCLE_FAIL_LOG or self.fails % 100 == 0:
+      tag = self.tag_mode if self.tag_fresh else "none"
+      self.logs.append(f"EPS tele select failed #{self.fails}: mode {self.want} ({TELE_MODE_NAMES[self.want]}) not in the B7 "
+                       f"tag after {self.tries} selects ({why}), tag mode {tag}")
+
+  def tick(self, dt: float = DT_CTRL) -> None:
+    self.log_s += dt
+    if self.log_s >= LOG_EVERY_S - 1e-6:
+      self.log_s = 0.0
+      s, c, r, f = self.win
+      if s or f:
+        self.logs.append(f"EPS tele cycle {list(self.modes)} every {self.period_s:g} s: selects {s}, confirmed {c}, resent {r}, "
+                         f"failed {f}")
+      self.win = [0, 0, 0, 0]
 
 
 # ---------------------------------------------------------------- angle cap guard log
@@ -557,7 +775,15 @@ class AcgLog:
       return
     self.cfg_key = key
     c = tune.cfg
-    state = "in force" if tune.loaded else "absent or never parsed: legacy chain (dwell limit + stall guard)"
+    present = getattr(tune, "present", tune.loaded)
+    state = ("in force" if tune.loaded else
+             "has no cap_* / guard_* / arm_backoff_* key: legacy chain (dwell limit + stall guard)" if present else
+             "absent or never parsed: legacy chain (dwell limit + stall guard)")
+    f = getattr(tune, "fork", None)
+    if f is not None:
+      self.logs.append(f"EPS rearm/tele cfg: gen {tune.generation}, rearm {'on' if f['rearm_enable'] else 'off'} (trigger tq "
+                       f"{f['rearm_trigger_tq']:g}, below {f['rearm_tq']:g} for {f['rearm_hold_s']:g} s), tele modes "
+                       f"{list(f['tele_modes'])} every {f['tele_period_s']:g} s")
     self.logs.append(f"EPS acg cfg: gen {tune.generation}, {tune.path} {state}, cap {c['cap_deg_low']:g}/{c['cap_deg_high']:g} "
                      f"deg at {c['cap_v_low']:g}/{c['cap_v_high']:g} m/s, guard {int(c['guard_enable'])}, backoff "
                      f"{int(c['arm_backoff_enable'])}, cfg_err {tune.error}")

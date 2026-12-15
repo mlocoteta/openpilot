@@ -131,10 +131,10 @@ def is_boost_byte(b3: int) -> bool:
 
 def schedule_byte3(drive_ready: bool, select: int | None, boost: int | None, standby: bool = False) -> int:
   """The spec's per-frame priority: a mode select, else the boost's byte (stream 0xC1 or the 0xC0 clear), else 0x00. A ready
-  DRIVE frame may carry any of them; a STANDBY frame only a telemetry select 0xB0-0xB9 (panda profile 9, V14-NOSTALL
-  handoff 2026-12-14); anything else 0x00."""
+  DRIVE frame may carry any of them; a STANDBY frame only a telemetry select 0xB0-0xBB (panda profile 9, V14-NOSTALL
+  handoff 2026-12-14; 0xBA / 0xBB V15 modes 10 / 11, which panda has allowed there since 53f649c3ed); anything else 0x00."""
   if not drive_ready:
-    if standby and select is not None and 0xB0 <= select <= 0xB9:
+    if standby and select is not None and 0xB0 <= select <= 0xBB:
       return select
     return 0x00
   if select is not None:

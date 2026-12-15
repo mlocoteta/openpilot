@@ -161,6 +161,9 @@ def test_sender_through_an_override_passes_panda(v):
     assert ok, (v, i, target)
     b2.append(dat[2])
   # DRIVE through the press: the EPS owns the override law (no op-side release). V15 fork side (2026-12-14): on the release,
-  # the sent angle far from the wheel restarts from the wheel through exactly one STANDBY frame
-  assert [i for i, b in enumerate(b2) if i >= 21 and b != DRIVE] in ([400], [401]), [i for i, b in enumerate(b2) if i >= 21 and b != DRIVE]
+  # the sent angle far from the wheel restarts from the wheel through one STANDBY frame; 2026-12-15 (rearm hysteresis, on
+  # by default): the torque was >= 90 in the 0.1 s before that drop, so the request stays off until it has been below 60
+  # for 0.5 s (here it falls to 0 at the release): one STANDBY run of ~0.5 s, then DRIVE again
+  off = [i for i, b in enumerate(b2) if i >= 21 and b != DRIVE]
+  assert off[0] in (400, 401) and off == list(range(off[0], off[0] + len(off))) and 50 <= len(off) <= 52, off
   assert target == pytest.approx(plan, abs=0.06)
