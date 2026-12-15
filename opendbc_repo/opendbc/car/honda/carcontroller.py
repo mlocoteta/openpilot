@@ -15,8 +15,8 @@ from opendbc.car.honda.meps.dwell_limit import LOG_EVERY_S as DWELL_LOG_EVERY_S,
 from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, LOG_EVERY_S as MULT_LOG_EVERY_S, TorqueMult
 from opendbc.car.honda.meps.telemetry import MODE_NAMES as TELE_MODE_NAMES, TeleSelect, decode_6a5_v12, tag_mode as tele_tag_mode
 from opendbc.car.honda.meps.boost import Boost, Mode9Monitor, schedule_byte3
-from opendbc.car.honda.meps.v15 import (AcgLog, ArmDrop, Byte3Log, CapLog, EngageLog, Mode10Monitor, RearmHold, StuckBackoff,
-                                         TELE_CONFIRM_S, TeleCycle)
+from opendbc.car.honda.meps.v15 import (AcgLog, ArmDrop, Byte3Log, CapLog, ChopRecovery, EngageLog, Mode10Monitor, RearmHold,
+                                         StuckBackoff, TELE_CONFIRM_S, TeleCycle)
 from opendbc.car.honda.angle_cap_guard import FORK_DEFAULTS, AngleCapGuard
 from opendbc.car.carlog import carlog
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
@@ -190,6 +190,9 @@ class CarController(CarControllerBase):
     if self.v15:
       self.angle_sender.angle_guard = self.angle_guard
     self.arm_drop = ArmDrop() if self.v15 else None
+    # same car (2026-12-15, chop recovery, meps/v15.ChopRecovery): the arm-drop pause's window / ramp-in / escalation,
+    # /data/t2f_tune.json chop_* (on with no file; {"chop_enable": false} = 7d's behaviour)
+    self.chop = ChopRecovery() if self.v15 else None
     self.engage_log = EngageLog() if self.v15 else None
     self.cap_log = CapLog() if self.v15 else None
     self.byte3_log = Byte3Log() if self.v15 else None
@@ -346,10 +349,16 @@ class CarController(CarControllerBase):
     diag = getattr(CS, 'eps_limit_diag', None)
     batch = diag.batch if diag is not None else []
     tag_ok = bool(diag is not None and diag.present and getattr(diag, 'tag_layout', True))
-    dropping = self.arm_drop.step(batch, tag_ok and mset.arm_drop, s.sent_active, CS.out.vEgo, CS.out.steeringAngleDeg)
+    ccfg = self._fork_cfg()
+    dropping = self.arm_drop.step(batch, tag_ok and mset.arm_drop, s.sent_active, CS.out.vEgo, CS.out.steeringAngleDeg,
+                                  drop_s=self.chop.drop_s(ccfg), fresh=self.chop.fresh(ccfg))
     for line in self.arm_drop.logs:
       carlog.warning(line)
     self.arm_drop.logs.clear()
+    self.chop.after(ccfg, dropping, self.arm_drop.drops, float(CS.out.steeringAngleDeg), float(CS.out.vEgo))
+    for line in self.chop.logs:
+      carlog.warning(line)
+    self.chop.logs.clear()
     silence = getattr(CS, 'eps_silence', None)
     silent = silence is not None and silence.silent
     handback = ("EPS stall: steering handed back" if self.stuck.handback else
@@ -387,6 +396,10 @@ class CarController(CarControllerBase):
     s = self.angle_sender
     wheel, v = float(CS.out.steeringAngleDeg), float(CS.out.vEgo)
     CS.v15_lat = bool(sent)
+    self.chop.engaged(self._fork_cfg(), bool(sent), s.active_frames, bool(sent and s.chop_bound), wheel, v)
+    for line in self.chop.logs:
+      carlog.warning(line)
+    self.chop.logs.clear()
     reason = self.v15_reason or ("EPS not ready" if not angle_ready else "sender refused (wheel beyond the limit)")
     self.engage_log.step(bool(sent), wheel, float(desired_deg), v, reason)
     if self.engage_log.last_duration is not None and self.rearm.drop(self._fork_cfg(), reason, wheel, v):
@@ -780,7 +793,8 @@ class CarController(CarControllerBase):
         stall_guard=settings.stall_guard, arm=self._eps_arm(CS), stall_rate=settings.dwell_stall_rate,
         guard_fire_s=settings.stall_guard_fire_s, fast_engage=bool(settings.fast_engage and self.dwell_limiter is not None),
         stuck_backoff=bool(self.v15 and settings.stuck_backoff), acg_integ=self._eps_integ(CS),
-        acg_arm=bool(self._eps_arm(CS)))
+        acg_arm=bool(self._eps_arm(CS)),
+        chop_frac=self.chop.frac(self._fork_cfg(), self.angle_sender.active_frames) if self.v15 else 1.0)
       if self.v15:
         self._v15_after_sender(CS, sent, desired_angle, angle_ready)
       if self.dwell_limiter is not None:

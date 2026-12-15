@@ -105,7 +105,7 @@ DEFAULT_PATH = "/data/t2f_tune.json"
 # fork (2026-12-15, Mat's "override re-engage hysteresis + telemetry modes 10/11 alternation" handoff): the same file also
 # carries the fork's own rearm_* / tele_* settings. They never switch the effort chain: only a file holding at least one
 # angle-cap-guard key (any key of LEGACY: cap_*, guard_*, arm_backoff_* and the backoff's arm_* tuning) hands the effort
-# limit to AngleCapGuard (TuneFile.loaded). A file with only rearm_* / tele_* keys leaves the legacy chain in force.
+# limit to AngleCapGuard (TuneFile.loaded). A file with only rearm_* / tele_* / chop_* keys leaves the legacy chain in force.
 FORK_DEFAULTS = {
     "rearm_enable": True,       # false = today's immediate re-engage after an override drop
     "rearm_trigger_tq": 90.0,   # |steeringTorque| in the 0.1 s before the drop that marks it as a driver override
@@ -113,12 +113,31 @@ FORK_DEFAULTS = {
     "rearm_hold_s": 0.5,        # ...for this long before lateral is requested again
     "tele_modes": (10, 11),     # the 0x6A5 mode cycle (V15-CHOPSRC); [10] = route 7c's single mode-10 select
     "tele_period_s": 0.25,      # time per mode
+    # chop recovery (2026-12-15, meps/v15.ChopRecovery): what follows an arm-drop (P64 fault-pin chatter) pause.
+    # {"chop_enable": false} = the 7d behaviour exactly (1 s pause, today's arm window, no ramp-in).
+    "chop_enable": True,
+    "chop_fresh_window": True,       # the 100 ms arm window ends now (no re-trip on the old burst's tail)
+    "chop_ramp_enable": True,        # first engagement after a pause: trajectory rate / accel limit ramps in
+    "chop_ramp_s": 0.5,              # ... linearly to full over this long
+    "chop_ramp_start_frac": 0.3,     # ... from this fraction of normal
+    "chop_escalate_enable": True,    # a trip soon after a pause pauses longer
+    "chop_escalate_window_s": 2.0,   # "soon": within this long after the previous pause ended
+    "chop_escalate_factor": 2.0,     # pause x this per repeat (1 -> 2 -> 3 s with the cap)
+    "chop_escalate_max_s": 3.0,      # longest pause
+    "chop_escalate_reset_s": 5.0,    # this long after a pause with no trip: back to 1 s
 }
+FORK_BOOLS = ("rearm_enable", "chop_enable", "chop_fresh_window", "chop_ramp_enable", "chop_escalate_enable")
 FORK_LIMITS = {
     "rearm_trigger_tq": (0.0, 500.0),
     "rearm_tq": (0.0, 500.0),
     "rearm_hold_s": (0.0, 3.0),
     "tele_period_s": (0.1, 5.0),
+    "chop_ramp_s": (0.05, 2.0),
+    "chop_ramp_start_frac": (0.05, 1.0),
+    "chop_escalate_window_s": (0.0, 10.0),
+    "chop_escalate_factor": (1.0, 4.0),
+    "chop_escalate_max_s": (1.0, 5.0),
+    "chop_escalate_reset_s": (0.5, 30.0),
 }
 TELE_CYCLE_MODES = (10, 11)     # the only modes the cycle may hold (0xE4 byte 3 0xBA / 0xBB)
 
@@ -129,14 +148,16 @@ def has_acg_keys(raw):
 
 
 def parse_fork_config(raw):
-    """The fork's rearm_* / tele_* keys: a full, range-clamped dict, or raise ValueError (the whole file is then rejected)."""
+    """The fork's rearm_* / tele_* / chop_* keys: a full, range-clamped dict, or raise ValueError (the whole file is then
+    rejected)."""
     if not isinstance(raw, dict):
         raise ValueError("config must be a JSON object")
     cfg = dict(FORK_DEFAULTS)
-    if "rearm_enable" in raw:
-        if not isinstance(raw["rearm_enable"], bool):
-            raise ValueError("rearm_enable must be true/false")
-        cfg["rearm_enable"] = raw["rearm_enable"]
+    for k in FORK_BOOLS:
+        if k in raw:
+            if not isinstance(raw[k], bool):
+                raise ValueError(f"{k} must be true/false")
+            cfg[k] = raw[k]
     for k, (lo, hi) in FORK_LIMITS.items():
         if k not in raw:
             continue

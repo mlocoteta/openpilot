@@ -24,6 +24,9 @@ byte, no 0-speed edit in the EPS. Everything here is openpilot side:
   ArmDrop          (carcontroller) the 0x6A5 arm bit (B7 bit 3; on V14 / V15 the P64 fault pin) in >= ARM_DROP_FRAMES
                    frames within ARM_DROP_WINDOW_S while steering below ARM_DROP_MAX_SPEED: drop the request for
                    ARM_DROP_S, same hand-back path. Every reset on record ended >= 0.8 s of dense pin chatter.
+  ChopRecovery     (carcontroller, 2026-12-15) around ArmDrop's pause: the arm window ends now (no re-trip on the old
+                   burst's tail), a ramp-in of the trajectory rate on the first engagement after it, and a longer pause
+                   for a repeat trip within 2 s (1 -> 2 -> 3 s, back to 1 s after 5 s). /data/t2f_tune.json chop_*.
   EngageLog        each engage rise (wheel, desired, speed) and fall (duration, reason).
   CapLog           the stall guard's 3 deg effort cap: each episode (requested vs sent effort), plus a count every 30 s.
   Byte3Log         the 0xE4 byte-3 selector: the first frame of each value, then counts every 30 s (the raw byte is in
@@ -334,36 +337,176 @@ class ArmDrop:
     self.times: deque[int] = deque()
     self.drop_frames = 0
     self.drops = 0
+    self.now_ns = 0             # newest 0x6A5 frame seen (any kind)
+    self.stale_skips = 0        # fresh window: trips today's rule would have made on stale frames
+    self.old_times: deque[int] = deque()   # fresh window only: today's window, for the skipped-trip log
     self.logs: list[str] = []
 
   @property
   def dropping(self) -> bool:
     return self.drop_frames > 0
 
-  def step(self, batch, tag_ok: bool, steering: bool, v_ego: float, wheel_deg: float, dt: float = DT_CTRL) -> bool:
-    """Every frame with this update's 0x6A5 batch [(t_ns, 8 bytes)]. True while the request is dropped."""
+  def step(self, batch, tag_ok: bool, steering: bool, v_ego: float, wheel_deg: float, dt: float = DT_CTRL,
+           drop_s: float = ARM_DROP_S, fresh: bool = False) -> bool:
+    """Every frame with this update's 0x6A5 batch [(t_ns, 8 bytes)]. True while the request is dropped.
+    drop_s: the pause a trip this frame starts (ChopRecovery's escalation; ARM_DROP_S = today).
+    fresh (ChopRecovery, 2026-12-15): the 100 ms window ends at the newest 0x6A5 frame of any kind (now), not at the newest
+    arm frame. Today's rule keeps the tail of a trip's own burst (the arm frames that arrive after the trip clears the
+    window) for the whole pause, so the first steering frame after it re-trips on 0.9 s old frames: route 7d's three
+    "re-trips 0.01 s after the pause" (75.63, 125.13, 160.72 s) had no arm frame after the first burst."""
     if self.drop_frames > 0:
       self.drop_frames -= 1
       if self.drop_frames == 0:
         self.logs.append("EPS arm drop over: lateral may re-engage (restarts from the wheel)")
     if not tag_ok:
       self.times.clear()
+      self.old_times.clear()
       return self.dropping
     for t, dat in batch:
+      self.now_ns = max(self.now_ns, int(t))
       if dat[7] & 0x08:
         self.times.append(int(t))
-    if self.times:
-      newest = self.times[-1]
-      while self.times and newest - self.times[0] > ARM_DROP_WINDOW_S * 1e9:
+        if fresh:
+          self.old_times.append(int(t))
+    win = ARM_DROP_WINDOW_S * 1e9
+    for q in ((self.times, self.old_times) if fresh else (self.times,)):
+      if q:
+        newest = q[-1]
+        while q and newest - q[0] > win:
+          q.popleft()
+    if fresh:
+      while self.times and self.now_ns - self.times[0] > win:
         self.times.popleft()
-    if (steering and not self.dropping and v_ego < ARM_DROP_MAX_SPEED and len(self.times) >= ARM_DROP_FRAMES):
+    else:
+      self.old_times.clear()
+    can_trip = steering and not self.dropping and v_ego < ARM_DROP_MAX_SPEED
+    if fresh and can_trip and len(self.times) < ARM_DROP_FRAMES <= len(self.old_times):
+      # today's rule (window ending at the newest arm frame) would have tripped here on frames older than 100 ms
+      self.stale_skips += 1
+      age = (self.now_ns - self.old_times[-1]) / 1e9
+      if self.stale_skips <= 20 or self.stale_skips % 100 == 0:
+        self.logs.append(f"EPS arm drop skipped #{self.stale_skips}: {len(self.old_times)} arm frames, newest {age:.2f} s old "
+                         f"(stale burst), wheel {wheel_deg:.1f} deg, v_ego {v_ego:.1f} m/s")
+      self.old_times.clear()
+    if can_trip and len(self.times) >= ARM_DROP_FRAMES:
       self.drops += 1
-      self.drop_frames = round(ARM_DROP_S / DT_CTRL)
+      self.drop_frames = max(1, round(drop_s / DT_CTRL))
       self.logs.append(f"EPS arm drop #{self.drops}: arm in {len(self.times)} 0x6A5 frames within "
                        f"{ARM_DROP_WINDOW_S * 1000:.0f} ms, wheel {wheel_deg:.1f} deg, v_ego {v_ego:.1f} m/s: request dropped "
-                       f"{ARM_DROP_S:.1f} s")
+                       f"{drop_s:.1f} s")
       self.times.clear()
+      self.old_times.clear()
     return self.dropping
+
+
+# ---------------------------------------------------------------- chop recovery (2026-12-15)
+class ChopRecovery:
+  """Mat's "chop recovery" (route 7d: 24 P64 onsets / 10 arm drops, hands-off in slow tight turns). Wraps ArmDrop's pause:
+    - fresh window: ArmDrop's 100 ms window ends now, so a pause never ends in a re-trip on the old burst's tail
+    - ramp-in: on the first engagement after a pause, the sender's trajectory rate / accel limit is at most
+      chop_ramp_start_frac of normal, rising linearly to full over chop_ramp_s (the sender still starts at the measured
+      wheel and its own engage ramp / effort fade still apply: whichever is tighter binds)
+    - escalation: a trip within chop_escalate_window_s of the previous pause's end pauses chop_escalate_factor x longer
+      (1 -> 2 -> 3 s, capped at chop_escalate_max_s); chop_escalate_reset_s after a pause with no trip -> back to 1 s
+  Settings: /data/t2f_tune.json chop_* (angle_cap_guard.FORK_DEFAULTS), on with no file; {"chop_enable": false} = today.
+  Per frame: drop_s(cfg) / fresh(cfg) into ArmDrop.step, then after(cfg, dropping, drops, ...); frac(cfg, active_frames)
+  before the sender, engaged(cfg, ...) after it."""
+  def __init__(self):
+    self.frame = 0
+    self.level = 0
+    self.last_end = None        # frame the last pause ended
+    self.was_dropping = False
+    self.drops_seen = 0
+    self.pause_s = ARM_DROP_S   # the pause in progress / last started
+    self.ramp_pending = False
+    self.ramp_frames = 0
+    self.ramp_bound = 0
+    self.recoveries = 0
+    self.escalations = 0
+    self.logs: list[str] = []
+
+  @staticmethod
+  def _len(cfg: dict, level: int) -> float:
+    return min(ARM_DROP_S * cfg["chop_escalate_factor"] ** level, max(ARM_DROP_S, cfg["chop_escalate_max_s"]))
+
+  def _since(self) -> float | None:
+    return None if self.last_end is None else (self.frame - self.last_end) * DT_CTRL
+
+  def _next_level(self, cfg: dict) -> int:
+    if not (cfg["chop_enable"] and cfg["chop_escalate_enable"]):
+      return 0
+    since = self._since()
+    if since is None or since >= cfg["chop_escalate_reset_s"] - 1e-9:
+      return 0
+    if since <= cfg["chop_escalate_window_s"] + 1e-9:
+      return self.level + 1 if self._len(cfg, self.level + 1) > self._len(cfg, self.level) + 1e-9 else self.level
+    return self.level
+
+  def drop_s(self, cfg: dict) -> float:
+    """The pause a trip this frame would start."""
+    return self._len(cfg, self._next_level(cfg)) if cfg["chop_enable"] and cfg["chop_escalate_enable"] else ARM_DROP_S
+
+  @staticmethod
+  def fresh(cfg: dict) -> bool:
+    return bool(cfg["chop_enable"] and cfg["chop_fresh_window"])
+
+  def after(self, cfg: dict, dropping: bool, drops: int, wheel_deg: float, v_ego: float) -> None:
+    """Every frame after ArmDrop.step (same frame count as drop_s before it)."""
+    if drops > self.drops_seen:
+      self.drops_seen = drops
+      since, lvl = self._since(), self._next_level(cfg)
+      self.pause_s = self._len(cfg, lvl) if cfg["chop_enable"] and cfg["chop_escalate_enable"] else ARM_DROP_S
+      if lvl > self.level:
+        self.escalations += 1
+        self.logs.append(f"EPS chop escalate #{self.escalations}: trip {since:.2f} s after the last pause, pause "
+                         f"{self.pause_s:.1f} s (level {lvl}), wheel {wheel_deg:.1f} deg, v_ego {v_ego:.1f} m/s")
+      self.level = lvl
+      self.ramp_pending = False
+    if self.was_dropping and not dropping:
+      self.last_end = self.frame
+      self.recoveries += 1
+      self.ramp_pending = bool(cfg["chop_enable"] and cfg["chop_ramp_enable"])
+      self.ramp_frames = self.ramp_bound = 0
+      if cfg["chop_enable"]:
+        self.logs.append(f"EPS chop recovery #{self.recoveries}: pause {self.pause_s:.1f} s over (level {self.level}), ramp-in "
+                         + (f"armed: {cfg['chop_ramp_start_frac']:.2f} -> 1 over {cfg['chop_ramp_s']:.2f} s"
+                            if self.ramp_pending else "off") + f", wheel {wheel_deg:.1f} deg, v_ego {v_ego:.1f} m/s")
+    self.was_dropping = dropping
+    since = self._since()
+    if (self.level > 0 and not dropping and since is not None and
+        since >= cfg["chop_escalate_reset_s"] - 1e-9):
+      self.logs.append(f"EPS chop escalation reset: {since:.1f} s without a trip, next pause {ARM_DROP_S:.1f} s")
+      self.level = 0
+    self.frame += 1
+
+  def frac(self, cfg: dict, active_frames: int) -> float:
+    """The ramp-in limit (fraction of the normal trajectory rate) for this frame's sender update; 1 = no limit."""
+    if not (self.ramp_pending and cfg["chop_enable"] and cfg["chop_ramp_enable"]):
+      return 1.0
+    x = min(1.0, active_frames * DT_CTRL / max(cfg["chop_ramp_s"], DT_CTRL))
+    s = cfg["chop_ramp_start_frac"]
+    return s + (1.0 - s) * x
+
+  def engaged(self, cfg: dict, sent: bool, active_frames: int, bound: bool, wheel_deg: float, v_ego: float) -> None:
+    """After the sender: ramp-in progress (active_frames = frames sent in this engagement, this one included)."""
+    if not self.ramp_pending:
+      return
+    if not (cfg["chop_enable"] and cfg["chop_ramp_enable"]):
+      self.ramp_pending = False
+      return
+    if not sent:
+      return
+    if active_frames == 1:
+      self.ramp_frames = self.ramp_bound = 0
+      since = self._since()
+      self.logs.append(f"EPS chop ramp-in on: engage {since if since is not None else 0.0:.2f} s after the pause, wheel "
+                       f"{wheel_deg:.1f} deg, v_ego {v_ego:.1f} m/s")
+    self.ramp_frames += 1
+    self.ramp_bound += int(bound)
+    if active_frames * DT_CTRL >= cfg["chop_ramp_s"] - 1e-9:
+      self.ramp_pending = False
+      self.logs.append(f"EPS chop ramp-in done: {self.ramp_frames * DT_CTRL:.2f} s, the ramp-in limit bound on "
+                       f"{self.ramp_bound} frames (the rest: the engage ramp was tighter)")
 
 
 # ---------------------------------------------------------------- override re-engage hysteresis (2026-12-15)
@@ -784,6 +927,12 @@ class AcgLog:
       self.logs.append(f"EPS rearm/tele cfg: gen {tune.generation}, rearm {'on' if f['rearm_enable'] else 'off'} (trigger tq "
                        f"{f['rearm_trigger_tq']:g}, below {f['rearm_tq']:g} for {f['rearm_hold_s']:g} s), tele modes "
                        f"{list(f['tele_modes'])} every {f['tele_period_s']:g} s")
+      if "chop_enable" in f:
+        self.logs.append(f"EPS chop cfg: gen {tune.generation}, chop {'on' if f['chop_enable'] else 'off'}, fresh window "
+                         f"{int(f['chop_fresh_window'])}, ramp-in {int(f['chop_ramp_enable'])} ({f['chop_ramp_start_frac']:g} "
+                         f"-> 1 over {f['chop_ramp_s']:g} s), escalate {int(f['chop_escalate_enable'])} (within "
+                         f"{f['chop_escalate_window_s']:g} s: x{f['chop_escalate_factor']:g} up to {f['chop_escalate_max_s']:g} s, "
+                         f"reset after {f['chop_escalate_reset_s']:g} s)")
     self.logs.append(f"EPS acg cfg: gen {tune.generation}, {tune.path} {state}, cap {c['cap_deg_low']:g}/{c['cap_deg_high']:g} "
                      f"deg at {c['cap_v_low']:g}/{c['cap_v_high']:g} m/s, guard {int(c['guard_enable'])}, backoff "
                      f"{int(c['arm_backoff_enable'])}, cfg_err {tune.error}")

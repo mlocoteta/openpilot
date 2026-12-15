@@ -255,6 +255,7 @@ class AngleModeSender:
     self.guard_ceiling = float("inf")
     self.ramp_x = 0.0         # engage progress of the limit ramp and the effort fade (monotonic while steering)
     self.fade_x = 0.0
+    self.chop_bound = False   # this frame's trajectory limit came from the chop ramp-in (chop_frac < the engage ramp)
 
   def update(self, lat_active: bool, desired_deg: float, measured_deg: float, v_ego: float,
              angle_ready: bool, measured_rate_deg_s: float = 0.0, engage_s: float = ENGAGE_S,
@@ -262,7 +263,7 @@ class AngleModeSender:
              lat_scale: float = 1.0, stall_aware: bool = False, stall_guard: bool = False,
              arm: bool | None = None, stall_rate: float = STALL_RATE_DEG_S, guard_fire_s: float = GUARD_FIRE_S,
              fast_engage: bool = False, stuck_backoff: bool = False, acg_integ: int = 0,
-             acg_arm: bool = False) -> tuple[int, bool]:
+             acg_arm: bool = False, chop_frac: float = 1.0) -> tuple[int, bool]:
     active = bool(lat_active and angle_ready)
     if active and not self.sent_active and abs(float(measured_deg)) > std_angle_limit(v_ego, self.linear, self.profile):
       # no engage while the wheel is beyond panda's 3.6 m/s^2 angle: the first target must be within one step of the
@@ -285,6 +286,7 @@ class AngleModeSender:
       self.out_angle = float(measured_deg)
       self.active_frames, self.sent_active = 0, False
       self.ramp_x = self.fade_x = 0.0
+      self.chop_bound = False
       return 0, False
     lim = angle_limit(v_ego, self.linear, self.profile)
     # clamp the target, not the output, so the output still moves along the limited trajectory (from a measured angle
@@ -301,6 +303,10 @@ class AngleModeSender:
     rate_cap = min(float(np.interp(v_ego, _VT, TARGET_RATE_DEG_S)), step / DT_CTRL)
     if rate_limit_deg_s > 0.0:                # Steering Angle Rate Limit (Night Star / Galaxy), 0 = off
       rate_cap = min(rate_cap, rate_limit_deg_s)
+    # T2F Accord V15 chop recovery (meps/v15.ChopRecovery): after an arm-drop pause the trajectory limits are also at most
+    # chop_frac of normal (1.0 = no limit); the tighter of it and the engage ramp binds
+    self.chop_bound = chop_frac < fade
+    fade = min(fade, float(chop_frac))
     rate_max = fade * rate_cap
     accel_max = fade * float(np.interp(v_ego, _VT, TARGET_ACCEL_DEG_S2))
     err = target - self.apply_angle
