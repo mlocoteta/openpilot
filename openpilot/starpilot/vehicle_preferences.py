@@ -113,20 +113,6 @@ class VehicleStartupPreferences:
     except (OSError, TypeError, ValueError):
       honda_board, honda_ti_missing = "", False
     try:
-      # 9G Accord Torque Interceptor: opt-in ("1" only). A 9G without the board can't steer with TI on
-      # (0xE4 carries zero torque), and the board is silent until its handshake, so it can't be detected.
-      raw_ti, ti_readable = read_saved(params, "TorqueInterceptorEnabled", 8)
-      honda_ti = ti_readable and raw_ti == b"1"
-    except (OSError, TypeError, ValueError):
-      honda_ti = False
-    try:
-      raw_board, board_readable = read_saved(params, "AccordSteeringBoard", 16)
-      honda_board = raw_board.decode("ascii", "replace") if board_readable and raw_board else ""
-      raw_missing, missing_readable = read_saved(params, "TorqueInterceptorMissing", 8)
-      honda_ti_missing = missing_readable and raw_missing == b"1"
-    except (OSError, TypeError, ValueError):
-      honda_board, honda_ti_missing = "", False
-    try:
       raw, readable = read_saved(params, "DisableOpenpilotLongitudinal", 8)
       disable_bolt = not readable or raw not in (None, b"0")
     except (OSError, TypeError, ValueError):

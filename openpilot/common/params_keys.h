@@ -532,6 +532,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaEpsAngleRateLimit", {PERSISTENT, INT, "170"}},  // deg/s ceiling on desired wheel-angle slew (EPS slew ~170); 0 disables
     {"HondaMepsAngleMode", {PERSISTENT, BOOL, "1"}},  // modified-EPS angle mode (EPS build 0x15): steer by angle; read at car start. Was HondaClarityAngleMode (migrated once, honda_eps_settings)
     {"HondaAccordT2FAngleEps", {PERSISTENT, BOOL, "0"}},  // 9th-gen Accord: the T2F EPS runs the angle image (39990+T2F+L310); declared, the EPS has no CAN diagnostics
+    {"HondaSteerMethod", {PERSISTENT, STRING}},  // 9th-gen Accord steering method: ti | ssv3 | angle (accord-combined; starpilot/car/honda/steer_method.py). Unset = derived from the board/angle params at the first start
     {"NrdrClarityAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Clarity angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad)
     {"DisableSeatbeltCheck", {PERSISTENT, BOOL, "0"}},  // Night Star: card clears seatbeltUnlatched
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this

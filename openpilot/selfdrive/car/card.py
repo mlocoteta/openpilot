@@ -197,6 +197,10 @@ class Car(VehicleKeepalive):
       # 9G board staged / requested while no card ran: becomes this start's board before any CarParams exist
       from openpilot.starpilot.car.honda.board_switch import consume_at_start as consume_honda_board_at_start
       consume_honda_board_at_start(self.params)
+    # 9G Accord steering method (HondaSteerMethod ti | ssv3 | angle): written into the board/angle params read below and
+    # by the angle pre-create hook, before any CarParams exist (starpilot/car/honda/steer_method.py)
+    from openpilot.starpilot.car.honda.steer_method import sync_at_start as sync_honda_steer_method
+    self.honda_steer_method = sync_honda_steer_method(self.params)
     startup_preferences = VehicleStartupPreferences.read(self.params, enabled=openpilot_enabled_toggle)
 
     def initialize_aol_preference(cp):
@@ -352,7 +356,14 @@ class Car(VehicleKeepalive):
 
     from opendbc.car.honda.eps_fault_text import FaultTextPublisher
     from opendbc.car.honda.modified_eps import modified_eps
-    self.honda_eps_fault_text = FaultTextPublisher() if modified_eps(self.CP) else None   # names the EPS interlock fault in the alert
+    steer_method_guard = getattr(getattr(self.CI, 'CS', None), 'steer_method_guard', None)
+    if steer_method_guard is not None and steer_method_guard.enabled:
+      steer_method_guard.set_requested(getattr(self, 'honda_steer_method', None))
+    else:
+      steer_method_guard = None
+    self.honda_steer_method_guard = steer_method_guard
+    # names the EPS interlock fault (or a 9G steering-method mismatch) in the alert
+    self.honda_eps_fault_text = FaultTextPublisher() if modified_eps(self.CP) or steer_method_guard is not None else None
     self.volt_cc_selected = gm_cc_transport_required(self.CP)
     self.volt_cc_boot_offset_ns = None
     self.volt_cc_source_floor_ns = 0
@@ -626,8 +637,10 @@ class Car(VehicleKeepalive):
     eps_fault_text = getattr(self, 'honda_eps_fault_text', None)
     if eps_fault_text is not None:
       silence = getattr(self.CI.CS, 'eps_silence', None)
-      override = ("EPS stopped talking: steering is off" if silence is not None and silence.silent else
-                  getattr(self.CI.CS, 'v15_handback', ""))
+      method_guard = getattr(self, 'honda_steer_method_guard', None)
+      override = ((method_guard.fault if method_guard is not None else "") or
+                  ("EPS stopped talking: steering is off" if silence is not None and silence.silent else
+                   getattr(self.CI.CS, 'v15_handback', "")))
       eps_fault_text.update(self.CI.CS.eps_cal_status, getattr(self.CI.CS, 'linear_angle', None), override)
     if interceptor is not None:
       CS.stockAeb |= interceptor.emergency_active(can_received_ns, braking_only=True)

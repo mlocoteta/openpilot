@@ -26,6 +26,7 @@ from opendbc.car.interfaces import CarStateBase
 from opendbc.car.honda.torque_interceptor import TiCarState, ti_can_messages, ti_qualified
 from opendbc.car.honda.ssv3 import SSV3_PARSER_BUS, Ssv3CarState, Ssv3Parser, ssv3_can_parser, ssv3_qualified
 from opendbc.car.honda.steering_board import TiPresence
+from opendbc.car.honda.steer_method import SteerMethodGuard
 from opendbc.car.dashboard_speed_limit import Tracker as LimitTracker, honda_sign, parser_expiry
 from opendbc.can.dbc import DBC as CANDBC
 
@@ -90,6 +91,8 @@ class CarState(CarStateBase):
     self.ssv3 = Ssv3CarState() if ssv3_qualified(CP) and self.ti is None else None
     # TI drive: notices a removed TI (no TI_FEEDBACK while the SSV3 reports) -> steering_board.py
     self.ti_presence = TiPresence() if self.ti is not None else None
+    # 9G steering method (HondaSteerMethod, accord-combined): a mismatch steers nothing and names why (steer_method.py)
+    self.steer_method_guard = SteerMethodGuard(CP)
 
     # on an angle-capable (modified) EPS the GPS-checked VSA yaw rate fills yawRate. Only there: reading KINEMATICS makes the parser require 0x94,
     # which is confirmed on the modified-EPS fleet but not on every stock car of the same models.
@@ -314,6 +317,9 @@ class CarState(CarStateBase):
     if self.ssv3 is not None:
       # SSV3 firmware 3 extras, gated on SS_STATUS.VERSION_NUM >= 3 (opendbc/car/honda/ssv3.py)
       self.ssv3.update(can_parsers[SSV3_PARSER_BUS], cp, ret)
+    if self.steer_method_guard.enabled:
+      self.steer_method_guard.update(ret, cp, can_parsers[SSV3_PARSER_BUS] if self.ssv3 is not None else None,
+                                     ti_missing=bool(self.ti is not None and (self.ti_presence.missing or self.ti.locked_out)))
     if self.ssv3_latch is not None:
       cp_ss = can_parsers[SSV3_PARSER_BUS]
       ts = cp_ss.ts_nanos[SS_STATUS_MSG]["ANGLE_MODE_LATCHED"]

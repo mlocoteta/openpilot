@@ -264,6 +264,19 @@ def eps_fault_no_entry_alert(default_text: str) -> AlertCallbackType:
   return func
 
 
+def eps_fault_immediate_disable_alert(default_text: str) -> AlertCallbackType:
+  def func(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+    return ImmediateDisableAlert(_eps_fault_text() or default_text)
+  return func
+
+
+def eps_fault_permanent_alert(default_text: str) -> AlertCallbackType:
+  def func(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+    text = _eps_fault_text()
+    return NormalPermanentAlert("LKAS Fault", text) if text else NormalPermanentAlert(default_text)
+  return func
+
+
 def eps_fault_warning_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   """steerTempUnavailableSilent: the generic warning, with the modified-EPS fault as its second line when card names one (a
   Honda build 0x15 EPS after a reset: "EPS needs recentering: straighten the wheel"). Mid size only with a second line."""
@@ -1024,9 +1037,10 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.steerUnavailable: {
-    ET.IMMEDIATE_DISABLE: ImmediateDisableAlert("LKAS Fault: Restart the Car"),
-    ET.PERMANENT: NormalPermanentAlert("LKAS Fault: Restart the car to engage"),
-    ET.NO_ENTRY: NoEntryAlert("LKAS Fault: Restart the Car"),
+    # the 9G steering-method guard (opendbc honda steer_method.py) names a method mismatch on the second line
+    ET.IMMEDIATE_DISABLE: eps_fault_immediate_disable_alert("LKAS Fault: Restart the Car"),
+    ET.PERMANENT: eps_fault_permanent_alert("LKAS Fault: Restart the car to engage"),
+    ET.NO_ENTRY: eps_fault_no_entry_alert("LKAS Fault: Restart the Car"),
   },
 
   EventName.reverseGear: {

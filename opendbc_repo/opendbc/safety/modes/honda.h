@@ -678,6 +678,11 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     if ((msg->addr == 0xE4U) && ((msg->data[2] & 0x0CU) == 0x0CU) && !honda_ssv3_options) {
       tx = false;
     }
+    // SSV3 word: byte 2 is the request bit (7) and the option nibble only; the SSV3 path never sets bits 6:4. So an angle
+    // DRIVE frame (0x4C, bit 6: the frame the build-6 board latches LKAS off on) can not pass on the SSV3 word.
+    if (honda_ssv3_options && (msg->addr == 0xE4U) && ((msg->data[2] & 0x70U) != 0U)) {
+      tx = false;
+    }
     // TI word: an angle-setpoint frame (STEER_CONTROL_ARM 2) is never allowed, as on accord-ti-7.1.0 (its Nidec words
     // can not carry an angle setpoint; the TI car's 0xE4 carries zero torque and no options)
     if (honda_ti && (msg->addr == 0xE4U) && (((msg->data[2] >> 2) & 0x3U) == 2U)) {

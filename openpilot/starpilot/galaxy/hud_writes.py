@@ -123,6 +123,9 @@ def write_board(params, board, block=False):
     params.put(PREVIOUS_PARAM, current, block=block)
   params.put_bool('TorqueInterceptorEnabled', board == 'ti', block=block)
   params.put('AccordSteeringBoard', 'auto', block=block)
+  # accord-combined: the steering method follows the board, so the next start keeps it (starpilot/car/honda/steer_method.py)
+  from openpilot.starpilot.car.honda.steer_method import record_board
+  record_board(params, board, block=block)
 
 
 def enabled_refusal(params, enabled):
