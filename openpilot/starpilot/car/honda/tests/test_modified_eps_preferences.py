@@ -38,14 +38,16 @@ class TestModifiedEpsPreferences(unittest.TestCase):
                                                          "cmd_lowpass_hz", "mult_min_speed", "boost_lever",
                                                          "boost_max_speed", "boost_max_angle", "boost_b_armed",
                                                          "boost_b_max_angle", "tele_mode", "tele_source",
-                                                         "tele_next"})   # no override settings
+                                                         "tele_next", "stuck_backoff", "arm_drop",
+                                                         "zero_speed"})   # no override settings (V15 fork: stuck/arm/zero)
 
   def test_boost_files(self):
     # EPS V13 boost (opendbc meps/boost.py): off unless the lever file holds 1-3; 8 m/s, 40 deg (V13-BOOST spec), B 30 deg, B unarmed
     d = Path(self.temporary.name)
     lever, speed, angle, arm, bang = (str(d / n) for n in ("HondaEpsBoost", "HondaEpsBoostMaxSpeed", "HondaEpsBoostMaxAngle",
                                                           "HondaEpsBoostLeverBArmed", "HondaEpsBoostLeverBMaxAngle"))
-    self.assertEqual((boost_lever(lever), boost_max_speed(speed), boost_max_angle(angle)), (0, 8.0, 40.0))
+    # boost_max_angle default 175 deg since 2026-12-14 (meps/boost.py DEFAULT_MAX_ANGLE; 40 for the first V13-BOOST test)
+    self.assertEqual((boost_lever(lever), boost_max_speed(speed), boost_max_angle(angle)), (0, 8.0, 175.0))
     self.assertEqual((boost_b_armed(arm), boost_b_max_angle(bang)), (False, 30.0))
     for content, expected in (("1\n", True), ("0", False), ("yes", False)):
       Path(arm).write_text(content)
