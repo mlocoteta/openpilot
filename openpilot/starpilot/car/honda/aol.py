@@ -1,6 +1,6 @@
 from opendbc.car.structs import car
 from opendbc.car.honda.angle_profiles import angle_param_mask
-from opendbc.car.honda.stock_aol import qualified as qualified_stock, BOSCH_WORDS, NIDEC_WORDS, temporary_restriction, \
+from opendbc.car.honda.stock_aol import qualified as qualified_stock, BOSCH_WORDS, NIDEC_TI_AOL_WORD, NIDEC_WORDS, temporary_restriction, \
   ALT_RADAR_STOCK, CLASSIC_BOSCH
 from openpilot.starpilot.car.honda.stock_intent import HondaStockCardIntent
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
@@ -71,6 +71,11 @@ def native_profile_supported(model: int, param: int) -> bool:
   # Bosch angle car was refused here, pandad never published aolSafetyWire, and Set raised commIssue). A Nidec angle-profile
   # car carries its profile in bits 15:13 too (12-01: the Fit, 4 | 4096 | 7 << 13 = 61444): masking only the angle bit
   # refused pandad's receipt, AOL went critical and selfdrived raised controlsMismatch (Biscuit-Labs#149).
+  # accord-combined: on Nidec without the angle bit, bit 15 is the 9G Torque Interceptor (honda_ti.h): only its exact pedal
+  # AOL word 548 | TI is native (as on accord-ti-7.1.0; pandad aol_policy.h honda_nidec_aol_param does the same)
+  if (model == int(car.CarParams.SafetyModel.hondaNidec) and not param & int(HondaSafetyFlags.MEPS_ANGLE) and
+      param & int(HondaSafetyFlags.TORQUE_INTERCEPTOR)):
+    return param == NIDEC_TI_AOL_WORD
   return ((model == int(car.CarParams.SafetyModel.hondaBosch) and (param & ~angle_param_mask(param)) in BOSCH_WORDS | {34, 35, 163}) or
           (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~angle_param_mask(param)) in NIDEC_WORDS))
 
