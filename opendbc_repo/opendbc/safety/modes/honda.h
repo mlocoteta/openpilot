@@ -848,8 +848,8 @@ static safety_config honda_nidec_init(uint16_t param_in) {
   }
   // A TI word reaches stock AOL only as the exact 9G pedal AOL word (honda_ti_stock_aol_param); any other TI word keeps
   // the TI bit, which no stock AOL word matches
-  ret = honda_stock_aol_configure((honda_ti && (param != 548U)) ? (uint16_t)(param | HONDA_PARAM_TORQUE_INTERCEPTOR) : param,
-                                  true, enable_nidec_alt, 0U, honda_angle_mode, ret);
+  const uint16_t aol_param = honda_ti ? honda_ti_stock_aol_param((uint16_t)(param | HONDA_PARAM_TORQUE_INTERCEPTOR)) : param;
+  ret = honda_stock_aol_configure(aol_param, true, enable_nidec_alt, 0U, honda_angle_mode, ret);
 
   return ret;
 }
