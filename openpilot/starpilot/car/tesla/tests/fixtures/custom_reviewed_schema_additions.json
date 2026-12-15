@@ -174,6 +174,26 @@
           "ordinal": {
             "explicit": 44
           }
+        },
+        {
+          "slot": {
+            "offset": 7,
+            "type": {
+              "struct": {
+                "typeId": 12427285215884680116
+              }
+            },
+            "defaultValue": {
+              "schemaValueHex": "00000000040000000000000002000100100000000000000000000000000000000000000000000000"
+            },
+            "hadExplicitDefault": false
+          },
+          "name": "ssv3",
+          "codeOrder": 45,
+          "discriminantValue": 65535,
+          "ordinal": {
+            "explicit": 45
+          }
         }
       ]
     },
