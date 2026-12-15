@@ -50,7 +50,7 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
 """
 import numpy as np
 
-from opendbc.car import DT_CTRL
+from opendbc.car import DT_CTRL, scale_tire_stiffness
 from opendbc.car import structs
 from opendbc.car.lateral import ISO_LATERAL_ACCEL
 from opendbc.car.honda.meps.dwell_limit import STALL_RATE_DEG_S, DwellLimiter
@@ -132,6 +132,9 @@ def declare_angle_eps(CP, declared: bool):
   return CP
 
 
+ACCORD_9G_ANGLE_TIRE_STIFFNESS_FACTOR = 0.83
+
+
 def apply_angle_mode(CP, requested: bool):
   """Startup choice. Only a Clarity on modified EPS firmware, or a car with an angle profile on its angle PTM image, can
   run the angle build; every other car is untouched."""
@@ -162,6 +165,14 @@ def apply_angle_mode(CP, requested: bool):
     # (interface.py), which may carry a stock minimum steer speed, so angle mode sets these itself
     CP.steerAtStandstill = True
     CP.minSteerSpeed = -1.0
+    if CP.carFingerprint == CAR.HONDA_ACCORD_9G:
+      # 2026-12-12 highway review (angle drives, routes 53-5e): yaw / wheel-angle curvature in steady curves ran 0.94-0.95 at
+      # 17-30 m/s against the VM's 1.0, i.e. ~6% more understeer than tsf 1.0 predicts; 0.83 gives that slope. paramsd's
+      # stiffness learner barely moves (reset to 1.0 every drive), so this is what the VM uses. Angle mode only on
+      # accord-combined: the TI / SSV3 tunes keep the 1.0 they were fit on.
+      CP.tireStiffnessFactor = ACCORD_9G_ANGLE_TIRE_STIFFNESS_FACTOR
+      CP.tireStiffnessFront, CP.tireStiffnessRear = scale_tire_stiffness(CP.mass, CP.wheelbase, CP.centerToFront,
+                                                                         ACCORD_9G_ANGLE_TIRE_STIFFNESS_FACTOR)
   return CP
 
 

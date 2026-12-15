@@ -107,5 +107,12 @@ def test_car_resume_at_speed_is_faster_and_panda_accepts_it():
 
 
 def test_accord_9g_tire_stiffness():
+  # accord-combined: 0.83 in angle mode only; the TI / SSV3 tunes keep the 1.0 they were fit on
+  from opendbc.car import scale_tire_stiffness
+  from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode, declare_angle_eps
   CP = CarInterface.get_non_essential_params(CAR.HONDA_ACCORD_9G)
+  assert CP.tireStiffnessFactor == pytest.approx(1.0)
+  CP = apply_angle_mode(declare_angle_eps(CP, True), True)
   assert CP.tireStiffnessFactor == pytest.approx(0.83)
+  assert (CP.tireStiffnessFront, CP.tireStiffnessRear) == pytest.approx(
+    scale_tire_stiffness(CP.mass, CP.wheelbase, CP.centerToFront, 0.83))
