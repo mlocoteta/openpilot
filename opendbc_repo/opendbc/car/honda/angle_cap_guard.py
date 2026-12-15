@@ -125,8 +125,18 @@ FORK_DEFAULTS = {
     "chop_escalate_factor": 2.0,     # pause x this per repeat (1 -> 2 -> 3 s with the cap)
     "chop_escalate_max_s": 3.0,      # longest pause
     "chop_escalate_reset_s": 5.0,    # this long after a pause with no trip: back to 1 s
+    # 2026-12-15 late (route 7e: hands-off P64 bursts at 12-18.5 m/s): the arm-drop pause runs below this speed with chop
+    # on (today's gate 12 m/s with chop off); {"chop_max_speed": 12} = the 7e behaviour
+    "chop_max_speed": 25.0,
+    # settle before re-engage (meps/v15.SettleGate): after an arm-drop pause or a rearm hold, lateral waits until
+    # |steering rate| < settle_rate and |steering torque| < settle_tq have held for settle_s. {"settle_enable": false} = today
+    "settle_enable": True,
+    "settle_rate": 120.0,
+    "settle_tq": 60.0,
+    "settle_s": 0.2,
 }
-FORK_BOOLS = ("rearm_enable", "chop_enable", "chop_fresh_window", "chop_ramp_enable", "chop_escalate_enable")
+FORK_BOOLS = ("rearm_enable", "chop_enable", "chop_fresh_window", "chop_ramp_enable", "chop_escalate_enable",
+              "settle_enable")
 FORK_LIMITS = {
     "rearm_trigger_tq": (0.0, 500.0),
     "rearm_tq": (0.0, 500.0),
@@ -138,6 +148,10 @@ FORK_LIMITS = {
     "chop_escalate_factor": (1.0, 4.0),
     "chop_escalate_max_s": (1.0, 5.0),
     "chop_escalate_reset_s": (0.5, 30.0),
+    "chop_max_speed": (0.0, 40.0),
+    "settle_rate": (5.0, 500.0),
+    "settle_tq": (5.0, 500.0),
+    "settle_s": (0.0, 2.0),
 }
 TELE_CYCLE_MODES = (10, 11)     # the only modes the cycle may hold (0xE4 byte 3 0xBA / 0xBB)
 

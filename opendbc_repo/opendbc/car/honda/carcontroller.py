@@ -16,6 +16,7 @@ from opendbc.car.honda.meps.torque_mult import CODE_FACTOR, LOG_EVERY_S as MULT_
 from opendbc.car.honda.meps.telemetry import MODE_NAMES as TELE_MODE_NAMES, TeleSelect, decode_6a5_v12, tag_mode as tele_tag_mode
 from opendbc.car.honda.meps.boost import Boost, Mode9Monitor, schedule_byte3
 from opendbc.car.honda.meps.v15 import (AcgLog, ArmDrop, Byte3Log, CapLog, ChopRecovery, EngageLog, Mode10Monitor, RearmHold,
+                                        SettleGate,
                                          StuckBackoff, TELE_CONFIRM_S, TeleCycle)
 from opendbc.car.honda.angle_cap_guard import FORK_DEFAULTS, AngleCapGuard
 from opendbc.car.carlog import carlog
@@ -193,6 +194,9 @@ class CarController(CarControllerBase):
     # same car (2026-12-15, chop recovery, meps/v15.ChopRecovery): the arm-drop pause's window / ramp-in / escalation,
     # /data/t2f_tune.json chop_* (on with no file; {"chop_enable": false} = 7d's behaviour)
     self.chop = ChopRecovery() if self.v15 else None
+    # same car (2026-12-15 late, route 7e): after an arm-drop pause or a rearm hold, no re-engage until the wheel rate has
+    # been low for settle_s (meps/v15.SettleGate, /data/t2f_tune.json settle_*; {"settle_enable": false} = today)
+    self.settle = SettleGate() if self.v15 else None
     self.engage_log = EngageLog() if self.v15 else None
     self.cap_log = CapLog() if self.v15 else None
     self.byte3_log = Byte3Log() if self.v15 else None
@@ -351,7 +355,8 @@ class CarController(CarControllerBase):
     tag_ok = bool(diag is not None and diag.present and getattr(diag, 'tag_layout', True))
     ccfg = self._fork_cfg()
     dropping = self.arm_drop.step(batch, tag_ok and mset.arm_drop, s.sent_active, CS.out.vEgo, CS.out.steeringAngleDeg,
-                                  drop_s=self.chop.drop_s(ccfg), fresh=self.chop.fresh(ccfg))
+                                  drop_s=self.chop.drop_s(ccfg), fresh=self.chop.fresh(ccfg),
+                                  max_speed=self.chop.max_speed(ccfg))
     for line in self.arm_drop.logs:
       carlog.warning(line)
     self.arm_drop.logs.clear()
@@ -370,6 +375,17 @@ class CarController(CarControllerBase):
     for line in self.rearm.logs:
       carlog.warning(line)
     self.rearm.logs.clear()
+    paused = bool(dropping and mset.arm_drop)
+    settle = self.settle.step(ccfg, float(CS.out.steeringRateDeg), paused or rearm_hold,
+                              "chop" if paused else "rearm" if rearm_hold else "", float(CS.out.steeringAngleDeg),
+                              float(CS.out.vEgo), tq)
+    for line in self.settle.logs:
+      carlog.warning(line)
+    self.settle.logs.clear()
+    if settle and self.settle.pending == "chop" and not handback:
+      # the arm-drop pause's alert stays up while the wheel settles (same path: CarState faults it)
+      handback = "EPS fault pin chatter: steering paused"
+      CS.v15_handback = handback
     pressed = bool(CS.out.steeringPressed)
     release = self.v15_pressed and not pressed
     self.v15_pressed = pressed
@@ -386,7 +402,9 @@ class CarController(CarControllerBase):
       self.v15_reason = "override release restart"
     elif rearm_hold and lkas_active:
       self.v15_reason = "EPS rearm hold"
-    return bool(lkas_active and not silent and not handback and not restart and not rearm_hold)
+    elif settle and lkas_active:
+      self.v15_reason = "EPS settle hold"
+    return bool(lkas_active and not silent and not handback and not restart and not rearm_hold and not settle)
 
   def _fork_cfg(self) -> dict:
     """/data/t2f_tune.json rearm_* / tele_* (the defaults with no file), polled by AngleCapGuard once a second."""

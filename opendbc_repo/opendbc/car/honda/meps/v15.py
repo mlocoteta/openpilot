@@ -329,7 +329,7 @@ class StuckBackoff:
 ARM_DROP_FRAMES = 3
 ARM_DROP_WINDOW_S = 0.1
 ARM_DROP_S = 1.0
-ARM_DROP_MAX_SPEED = 12.0   # m/s: no arm-drop hand-back at highway speed (no arm seen there; the stall guard still runs)
+ARM_DROP_MAX_SPEED = 12.0   # m/s: today's gate (chop_enable off). With chop on, ChopRecovery.max_speed: chop_max_speed (25)
 
 
 class ArmDrop:
@@ -347,9 +347,11 @@ class ArmDrop:
     return self.drop_frames > 0
 
   def step(self, batch, tag_ok: bool, steering: bool, v_ego: float, wheel_deg: float, dt: float = DT_CTRL,
-           drop_s: float = ARM_DROP_S, fresh: bool = False) -> bool:
+           drop_s: float = ARM_DROP_S, fresh: bool = False, max_speed: float = ARM_DROP_MAX_SPEED) -> bool:
     """Every frame with this update's 0x6A5 batch [(t_ns, 8 bytes)]. True while the request is dropped.
     drop_s: the pause a trip this frame starts (ChopRecovery's escalation; ARM_DROP_S = today).
+    max_speed: no trip at or above it (ChopRecovery.max_speed: chop_max_speed with chop on, ARM_DROP_MAX_SPEED = today;
+    route 7e had hands-off P64 bursts at 12-18.5 m/s on gentle curves that the 12 m/s gate let run for 1.5 s).
     fresh (ChopRecovery, 2026-12-15): the 100 ms window ends at the newest 0x6A5 frame of any kind (now), not at the newest
     arm frame. Today's rule keeps the tail of a trip's own burst (the arm frames that arrive after the trip clears the
     window) for the whole pause, so the first steering frame after it re-trips on 0.9 s old frames: route 7d's three
@@ -379,7 +381,7 @@ class ArmDrop:
         self.times.popleft()
     else:
       self.old_times.clear()
-    can_trip = steering and not self.dropping and v_ego < ARM_DROP_MAX_SPEED
+    can_trip = steering and not self.dropping and v_ego < max_speed
     if fresh and can_trip and len(self.times) < ARM_DROP_FRAMES <= len(self.old_times):
       # today's rule (window ending at the newest arm frame) would have tripped here on frames older than 100 ms
       self.stale_skips += 1
@@ -449,6 +451,11 @@ class ChopRecovery:
   @staticmethod
   def fresh(cfg: dict) -> bool:
     return bool(cfg["chop_enable"] and cfg["chop_fresh_window"])
+
+  @staticmethod
+  def max_speed(cfg: dict) -> float:
+    """ArmDrop's speed gate: chop_max_speed with chop on (2026-12-15 late, route 7e), today's 12 m/s with chop off."""
+    return float(cfg["chop_max_speed"]) if cfg["chop_enable"] else ARM_DROP_MAX_SPEED
 
   def after(self, cfg: dict, dropping: bool, drops: int, wheel_deg: float, v_ego: float) -> None:
     """Every frame after ArmDrop.step (same frame count as drop_s before it)."""
@@ -569,6 +576,62 @@ class RearmHold:
     self.held_s = self.quiet_s = 0.0
     self.peak, self.low = peak, math.inf
     self.logs.append(f"EPS rearm hold on: reason {kind}, tq {peak:.0f}, wheel {wheel_deg:.1f} deg, v_ego {v_ego:.1f} m/s")
+    return True
+
+
+# ---------------------------------------------------------------- settle before re-engage (2026-12-15 late)
+class SettleGate:
+  """Route 7e: twice lateral re-engaged 0.08 s after an arm-drop pause while the driver was turning the wheel fast
+  (~150-260 deg/s, |tq| 106-118), and the EPS went to status 2 0.2-0.3 s later. After an arm-drop pause or a rearm hold
+  ends, lateral is not requested again until |steeringRateDeg| < settle_rate and |steeringTorque| < settle_tq have held
+  together for settle_s (counted through the pause too, so a wheel that was already quiet re-engages at once). Only adds a gate. Settings: /data/t2f_tune.json settle_* (on with no file);
+  {"settle_enable": false} = today. Per frame: step(cfg, rate, blocked, source) after the pause / hold gates, where
+  blocked = an arm-drop pause or rearm hold holds the request off this frame and source = "chop" / "rearm".
+  True while it holds the request off."""
+  def __init__(self):
+    self.quiet_s = 0.0
+    self.prev_source = ""
+    self.pending = ""         # the gate that just ended ("chop" / "rearm"), until the wheel has settled
+    self.holding = False      # the current pending gate has held at least one frame
+    self.held_s = 0.0
+    self.peak = 0.0
+    self.holds = 0
+    self.logs: list[str] = []
+
+  def _release(self, why: str) -> None:
+    if self.holding:
+      self.logs.append(f"EPS settle hold off: {self.held_s:.2f} s after the {self.pending}, peak wheel rate {self.peak:.0f} deg/s"
+                       + (f" ({why})" if why else ""))
+    self.pending, self.holding = "", False
+
+  def step(self, cfg: dict, rate: float, blocked: bool, source: str, wheel_deg: float = 0.0, v_ego: float = 0.0,
+           tq: float = 0.0) -> bool:
+    a = abs(float(rate))
+    quiet = a < cfg["settle_rate"] and abs(float(tq)) < cfg["settle_tq"]
+    self.quiet_s = self.quiet_s + DT_CTRL if quiet else 0.0
+    if blocked:
+      if self.pending:
+        self._release(f"{source} again")
+      self.prev_source = source
+      return False
+    if self.prev_source:
+      self.pending, self.prev_source = self.prev_source, ""
+      self.holding, self.held_s, self.peak = False, 0.0, 0.0
+    if not self.pending:
+      return False
+    if not cfg["settle_enable"]:
+      self._release("settle_enable off")
+      return False
+    if self.quiet_s >= cfg["settle_s"] - 1e-9:
+      self._release("")
+      return False
+    if not self.holding:
+      self.holding = True
+      self.holds += 1
+      self.logs.append(f"EPS settle hold on #{self.holds}: after the {self.pending}, wheel rate {rate:.0f} deg/s, tq {tq:.0f}, quiet "
+                       f"{self.quiet_s:.2f} s, wheel {wheel_deg:.1f} deg, v_ego {v_ego:.1f} m/s")
+    self.held_s += DT_CTRL
+    self.peak = max(self.peak, a)
     return True
 
 
@@ -932,7 +995,8 @@ class AcgLog:
                          f"{int(f['chop_fresh_window'])}, ramp-in {int(f['chop_ramp_enable'])} ({f['chop_ramp_start_frac']:g} "
                          f"-> 1 over {f['chop_ramp_s']:g} s), escalate {int(f['chop_escalate_enable'])} (within "
                          f"{f['chop_escalate_window_s']:g} s: x{f['chop_escalate_factor']:g} up to {f['chop_escalate_max_s']:g} s, "
-                         f"reset after {f['chop_escalate_reset_s']:g} s)")
+                         f"reset after {f['chop_escalate_reset_s']:g} s), max speed {f['chop_max_speed']:g} m/s, settle "
+                         f"{int(f['settle_enable'])} (|rate| < {f['settle_rate']:g} deg/s and |tq| < {f['settle_tq']:g} for {f['settle_s']:g} s)")
     self.logs.append(f"EPS acg cfg: gen {tune.generation}, {tune.path} {state}, cap {c['cap_deg_low']:g}/{c['cap_deg_high']:g} "
                      f"deg at {c['cap_v_low']:g}/{c['cap_v_high']:g} m/s, guard {int(c['guard_enable'])}, backoff "
                      f"{int(c['arm_backoff_enable'])}, cfg_err {tune.error}")

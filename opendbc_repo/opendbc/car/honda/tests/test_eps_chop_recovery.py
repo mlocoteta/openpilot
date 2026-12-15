@@ -39,7 +39,7 @@ def test_chop_defaults_parse_and_chain_selection(tmp_path):
     with pytest.raises(ValueError):
       parse_fork_config(bad)
   every = {k: v for k, v in FORK_DEFAULTS.items() if k.startswith("chop_")}
-  assert len(every) == 10 and not has_acg_keys(every)
+  assert len(every) == 11 and not has_acg_keys(every)     # + chop_max_speed (2026-12-15 late)
   p = tmp_path / "t2f_tune.json"
   _write(p, dict(every, chop_enable=False))
   tf = TuneFile(str(p))

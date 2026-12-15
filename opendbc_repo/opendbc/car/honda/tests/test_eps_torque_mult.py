@@ -53,7 +53,8 @@ class MultCar(Car):
     for addr, dat, bus in frames:
       SAFETY.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat))
     cs = self.ci.update([(self.t, frames)])
-    self.ci.CS.out = structs.CarState(vEgo=self.v, steeringAngleDeg=cs.steeringAngleDeg, steeringRateDeg=0.0,
+    self.ci.CS.out = structs.CarState(vEgo=self.v, steeringAngleDeg=cs.steeringAngleDeg,
+                                      steeringRateDeg=float(getattr(self, "rate", 0.0)),
                                       steerFaultTemporary=self.fault_temp, steerFaultPermanent=self.fault_perm,
                                       steeringPressed=bool(getattr(self, "pressed", False)),
                                       steeringTorque=float(getattr(self, "tq", 0.0))).as_reader()
