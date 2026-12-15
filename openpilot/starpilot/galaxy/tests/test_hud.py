@@ -14,7 +14,7 @@ from unittest import mock
 from opendbc.car.structs import car
 from openpilot.cereal import messaging
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
-from openpilot.starpilot.galaxy.hud import (SERVICES, TI_SAFETY_PARAM, FuelTrip, Hud, HudReading, MessagingHudReader, empty, extract,
+from openpilot.starpilot.galaxy.hud import (SERVICES, TI_SAFETY_PARAM, FuelTrip, Hud, HudReading, MessagingHudReader, core_fresh, empty, extract,
                                            fuel_count, fuel_level, ti_car, tracks, RouteAhead, ModelLanes, door_bits,
                                            doors_frame, stop_point)
 from openpilot.starpilot.navigation.owner import NavigationOwner
@@ -159,6 +159,50 @@ class HudV2Test(unittest.TestCase):
 
 def frame(address, src, dat):
   return NS(address=address, src=src, dat=dat)
+
+
+class HudGpsTest(unittest.TestCase):
+  """Mat 12-15 "You're good to use comma gps": /api/hud carries the comma's own u-blox fix as `gps` (lat, lon, accM, ageS, speedMs,
+  bearingDeg), null without a fresh valid fix. The head unit keeps its own GPS primary and uses this as the fallback / cross-check."""
+  FIX = dict(hasFix=True, latitude=40.8236638, longitude=-73.0037311, horizontalAccuracy=2.5, speed=24.5, bearingDeg=89.0, bearingAccuracyDeg=3.0)
+
+  def gps_msgs(self, **over):
+    fields = dict(self.FIX, **over)
+    msgs, fresh = drive(gpsLocationExternal=event('gpsLocationExternal', **fields))
+    return msgs, fresh
+
+  def test_valid_fix_is_published(self):
+    msgs, fresh = self.gps_msgs()
+    gps = extract(msgs, fresh)['gps']
+    self.assertEqual((gps['lat'], gps['lon'], gps['accM'], gps['speedMs'], gps['bearingDeg']), (40.8236638, -73.0037311, 2.5, 24.5, 89.0))
+    self.assertEqual(gps['ageS'], 0.0)   # the reader fills the real age in
+
+  def test_null_without_a_usable_fix(self):
+    for over in (dict(hasFix=False), dict(horizontalAccuracy=250.0), dict(horizontalAccuracy=0.0), dict(latitude=0.0, longitude=0.0),
+                 dict(latitude=95.0), dict(horizontalAccuracy=float('nan'))):
+      msgs, fresh = self.gps_msgs(**over)
+      self.assertIsNone(extract(msgs, fresh)['gps'], over)
+    msgs, fresh = self.gps_msgs()
+    fresh['gpsLocationExternal'] = False   # stale / not received
+    self.assertIsNone(extract(msgs, fresh)['gps'])
+    msgs, fresh = drive()
+    self.assertIsNone(extract(msgs, fresh)['gps'])
+
+  def test_heading_only_when_moving_with_a_good_bearing(self):
+    msgs, fresh = self.gps_msgs(speed=0.2)
+    gps = extract(msgs, fresh)['gps']
+    self.assertNotIn('bearingDeg', gps)
+    self.assertEqual(gps['speedMs'], 0.2)
+    msgs, fresh = self.gps_msgs(bearingAccuracyDeg=80.0)
+    self.assertNotIn('bearingDeg', extract(msgs, fresh)['gps'])
+    msgs, fresh = self.gps_msgs(bearingDeg=-90.0)
+    self.assertEqual(extract(msgs, fresh)['gps']['bearingDeg'], 270.0)
+
+  def test_gps_is_not_core_freshness(self):
+    msgs, fresh = drive()
+    out = extract(msgs, fresh)
+    self.assertTrue(core_fresh(out, fresh))
+    self.assertIn('gps', CONTRACT_KEYS)
 
 
 class FuelTest(unittest.TestCase):

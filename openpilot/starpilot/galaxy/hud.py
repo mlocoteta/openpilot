@@ -44,12 +44,12 @@ DOORS_SCAN_BATCHES = 40     # slow: 0x405 is ~3 Hz, so the newest 40 batches alw
 STALE_AFTER_S = 1.5
 SOURCE_MAX_AGE_S = 1.0
 # Slow publishers get a wider window; carParams (0.02 Hz) is per-drive static data.
-MAX_AGE_S = {'deviceState': 2.0, 'chestnutState': 1.5, 'peripheralState': 2.0, 'starpilotNavigation': 1.5}
+MAX_AGE_S = {'deviceState': 2.0, 'chestnutState': 1.5, 'peripheralState': 2.0, 'starpilotNavigation': 1.5, 'gpsLocationExternal': 2.0}
 STATIC_SERVICES = ('carParams',)
 PARAMS_RETRY_S = 10.0
 SERVICES = ('deviceState', 'selfdriveState', 'carState', 'carControl', 'radarState', 'slcState',
             'chestnutState', 'drivingModelData', 'peripheralState', 'carParams', 'modelV2', 'radarTracks', 'mapdOut',
-            'starpilotNavigation')
+            'starpilotNavigation', 'gpsLocationExternal')
 
 # v2 model geometry: every other point of the 33-point modelV2 grid -> 14 points, x 0..~126 m.
 MODEL_IDX = tuple(range(0, 27, 2))
@@ -156,6 +156,7 @@ def empty():
     'stop': None, 'laneEgo': None, 'laneChange': None, 'gearLetter': None, 'doors': None, 'seatbelt': None,
     'distanceBars': None, 'ahead': None, 'lanes': None,
     'onroadAgeSeconds': None,
+    'gps': None,                # the comma's own u-blox fix (gpsLocationExternal), see _gps(); null without a fresh fix
   }
 
 
@@ -826,6 +827,43 @@ def _egpu(msgs, fresh, onroad):
   return result
 
 
+GPS_MAX_ACC_M = 100.0       # a fix worse than this is not published (the head unit gates its own use, ~30 m)
+
+
+def _exact(value):
+  try:
+    number = float(value)
+  except (TypeError, ValueError, OverflowError):
+    return None
+  return number if math.isfinite(number) else None
+
+
+def _gps(message):
+  """The comma's own GPS fix for the head unit (Mat 12-15 "use comma gps"): {lat, lon, bearingDeg, speedMs, accM, ageS}.
+  ageS is filled in by the reader (receipt/event age of the message). Null unless the fix is valid: hasFix, finite lat/lon in
+  range, finite accuracy. bearingDeg / speedMs are omitted or null when the receiver gives none (a standstill has no heading)."""
+  if message is None:
+    return None
+  if _bool(message, 'hasFix') is not True:
+    return None
+  lat, lon = _exact(_field(message, 'latitude')), _exact(_field(message, 'longitude'))   # finite() rounds to 4 decimals (11 m): not for coordinates
+  acc = finite(_field(message, 'horizontalAccuracy'))
+  if lat is None or lon is None or acc is None or not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0) or (lat == 0.0 and lon == 0.0):
+    return None
+  if acc <= 0 or acc > GPS_MAX_ACC_M:
+    return None
+  out = {'lat': round(lat, 7), 'lon': round(lon, 7), 'accM': round(acc, 1), 'ageS': 0.0}
+  speed = finite(_field(message, 'speed'))
+  if speed is not None and speed >= 0:
+    out['speedMs'] = round(speed, 2)
+    bearing = finite(_field(message, 'bearingDeg'))
+    bacc = finite(_field(message, 'bearingAccuracyDeg'))
+    # the receiver's heading is noise at a crawl: only with a moving fix (>= 1 m/s) and, when it reports one, an accuracy < 45 deg
+    if bearing is not None and speed >= 1.0 and (bacc is None or bacc < 45.0):
+      out['bearingDeg'] = round(bearing % 360.0, 1)
+  return out
+
+
 def extract(msgs, fresh, is_metric=None, seen_moving=None, fuel=None, doors=None, route=None, board=None, op_enabled=None):
   """Project a fixed allowlist; missing or stale services stay null, never zero.
 
@@ -897,6 +935,8 @@ def extract(msgs, fresh, is_metric=None, seen_moving=None, fuel=None, doors=None
     found = tracks(msgs.get('radarTracks'), result['vEgo'], {} if seen_moving is None else seen_moving)
     result['tracks'] = track_lanes(found, lanes) if found is not None else None
   result['fuel'] = fuel if isinstance(fuel, dict) else None
+  if fresh.get('gpsLocationExternal'):
+    result['gps'] = _gps(msgs.get('gpsLocationExternal'))
   result['steeringBoard'] = board if isinstance(board, dict) else None
   result['openpilotEnabled'] = op_enabled if isinstance(op_enabled, dict) else None
   if isinstance(route, dict):
@@ -1062,6 +1102,8 @@ class MessagingHudReader:
       board = steering_board(board_cp, ti_enabled, override, self.board_seen, record, staged=self.pending_params[0])
     op_enabled = openpilot_enabled(board_cp, op_toggle, self.pending_params[1]) if self.params is not None else None
     values = extract(msgs, fresh, self.is_metric, self.seen_moving, fuel, doors, route, board, op_enabled)
+    if values.get('gps') is not None and 'gpsLocationExternal' in ages:
+      values['gps']['ageS'] = round(ages['gpsLocationExternal'], 3)
     current = core_fresh(values, fresh)
     core = ('selfdriveState', 'carState') if values['onroad'] else ('deviceState',)
     source_age = max(ages[key] for key in core) if current else None
