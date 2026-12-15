@@ -77,8 +77,9 @@ def test_ti_bit_on_other_pedal_hondas_never_qualifies(identity):
   assert not native_matches_cp(cp, NIDEC, int(cp.safetyConfigs[0].safetyParam))
 
 
-# 548 | 4096 was the TI word until upstream took 4096 for ACCORD_ANGLE
-@pytest.mark.parametrize("word", (36 | 32768, 4 | 32768, 544 | 32768, 804 | 32768, 32768, 548 | 32768 | 1, 548 | 4096, 36 | 4096, 4096))
+# accord-combined: 4096 is the Nidec angle bit (the fleet's angle-mode words, e.g. the Clarity's 544 | 4096, are AOL words
+# there: honda_nidec_aol_param), so only the TI words are checked here
+@pytest.mark.parametrize("word", (36 | 32768, 4 | 32768, 544 | 32768, 804 | 32768, 32768, 548 | 32768 | 1))
 def test_only_the_exact_ti_word_is_a_native_profile(word):
   assert not native_profile_supported(NIDEC, word)
 

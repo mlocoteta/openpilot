@@ -112,6 +112,9 @@ class TestHondaTorqueInterceptor(unittest.TestCase):
         params.setdefault(name, set()).add(int(value, 0))
     self.assertEqual(params.pop("TORQUE_INTERCEPTOR"), {TI})
     self.assertGreater(len(params), 3)  # the pattern still finds the other flags
+    # accord-combined: bit 15 is also angle-profile bit 2, but only on a word with the angle bit (HONDA_PARAM_ANGLE), where
+    # honda_nidec_init never reads the TI (test_honda_steer_method.py checks that)
+    self.assertEqual(params.pop("ANGLE_PROFILE_MASK"), {0xE000})
     for name, values in params.items():
       for value in values:
         self.assertFalse(value & TI, name)
@@ -141,7 +144,9 @@ class TestHondaTorqueInterceptor(unittest.TestCase):
         for request in (0x00, 0x80):
           for arm in range(4):
             packet = libsafety_py.make_CANPacket(0xE4, 0, bytes((0, 0, request | (arm << 2), 0, 0)))
-            self.assertEqual(arm != 2, bool(self.safety.safety_tx_hook(packet)), (model, word, allowed, request, arm))
+            # accord-combined: arm 3 (0xE4 byte 2 bits 3:2 = 3) is also the angle EPS's protocol-v3 marker, which the
+            # torque config never sends (fleet rule, test_honda.py test_v3_angle_marker_never_in_torque_mode)
+            self.assertEqual(arm not in (2, 3), bool(self.safety.safety_tx_hook(packet)), (model, word, allowed, request, arm))
 
   def test_ti_bit_keeps_the_pedal_interceptor(self):
     # honda_interceptor_reset compares the exact word; the TI bit must be masked before it.

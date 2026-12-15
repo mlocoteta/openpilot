@@ -56,7 +56,7 @@ def test_sync_writes_the_source_branch_params(method):
   assert sm.sync_at_start(params) == method
   assert params.get_bool("TorqueInterceptorEnabled") == (method == "ti")
   assert params.get_bool("HondaAccordT2FAngleEps") == (method == "angle")
-  assert params.values["AccordSteeringBoard"] == ("ti" if method == "ti" else "auto")
+  assert sm._text(params.values["AccordSteeringBoard"]) == ("ti" if method == "ti" else "auto")
   if method == "angle":
     assert params.get_bool("HondaMepsAngleMode")
   else:
@@ -92,8 +92,7 @@ def test_head_unit_board_switch_records_the_method():
 def test_card_syncs_before_reading_the_board_params():
   # card must write the method's params before VehicleStartupPreferences.read and the angle pre-create hook read them
   from pathlib import Path
-  import openpilot.selfdrive.car.card as card
-  source = Path(card.__file__).read_text()
+  source = (Path(__file__).resolve().parents[4] / "selfdrive" / "car" / "card.py").read_text()
   sync = source.index("sync_honda_steer_method(self.params)")
   assert sync < source.index("VehicleStartupPreferences.read(self.params")
   assert sync < source.index("prepare_meps_angle_mode(cp, self.params)")

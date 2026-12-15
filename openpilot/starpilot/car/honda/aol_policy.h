@@ -30,6 +30,11 @@ inline bool honda_stock_aol_param(uint16_t param_raw) {
 // Bosch (12-01: the Fit, profile 7, reports 4 | 4096 | 7 << 13 = 61444; masking only 4096 refused it, so pandad never
 // published aolSafetyWire and selfdrived raised commIssue from boot, Biscuit-Labs#149).
 inline bool honda_nidec_aol_param(uint16_t param_raw) {
+  // accord-combined: without the angle bit, bit 15 is the 9G Torque Interceptor (honda_ti.h): only its exact pedal AOL
+  // word 548 | 32768 = 33316 (as on accord-ti-7.1.0); with the angle bit it is an angle-profile bit (masked below)
+  if (((param_raw & 0x1000U) == 0U) && ((param_raw & 0x8000U) != 0U)) {
+    return param_raw == 33316U;
+  }
   const uint16_t param = honda_param_without_angle(param_raw);
   return (param == 0U) || (param == 4U) || (param == 260U) || (param == 544U) || (param == 548U) || (param == 804U);
 }

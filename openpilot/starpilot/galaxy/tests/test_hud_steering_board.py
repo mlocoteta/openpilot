@@ -116,7 +116,9 @@ class HudWritesServerTest(unittest.TestCase):
     self.assertEqual(self.board('ti'), (200, {'applied': 'now', 'board': 'ti', 'reason': OFFROAD}))
     self.assertEqual(FakeParams.writes, [
       ('AccordSteeringBoardPrevious', 'ti'), ('TorqueInterceptorEnabled', False), ('AccordSteeringBoard', 'auto'),
-      ('AccordSteeringBoardPrevious', 'ssv3'), ('TorqueInterceptorEnabled', True), ('AccordSteeringBoard', 'auto')])
+      ('HondaSteerMethod', 'ssv3'),   # accord-combined: the steering method follows the board
+      ('AccordSteeringBoardPrevious', 'ssv3'), ('TorqueInterceptorEnabled', True), ('AccordSteeringBoard', 'auto'),
+      ('HondaSteerMethod', 'ti')])
 
   def test_400_unknown_board(self):
     for bad in ({'board': 'TI'}, {'board': 'eps'}, {'board': 1}, {}, {'key': 'TorqueInterceptorEnabled', 'value': 1}):

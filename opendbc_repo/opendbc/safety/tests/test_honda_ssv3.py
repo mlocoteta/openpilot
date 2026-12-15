@@ -81,7 +81,8 @@ class TestHondaSsv3Options(unittest.TestCase):
         self.assertEqual(torque == 0, self.tx(torque, options), (options, torque))
 
   def test_every_other_honda_word_keeps_the_angle_rule(self):
-    nidec = (0, 32, 260, 544, 804, 4 | 4096, 36 | 4096, 548 | 4096, 4 | TI, 36 | TI, 548 | TI, TI)
+    # accord-combined: 4096 is the Nidec angle bit (angle config, its own 0xE4 rule: test_honda.py), so no 4096 words here
+    nidec = (0, 32, 260, 544, 804, 4 | TI, 36 | TI, 548 | TI, TI)
     bosch = (0, 1, 2, 3, 4, 8, 9, 16, 36, 80, 512, 548, 4 | TI, 36 | TI, 548 | TI)
     for model, words in ((NIDEC, nidec), (BOSCH, bosch)):
       for word in words:
@@ -90,7 +91,9 @@ class TestHondaSsv3Options(unittest.TestCase):
         self.safety.set_controls_allowed(True)
         for bus in (0, 1):
           for options in range(Ssv3Option.ALL + 1):
-            if arm(options) == 2:
+            # accord-combined: arm 3 is also the angle EPS's protocol-v3 marker, refused in every torque config but the
+            # SSV3 words (fleet rule, test_honda.py test_v3_angle_marker_never_in_torque_mode)
+            if arm(options) in (2, 3):
               self.assertFalse(self.tx(0, options, bus=bus), (model, word, bus, options))
             elif model == NIDEC and bus == 0:
               self.assertTrue(self.tx(0, options, bus=bus), (model, word, options))

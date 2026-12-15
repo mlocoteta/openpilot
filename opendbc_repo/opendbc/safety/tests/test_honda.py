@@ -206,6 +206,10 @@ class HondaBase(common.CarSafetyTest):
           continue
         if msg.addr != 0xE4 or (msg.data[2] & 0x0C) != 0x0C:
           continue
+        if int(getattr(self, "SAFETY_PARAM", 0)) in (4, 36, 548) and not msg.data[2] & 0x70:
+          # accord-combined: on the SSV3 words (honda_ssv3.h) byte 2 bits 0-3 are the SSV3 board's options, as on
+          # accord-ti-7.1.0; the angle DRIVE frame (0x4C, bit 6) stays refused (test_honda_steer_method.py)
+          continue
         self.assertFalse(self._tx(msg), (allowed, sigs))
 
   def _acc_state_msg(self, main_on):
