@@ -1,5 +1,6 @@
 from opendbc.car import structs
 from opendbc.car.honda.angle_profiles import angle_param_mask, angle_profile, safety_param_bits
+from opendbc.car.honda.cluster_profile import ALT_BRAKE_CLUSTER_WORD, CLUSTER_WORD, cluster_supported, cluster_word
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
 
 CLASSIC_BOSCH = frozenset((CAR.HONDA_NBOX_2G, CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_BOSCH,
@@ -31,7 +32,7 @@ CANFD_STOCK = frozenset((CAR.HONDA_CRV_6G, CAR.HONDA_PILOT_4G,
   CAR.HONDA_PASSPORT_4G, CAR.ACURA_MDX_4G_MMR, CAR.ACURA_TLX_2G_MMR))
 ALT_RADAR_STOCK = frozenset((CAR.ACURA_RDX_3G_MMR, CAR.HONDA_ODYSSEY_5G_MMR,
   CAR.ACURA_TLX_2G, CAR.ACURA_MDX_4G))
-BOSCH_WORDS = frozenset((0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1570, 1571, 2082, 2083, 2211))
+BOSCH_WORDS = frozenset((CLUSTER_WORD, ALT_BRAKE_CLUSTER_WORD, 0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1570, 1571, 2082, 2083, 2211))
 NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804))
 NIDEC_ANGLE_BIT = int(HondaSafetyFlags.MEPS_ANGLE)
 # Bosch angle mode is always a profile (angle_profiles.py): the angle bit plus the profile (bits 15:13, and bit 8 with the
@@ -149,6 +150,8 @@ def qualified(cp, *, marked_only=False):
             safety.safetyModel == _HONDA_BOSCH and _bosch_param(cp, flags, safety.safetyParam, expected))
   if fingerprint in RADARLESS and flags & _BOSCH_RADARLESS:
     expected = 8 | int(bool(flags & _BOSCH_ALT_BRAKE)) | (2 if cp.openpilotLongitudinalControl else 0)
+    if safety.safetyParam in (CLUSTER_WORD, ALT_BRAKE_CLUSTER_WORD) and cluster_supported(cp):
+      expected = cluster_word(cp)
     return (bool(cp.pcmCruise) == (not cp.openpilotLongitudinalControl) and
             safety.safetyModel == _HONDA_BOSCH and _bosch_param(cp, flags, safety.safetyParam, expected))
   return False

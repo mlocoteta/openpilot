@@ -12,11 +12,12 @@ import subprocess
 import sys
 from xml.etree import ElementTree
 
-from tools.ci.lifecycle_shards import build_identity, same_build_inputs
+from tools.ci.lifecycle_shards import TESLA_PEDAL_CALLERS, build_identity, same_build_inputs
 from tools.ci.supported_vehicles import supported
 
 ROOT = Path(__file__).resolve().parents[2]
 HEAVY_MODULES = {
+  TESLA_PEDAL_CALLERS,
   'openpilot/starpilot/tests/test_ford_bluepilot_library_lifecycle.py',
   'openpilot/starpilot/car/toyota/tests/test_camera_pedal_extension_callers.py',
   'openpilot/starpilot/car/toyota/tests/test_eps8_sdsu_callers.py',

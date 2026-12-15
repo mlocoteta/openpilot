@@ -345,11 +345,13 @@ def test_reviewed_vision_addition_does_not_allow_other_schema_changes(historical
   ('toyotaCruise @38 :ToyotaCruise;', 'toyotaCruise @38 :StarPilotCarControl.SteeringLimitInfo;'),
   ('steeringLimitInfo @39 :StarPilotCarControl.SteeringLimitInfo;', 'steeringLimitInfo @39 :StarPilotCarState.Gps;'),
   ('steeringLimitInfo @39 :StarPilotCarControl.SteeringLimitInfo;',
-   # @40/@41 are the Honda radar point status fields, @42-@46 are taken; the next free ordinal is @47
-   'steeringLimitInfo @39 :StarPilotCarControl.SteeringLimitInfo; unreviewed @47 :Bool;'),
+   # @40/@41 are the Honda radar point status fields, @42-@48 are taken; the next free ordinal is @49
+   'steeringLimitInfo @39 :StarPilotCarControl.SteeringLimitInfo; unreviewed @49 :Bool;'),
   ('gmRegenGear @44 :Bool;', 'gmRegenGear @44 :Bool = true;'),
   ('toyotaRadarBrakeHold @46 :Bool;', 'toyotaRadarBrakeHold @46 :Bool = true;'),
-  ('toyotaRadarBrakeHold @46 :Bool;', 'toyotaRadarBrakeHold @46 :Bool; unreviewed @47 :Bool;'),
+  ('preapRadarStatus @47 :UInt8;', 'preapRadarStatus @47 :UInt8 = 1;'),
+  ('preapFollowDial @48 :UInt8;', 'preapFollowDial @48 :UInt8 = 1;'),
+  ('preapFollowDial @48 :UInt8;', 'preapFollowDial @48 :UInt8; unreviewed @49 :Bool;'),
 ])
 def test_reviewed_steering_addition_does_not_allow_other_schema_changes(historical, tmp_path, before, after):
   source = Path(CEREAL_PATH, 'custom.capnp').read_text()

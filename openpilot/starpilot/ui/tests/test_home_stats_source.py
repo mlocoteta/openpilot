@@ -68,6 +68,18 @@ class TestHomeStatsSource(unittest.TestCase):
         data = read_home_stats(False, store=path, clock=lambda: saturday_0030_utc + 3600)
     today = next(day for day in data.daily_distance if day.is_today)
     self.assertEqual((today.label, today.distance), ('Fri', 1.))
+  def test_days_follow_the_device_timezone_instead_of_utc(self):
+    # Monday 8 PM in New York is already Tuesday in UTC
+    start = datetime(2026, 11, 3, 1, tzinfo=UTC).timestamp()
+    with TemporaryDirectory() as temp:
+      path = Path(temp) / 'drive-stats.json'
+      path.write_text(json.dumps({'schemaVersion': 1, 'scanned': True, 'routes': {'evening': record('evening', start)}}))
+      for zone, day in (('America/New_York', 0), (None, 1)):
+        with self.subTest(zone=zone), patch('openpilot.system.timed.current_timezone', return_value=zone):
+          data = read_home_stats(False, store=path, clock=lambda: start + 3600)
+        assert data is not None
+        self.assertEqual([row.distance for row in data.daily_distance], [float(index == day) for index in range(7)])
+        self.assertEqual([row.is_today for row in data.daily_distance], [index == day for index in range(7)])
 
   def test_missing_corrupt_oversized_and_invalid_records_are_unavailable(self):
     from openpilot.starpilot.galaxy.drive_stats import MAX_CACHE_BYTES

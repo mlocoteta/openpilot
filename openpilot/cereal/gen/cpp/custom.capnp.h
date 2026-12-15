@@ -115,6 +115,8 @@ enum class Kind_b8cbd9e666181b95: uint16_t {
   PULSE_GLIDE_TOGGLE,
   DISENGAGE_REQUEST,
   CRUISE_STEP,
+  DISENGAGE_LATERAL,
+  CONTROLLER_AOL_TOGGLE,
 };
 CAPNP_DECLARE_ENUM(Kind, b8cbd9e666181b95);
 CAPNP_DECLARE_SCHEMA(cd96dafb67a082d0);
@@ -2849,6 +2851,10 @@ public:
 
   inline float getLateralOffset() const;
 
+  inline bool getUpsideDown() const;
+
+  inline bool getIgnoreHwFail() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -2898,6 +2904,12 @@ public:
 
   inline float getLateralOffset();
   inline void setLateralOffset(float value);
+
+  inline bool getUpsideDown();
+  inline void setUpsideDown(bool value);
+
+  inline bool getIgnoreHwFail();
+  inline void setIgnoreHwFail(bool value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -3786,6 +3798,10 @@ public:
 
   inline bool getToyotaRadarBrakeHold() const;
 
+  inline  ::uint8_t getPreapRadarStatus() const;
+
+  inline  ::uint8_t getPreapFollowDial() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -3990,6 +4006,12 @@ public:
 
   inline bool getToyotaRadarBrakeHold();
   inline void setToyotaRadarBrakeHold(bool value);
+
+  inline  ::uint8_t getPreapRadarStatus();
+  inline void setPreapRadarStatus( ::uint8_t value);
+
+  inline  ::uint8_t getPreapFollowDial();
+  inline void setPreapFollowDial( ::uint8_t value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -6958,6 +6980,8 @@ public:
 
   inline bool getNotArmed() const;
 
+  inline bool getBrakeHandoff() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -7004,6 +7028,9 @@ public:
 
   inline bool getNotArmed();
   inline void setNotArmed(bool value);
+
+  inline bool getBrakeHandoff();
+  inline void setBrakeHandoff(bool value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -17372,6 +17399,34 @@ inline void StarPilotCarControl::PreapRadarStartup::Builder::setLateralOffset(fl
       ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
 }
 
+inline bool StarPilotCarControl::PreapRadarStartup::Reader::getUpsideDown() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<96>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarControl::PreapRadarStartup::Builder::getUpsideDown() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<96>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarControl::PreapRadarStartup::Builder::setUpsideDown(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<96>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarControl::PreapRadarStartup::Reader::getIgnoreHwFail() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<97>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarControl::PreapRadarStartup::Builder::getIgnoreHwFail() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<97>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarControl::PreapRadarStartup::Builder::setIgnoreHwFail(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<97>() * ::capnp::ELEMENTS, value);
+}
+
 inline  ::uint16_t StarPilotCarControl::PreapPedalStartup::Reader::getVersion() const {
   return _reader.getDataField< ::uint16_t>(
       ::capnp::bounded<0>() * ::capnp::ELEMENTS);
@@ -19473,6 +19528,34 @@ inline bool StarPilotCarState::Builder::getToyotaRadarBrakeHold() {
 inline void StarPilotCarState::Builder::setToyotaRadarBrakeHold(bool value) {
   _builder.setDataField<bool>(
       ::capnp::bounded<80>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Reader::getPreapRadarStatus() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Builder::getPreapRadarStatus() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setPreapRadarStatus( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Reader::getPreapFollowDial() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Builder::getPreapFollowDial() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setPreapFollowDial( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint8_t StarPilotCarState::Ssv3Status::Reader::getFirmwareVersion() const {
@@ -24759,6 +24842,20 @@ inline bool SlcCruiseEvent::TeslaStockCruise::Builder::getNotArmed() {
 inline void SlcCruiseEvent::TeslaStockCruise::Builder::setNotArmed(bool value) {
   _builder.setDataField<bool>(
       ::capnp::bounded<17>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool SlcCruiseEvent::TeslaStockCruise::Reader::getBrakeHandoff() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+
+inline bool SlcCruiseEvent::TeslaStockCruise::Builder::getBrakeHandoff() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+inline void SlcCruiseEvent::TeslaStockCruise::Builder::setBrakeHandoff(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint16_t SlcCruiseEvent::TrafficModeGesture::Reader::getVersion() const {

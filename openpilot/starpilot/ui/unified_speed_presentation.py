@@ -157,8 +157,9 @@ def resolve_unified_speed(state, *, confirmation=False) -> UnifiedSpeedPresentat
   set_limited = bool(slc_engaged and not obs.driver_override_active and accepted_display and
                      not obs.limiting_max_set and positive(obs.effective_cap_mps) and positive(state.cruise_kph) and
                      round(active_target * factor) > round(state.cruise_kph / 3.6 * factor))
+  display_max = state.cruise_kph if state.cruise_kph is not None else state.resume_kph
   return UnifiedSpeedPresentation(
-    mode=mode, max_text=speed(state.cruise_kph / 3.6) if positive(state.cruise_kph) else '–',
+    mode=mode, max_text=speed(display_max / 3.6) if positive(display_max) else '–',
     posted_text=speed(posted), offset_text=offset, unit='km/h' if state.metric else 'mph', source=source,
     pending=pending, active_side=('limit' if slc_limiting else 'max') if state.cruise_active else 'none',
     status=status, proposal_text=speed(proposal), override_text=override, posted_retained=posted_retained,

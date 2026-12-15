@@ -11,7 +11,7 @@ from openpilot.starpilot.flm import producer_clock_equivalence as clock
 APPROVED = {
   # Night Star port: our modeld.py (camera source, lateral source, Blendful, lane change abort, prediction time; lagd's delay
   # since the HondaEPS delay schedule was removed); same frame clock path
-  'selfdrive/modeld/modeld.py': '5608ed7a6de6cac971c41a88e6837022847fe8717eecb2e9c888d05f6ddb4349',
+  'selfdrive/modeld/modeld.py': '8e3c287df450b171f5eaf3b9f99d9c3cc14619e4d161a82dc14afb2919d46ffe',
   'starpilot/car/volkswagen/model_smoothing.py': '50bd49cc18ceef6b044ce71a4ab6e31a4ba6f1ecb9b4a6a521ff9c50f05e438d',
   'starpilot/car/gm/model_smoothing.py': '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f',
   'starpilot/car/hyundai/model_smoothing.py': '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243',

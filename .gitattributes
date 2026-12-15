@@ -69,3 +69,7 @@ openpilot/starpilot/tests/testdata/ford_mache_lead_departure.json.gz -text
 
 # Offline GPS timezone grid (tools/scripts/build_timezone_map.py); retain exact binary bytes.
 openpilot/starpilot/timezone_map.bin -text
+# Exact VASM DSP artifacts and runtime identities.
+starpilot/assets/vision_models/vasm/*.so -text
+starpilot/assets/vision_models/vasm/*.dlc -text
+starpilot/assets/vision_models/vasm/dsp_runner -text

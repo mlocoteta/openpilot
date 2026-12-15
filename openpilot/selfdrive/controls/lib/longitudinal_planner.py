@@ -20,6 +20,7 @@ from openpilot.selfdrive.controls.lib.personality_accel_boost import Personality
 from openpilot.starpilot.longitudinal.encouragement import Encouragement
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
+from openpilot.starpilot.longitudinal.traffic_coast import TrafficCoast, supported as traffic_coast_supported
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import (LongitudinalMpc, LongitudinalPlanSource, get_T_FOLLOW, get_jerk_factor,
                                                                                       qualified_model_leads, ModelLeadHistory, should_trigger_planner_fcw)
@@ -30,6 +31,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.navigation.intent import NAVIGATION_BRAKE_MAGNITUDE, cruise_ceiling as navigation_ceiling
 from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT
 from openpilot.starpilot.car.tesla.preap_adaptive import startup_owner as preap_adaptive_owner
+from openpilot.starpilot.car.tesla.follow_dial import planner_follow as planner_dial_follow
 from openpilot.starpilot.longitudinal.vehicle_policy import forecast_should_stop, planner_cost_owner, far_follow_owner
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling, select_cruise_ceiling, select_curve_ceiling
 from openpilot.starpilot.longitudinal.profile_runtime import (AppliedProfile, ProfileSmoother, ProfileTuning, SelectedProfileTuning,
@@ -60,6 +62,7 @@ from openpilot.starpilot.longitudinal.honda_bosch_a_long import _model_lead0
 from openpilot.starpilot.longitudinal.bosch_a_stop_gap import BoschAStopGap
 from openpilot.starpilot.longitudinal.bosch_a_toggles import vehicle_supported
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
+from openpilot.starpilot.car.tesla import dash_speed as tesla_dash_speed
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
@@ -67,7 +70,6 @@ J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MIN = -0.5
 A_FORCE_DECEL_MIN = -1.2
 CRUISE_ACCEL_RESPONSE_TIME = 2.0
-MODEL_Y_HANDOFF_COAST_TOLERANCE = 0.2
 MODEL_Y_SPEED_STEP_JERK = 0.25
 MODEL_Y_SPEED_STEP_LIFT_ACCEL = 0.15
 MODEL_Y_SPEED_STEP_DURATION_NS = 4_000_000_000
@@ -154,6 +156,9 @@ class LongitudinalPlanner:
                developer_tuning=None, navigation_slowdown_percent: int = DEFAULT_SLOWDOWN_PERCENT, downhill_surplus_mps: float = 0.,
                bosch_a=None):  # `bosch_a` is ignored: the Bosch-A parts have no toggles (kept so replay harnesses still call it)
     self.CP = CP
+    # Tesla: hold the true speed at which the car's own dash shows the set speed, learned per car (dash_speed.py)
+    self.dash_speed = (tesla_dash_speed.DashSpeed(tesla_dash_speed.car_key(CP), now_s=clock_ns() * 1e-9)
+                       if tesla_dash_speed.enabled(CP) else None)
     tuning = developer_tuning or {}
     self.navigation_slowdown_percent = navigation_slowdown_percent
     self.downhill_surplus_mps = downhill_surplus_mps
@@ -197,7 +202,6 @@ class LongitudinalPlanner:
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = init_a
-    self.model_y_handoff_preview_until_ns = 0
     self.previous_manual_cruise_kph: float | None = None
     self.manual_cruise_step_until_ns = 0
     self.output_a_target = init_a
@@ -218,6 +222,7 @@ class LongitudinalPlanner:
     self.follow_jerk = FollowJerk(CP)
     self.vehicle_cost_owner = planner_cost_owner(CP)
     self.lead_takeoff = LeadTakeoff()
+    self.traffic_coast = TrafficCoast(self.dt) if traffic_coast_supported(CP) else None
     self.button_cruise = highlander_cruise_owner(CP, dt)
     self.vehicle_far_follow = far_follow_owner(CP, dt)
     self.vision_stop_buffer = vision_stop_owner(CP)
@@ -259,6 +264,16 @@ class LongitudinalPlanner:
     v_ego = sm['carState'].vEgo
     v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
+    if self.dash_speed is not None:
+      car_state = sm['carState']
+      self.dash_speed.observe(car_state.vEgo, car_state.vEgoCluster, car_state.aEgo, standstill=car_state.standstill)
+      self.dash_speed.maybe_save(sample_now_ns * 1e-9)
+      if car_state.vCruise != V_CRUISE_UNSET:
+        # Only the selected speed; curve, navigation and the other ceilings below stay in true speed
+        v_cruise = self.dash_speed.planner_target(v_cruise)
+    # The selected speed before any ceiling (on a Tesla, the dash-corrected one): the checks below that ask "is the
+    # target the driver's own speed?" compare against this, so the dash correction doesn't switch them off
+    selected_mps = v_cruise
     ceiling = select_cruise_ceiling(
       cruise_ceiling, driver_v_cruise_kph=sm['carState'].vCruise, driver_cruise_mps=v_cruise,
       system_long_available=self.CP.openpilotLongitudinalControl,
@@ -314,7 +329,9 @@ class LongitudinalPlanner:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
     else:
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
-    base_follow = self.last_profile.follow_seconds if self.last_profile is not None else get_T_FOLLOW(sm['selfdriveState'].personality)
+    dial_follow = planner_dial_follow(self.CP, sm, sample_now_ns)
+    profile_follow = dial_follow if dial_follow is not None else (self.last_profile.follow_seconds if self.last_profile is not None else None)
+    base_follow = profile_follow if profile_follow is not None else get_T_FOLLOW(sm['selfdriveState'].personality)
     approach_follow = self.lead_approach.step(
       lead_approach_key, project_approach(sm, self.CP, sample_now_ns, lead_approach_key) if lead_approach_key is not None else None,
       base_follow, blocked=reset_state)
@@ -376,8 +393,7 @@ class LongitudinalPlanner:
     planner_radar_state = self.bosch_a_long.planner_radar_state(sm['radarState'], float(sm['carState'].aEgo),
                                                                  model_v2=sm['modelV2'])
     self.mpc.update(planner_radar_state, personality=sm['selfdriveState'].personality,
-                    follow_seconds=follow if follow is not None else
-                    (self.last_profile.follow_seconds if self.last_profile is not None else None),
+                    follow_seconds=follow if follow is not None else profile_follow,
                     acceleration_max=acceleration_cap, faster_takeoffs=faster_takeoffs,
                     extra_stopped_gap_m=(selected_profiles.extra_stopped_gap_m if profile_eligible and selected_profiles is not None else 0.0),
                     stop_line_m=self.force_stop_plan.obstacle_m, modelV2=qualified_model_leads(sm, sample_now_ns, self.model_lead_history))
@@ -508,7 +524,7 @@ class LongitudinalPlanner:
                                min(selected_acceleration, preap_acceleration_cap))
     downhill_error = None
     if (self.downhill_surplus_mps > 0. and profile_eligible and not reset_state and self.allow_throttle and
-        v_cruise == v_cruise_kph * CV.KPH_TO_MS and v_ego >= v_cruise >= 5. and traffic_mode is False and
+        v_cruise == selected_mps and v_ego >= v_cruise >= 5. and traffic_mode is False and
         cruise_ceiling is None and curve_ceiling is None and navigation_target is None and
         (coast_plan is None or not (coast_plan.force_decel or coast_plan.pulse_coasting)) and
         (wheel_coast is None or not wheel_coast[0].conditional_stop) and
@@ -529,26 +545,8 @@ class LongitudinalPlanner:
     if self.CP.carFingerprint == 'TESLA_MODEL_Y':
       cs = sm['carState']
       leads = (sm['radarState'].leadOne, sm['radarState'].leadTwo)
-      recent_pedal_preview = 0 < self.model_y_handoff_preview_until_ns and sample_now_ns < self.model_y_handoff_preview_until_ns
-      self.model_y_handoff_preview_until_ns = 0
-      if (reset_state and self.CP.openpilotLongitudinalControl and sm['selfdriveState'].enabled and
-          not sm['carControl'].longActive and cs.cruiseState.enabled and (cs.gasPressed or recent_pedal_preview) and not cs.brakePressed and
-          cs.canValid and not cs.canTimeout and not cs.standstill and v_ego > MIN_ALLOW_THROTTLE_SPEED and
-          -MODEL_Y_HANDOFF_COAST_TOLERANCE < cruise_seed <= 0.5 and v_cruise_initialized and v_cruise - v_ego > 1.0 and
-          output_a_target_mpc > cruise_seed and self.mpc.solution_status == 0 and
-          self.allow_throttle and not self.fcw and not sm['controlsState'].forceDecel and
-          not self.force_stop_plan.should_stop and not self.force_stop_plan.forcing and
-          not output_should_stop_mpc and not sm['modelV2'].action.shouldStop and downhill_error is None and
-          ceiling.effective_mps is None and curve.effective_mps is None and navigation_target is None and
-          not (coast_plan is not None and (coast_plan.force_decel or coast_plan.pulse_coasting or coast_plan.brake_floor is not None)) and
-          all(not lead.present or (lead.vLead > v_ego and lead.dRel > max(15., 2. * v_ego)) for lead in leads)):
-        # Preview one actuator delay while the pedal still owns acceleration. Lead and stop arbitration follow below.
-        preview = min(0.25, action_t * np.interp(v_ego, A_CRUISE_MAX_BP, J_CRUISE_VALS))
-        # Taper through coast-down so a near-zero reading does not drop the entire preview.
-        cruise_seed += preview * min(1.0, 1.0 + cruise_seed / MODEL_Y_HANDOFF_COAST_TOLERANCE)
-        if cs.gasPressed:
-          # The pedal state can clear a planner frame before longitudinal control resumes.
-          self.model_y_handoff_preview_until_ns = sample_now_ns + 100_000_000
+      # No pedal hand-off preview here: under the accelerator the longitudinal controller keeps running (controlsd,
+      # tesla_pedal_commands), so the planner doesn't reset and its request is already in place at the hand-off.
       manual_cruise = (
         profile_eligible and not reset_state and v_ego > MIN_ALLOW_THROTTLE_SPEED and
         cs.canValid and not cs.canTimeout and not cs.gasPressed and not cs.brakePressed and not cs.standstill and
@@ -560,7 +558,7 @@ class LongitudinalPlanner:
         (coast_plan is None or not (coast_plan.force_decel or coast_plan.pulse_coasting or
                                     coast_plan.brake_floor is not None)) and self.mpc.solution_status == 0 and
         math.isfinite(v_cruise_kph) and 0 < v_cruise_kph < V_CRUISE_UNSET and
-        v_cruise == v_cruise_kph * CV.KPH_TO_MS
+        v_cruise == selected_mps
       )
       if manual_cruise:
         previous = self.previous_manual_cruise_kph
@@ -589,10 +587,10 @@ class LongitudinalPlanner:
            output_should_stop_mpc or output_should_stop_e2e) and self.mpc.solution_status == 0 and
       ceiling.effective_mps is None and curve.effective_mps is None and navigation_target is None and downhill_error is None and
       (coast_plan is None or not (coast_plan.force_decel or coast_plan.pulse_coasting or coast_plan.brake_floor is not None)) and
-      v_cruise == v_cruise_kph * CV.KPH_TO_MS
+      v_cruise == selected_mps
     )
     predicted_speed = None
-    if (not reset_state and v_cruise == v_cruise_kph * CV.KPH_TO_MS and
+    if (not reset_state and v_cruise == selected_mps and
         not (ceiling.effective_mps is not None or curve.effective_mps is not None or navigation_target is not None or
              speed_step or gentle_settle or downhill_error is not None or (faster_takeoffs and v_ego < 10.) or
              cs.standstill or cs.gasPressed or cs.brakePressed or sm['controlsState'].forceDecel or
@@ -806,6 +804,19 @@ class LongitudinalPlanner:
       lead_one=planner_radar_state.leadOne, lead_two=planner_radar_state.leadTwo, target=float(output_a_target),
       should_stop=bool(self.output_should_stop), v_ego=v_ego, standstill=bool(sm['carState'].standstill),
       reset_state=bool(reset_state))
+    if self.traffic_coast is not None:
+      output_a_target = self.traffic_coast.update(
+        float(output_a_target),
+        active=bool(traffic_mode is True and profile_eligible and not reset_state and not self.fcw and not self.output_should_stop and
+                    not self.force_stop_plan.forcing and not self.force_stop_plan.should_stop and
+                    self.force_stop_plan.approach_distance_m == 0. and not sm['controlsState'].forceDecel and
+                    not cs.gasPressed and not cs.brakePressed and not cs.standstill and self.mpc.solution_status == 0 and
+                    curve_offset == 0. and not sm['modelV2'].action.shouldStop),
+        leads=tuple((bool(lead.present), float(lead.dRel), float(lead.vLead), float(lead.aLeadK))
+                    for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo)),
+        v_ego=float(v_ego), mpc_target=float(output_a_target_mpc),
+        model_target=float(output_a_target_e2e) if sm['selfdriveState'].experimentalMode else None,
+        cruise_target=float(self.a_cruise))
     if self.ford_stop_approach is not None:
       output_a_target, self.output_should_stop = self.ford_stop_approach.sample(
         sm, now_ns=sample_now_ns, drive_id=drive_id, target=float(output_a_target),

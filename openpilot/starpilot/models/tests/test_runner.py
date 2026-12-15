@@ -45,7 +45,7 @@ class TestCatalogRunner(unittest.TestCase):
     runner = CatalogModelState.__new__(CatalogModelState)
     runner._mapped_camera_transforms = True
     runner.warp_device = "QCOM"
-    runner._blob_cache = {("img", 1): Tensor.empty(1, device="NPY"), ("big_img", 2): Tensor.empty(1, device="NPY")}
+    runner._blob_cache = {("img", 1): Mock(spec=Tensor), ("big_img", 2): Mock(spec=Tensor)}
     runner.npy = {key: np.zeros((3, 3), dtype=np.float32) for key in ("tfm", "big_tfm")}
     runner.warp_input_keys = ("tfm", "big_tfm")
     runner.input_queues = runner.npy

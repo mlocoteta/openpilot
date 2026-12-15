@@ -39,7 +39,8 @@ from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SE
 
 from openpilot.starpilot.longitudinal.profile_document import (
   ACCELERATION_SPEEDS_MPH, CURVE_BOUNDS,
-  DEFAULT_DECELERATION_PROFILE, MAX_EXTRA_STOPPED_GAP_M, PERSONALITY_PROFILES_PARAM, default_personality_profiles, FOLLOWING_SPEEDS_MPH, is_truck_fingerprint,
+  DEFAULT_DECELERATION_PROFILE, MAX_EXTRA_STOPPED_GAP_M, PERSONALITY_PROFILES_PARAM, default_personality_profiles, FOLLOWING_SPEEDS_MPH,
+  is_ev_fingerprint, is_truck_fingerprint,
   personality_reference_curves, serialize_personality_profiles,
   synchronise_profile_document_enabled,
 )
@@ -58,6 +59,7 @@ from openpilot.starpilot.speed_limits.runtime_settings import (
   ADVANCE_BYTES, ADVANCE_KEYS, CONFIRMATION_CHOICES,
   PEDAL_OVERRIDE_BYTES, PEDAL_OVERRIDE_CHOICES, PEDAL_OVERRIDE_KEY, SOURCE_PRIORITY_KEYS, WHEEL_OVERRIDE_KEY, PedalOverride,
 )
+from opendbc.car.honda.cluster_profile import CLUSTER_KEY, cluster_supported
 from openpilot.starpilot.aol.vehicle import policy_for as aol_policy_for
 from openpilot.starpilot.car.hyundai import software_cruise_settings as hyundai_software_cruise, stock_slc_settings
 from openpilot.starpilot.car.subaru import software_cruise_settings as subaru_software_cruise
@@ -212,11 +214,12 @@ class FeatureSettingsOwner:
     try:
       from opendbc.car.values import PLATFORMS
       from openpilot.starpilot.car.hyundai.aol import ioniq6_alpha_long_available
+      from openpilot.starpilot.car.subaru.alpha_long import closed_course_available
       from openpilot.starpilot.car.ford.longitudinal_preferences import release_long_available as ford_release_long_available
       platform = PLATFORMS.get(str(cp.carFingerprint))
       if (not self._galaxy() or platform is None or platform.__class__.__module__.split('.')[-2] != str(cp.brand) or
           not readable or release not in (None, b'0', b'1') or cp.notCar or cp.passive or cp.dashcamOnly or
-          not (cp.alphaLongitudinalAvailable or ioniq6_alpha_long_available(cp)) or
+          not (cp.alphaLongitudinalAvailable or ioniq6_alpha_long_available(cp) or closed_course_available(cp)) or
           (release == b'1' and not ford_release_long_available(cp))):
         return None
       return (str(cp.carFingerprint), str(cp.brand), int(cp.flags), int(cp.alternativeExperience),
@@ -228,6 +231,13 @@ class FeatureSettingsOwner:
   def _alpha_long_rows(self, parked):
     capability = self._alpha_long_capability()
     if capability is None:
+      cp = self.vehicle_params()
+      if (self._galaxy() and cp is not None and cp.brand == 'subaru' and cp.carFingerprint == 'SUBARU_CROSSTREK_2018' and
+          cp.pcmCruise and not cp.openpilotLongitudinalControl and not cp.passive and not cp.dashcamOnly and not cp.notCar):
+        return (FeatureRow('', 'Alpha Longitudinal', 'Unavailable', available=False, level=SettingLevel.ADVANCED,
+                           reason='This Crosstrek uses factory EyeSight cruise. Subaru Alpha Longitudinal is disabled ' +
+                                  'in this build. End to End, Enhanced Stops and Curve Speed Controller require ' +
+                                  'StarPilot control of acceleration and braking.'),)
       return ()
     raw, readable = read_saved(self.params, 'AlphaLongitudinalEnabled', 8)
     valid = readable and raw in (None, b'0', b'1')
@@ -315,12 +325,14 @@ class FeatureSettingsOwner:
     return False
 
   def _bolt_disable_capability(self) -> tuple | None:
+    cp = self.vehicle_params()
+    if cp is None:
+      return None
     from openpilot.starpilot.vehicle_preferences import bolt_disable_supported, toyota_disable_long_supported
     from opendbc.car.gm.startup_preferences import disable_long_supported
-    cp = self.vehicle_params()
     try:
       from opendbc.car.volkswagen.meb_modes import supported as meb_stock_supported
-      if cp is None or not (bolt_disable_supported(cp) or disable_long_supported(cp) or meb_stock_supported(cp) or
+      if not (bolt_disable_supported(cp) or disable_long_supported(cp) or meb_stock_supported(cp) or
                             toyota_disable_long_supported(cp)):
         return None
       return (str(cp.carFingerprint), str(cp.brand), bool(cp.openpilotLongitudinalControl),
@@ -415,6 +427,24 @@ class FeatureSettingsOwner:
               self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
     return commit_exact(self.params, key=request.key, max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".gm-stop-").verified
+
+  def _honda_cluster_capability(self):
+    cp = self.vehicle_params()
+    if cluster_supported(cp) and not self.params.get_bool("IsReleaseBranch"):
+      return (str(cp.carFingerprint), str(cp.carVin), int(cp.flags), int(cp.safetyConfigs[0].safetyParam))
+    return None
+
+  def _apply_honda_cluster(self, request):
+    if request.value not in ("Off", "On") or request.dependencies or request.expected not in (None, b"0", b"1"):
+      return False
+
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and request.vehicle_fingerprint == self.vehicle_fingerprint() and
+              request.capability is not None and request.capability == self._honda_cluster_capability() and
+              self.authority("vehicle") and self.authority("parked_preferences"))
+
+    return commit_exact(self.params, key=CLUSTER_KEY, max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".honda-cluster-").verified
 
   def _mqb_cluster_takeover_capability(self) -> tuple | None:
     cp = self.vehicle_params()
@@ -580,10 +610,12 @@ class FeatureSettingsOwner:
                         expected=request.expected, authorized=authorized, temp_prefix=".toyota-bsm-").verified
 
   def _auto_hold_capability(self) -> tuple | None:
-    from opendbc.car.toyota.interface import toyota_auto_hold_supported
     cp = self.vehicle_params()
+    if getattr(cp, "brand", None) != "toyota":
+      return None
+    from opendbc.car.toyota.interface import toyota_auto_hold_supported
     try:
-      if cp is None or not toyota_auto_hold_supported(cp):
+      if not toyota_auto_hold_supported(cp):
         return None
       return (str(cp.carFingerprint), str(cp.brand), bool(cp.openpilotLongitudinalControl), bool(cp.pcmCruise),
               int(cp.flags), int(cp.alternativeExperience),
@@ -1031,6 +1063,10 @@ class FeatureSettingsOwner:
       title = "BluePilot Controller Options"
       rows.extend(FordBluePilotFeature(self).rows(parked, options=True))
       rows.extend(FordClusterFeature(self).rows(parked))
+    elif page in (FeaturePage.VEHICLE_PEDAL, FeaturePage.VEHICLE_RADAR):
+      from openpilot.starpilot.ui.preap_radar_feature import PAGE_TITLES
+      title = PAGE_TITLES[page]
+      rows.extend(self.preap_radar.page_rows(page))
     elif page == FeaturePage.TUNING:
       level = SettingLevel.ADVANCED
       title = "Manual steering tune"
@@ -1219,7 +1255,8 @@ class FeatureSettingsOwner:
       force_enabled, _, _ = self._value("ForceStops")
       rows.append(self._bool_row(
         "ForceStops", "Enhanced Stops", allowed or (force_enabled == "1" and self.authority("preferences")),
-        reason="Improves stopping behavior at traffic lights and enables automatic stopping at detected stop signs. Press the accelerator to continue."))
+        reason=("Improves stopping behavior at traffic lights and enables automatic stopping at detected stop signs. Press the accelerator to continue."
+                if system_long else "Inactive with factory cruise. Enhanced Stops requires StarPilot longitudinal control.")))
       offset_row = self._number_row("ForceStopDistanceOffset", "Stop Distance Adjustment", allowed and force_enabled == "1")
       rows.append(replace(offset_row, default_reset_available=allowed and parked and offset_row.step > 0,
                           reason="Positive values stop farther forward; negative values stop earlier"))
@@ -1359,7 +1396,7 @@ class FeatureSettingsOwner:
         if config["preset"] == "custom" and valid:
           curve = config["curve"]
           cp = self.vehicle_params()
-          ev = cp is not None and cp.transmissionType == car.CarParams.TransmissionType.direct
+          ev = (cp is not None and cp.transmissionType == car.CarParams.TransmissionType.direct) or is_ev_fingerprint(self.vehicle_fingerprint())
           truck = is_truck_fingerprint(self.vehicle_fingerprint() or "") and not ev
           if name != "traffic":
             default_curve = personality_reference_curves(ev, truck)[name][category]
@@ -1395,7 +1432,7 @@ class FeatureSettingsOwner:
         "Parked changes apply after the next drive starts. These are explicit manual overrides, separate from Auto Learn."
         if page == FeaturePage.TUNING else
         "Configure features supported by this vehicle. Restart requirements are shown with each setting."
-        if page == FeaturePage.VEHICLE else
+        if page in (FeaturePage.VEHICLE, FeaturePage.VEHICLE_PEDAL, FeaturePage.VEHICLE_RADAR) else
         "Configure automatic Chill and End to End switching."
         if page in (
             FeaturePage.CONDITIONAL,
@@ -1516,6 +1553,8 @@ class FeatureSettingsOwner:
       return self._apply_gm_stop(request)
     if key == "LongPitch":
       return self._apply_long_pitch(request)
+    if key == CLUSTER_KEY:
+      return self._apply_honda_cluster(request)
     if key == MUTE_CLUSTER_TAKEOVER:
       return self._apply_mqb_cluster_takeover(request)
     if key == "JeepBrakeHold":

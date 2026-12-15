@@ -8,7 +8,7 @@ import time
 import uuid
 
 from openpilot.starpilot.navigation.owner import ConflictError, NavigationOwner, ValidationError, ROUTE_AVOIDANCES
-from openpilot.starpilot.navigation.route_engine import SLOW_MPS, MapboxRouteEngine, distance
+from openpilot.starpilot.navigation.route_engine import SLOW_MPS, MapboxRouteEngine, NavigationRoute, distance
 from openpilot.starpilot.navigation.google_routes import (
   GoogleRouteEngine, GoogleRoutesFailed, essentials_budget, route_budget, write_route_status,
 )
@@ -98,6 +98,9 @@ class RouteRuntime:
     self.drive_off_since = 0
     self.drive_start_pending = False
     self.parked_revision = None
+    self.phone_trip = None
+    self.phone_route = None
+    self.phone_dropped = False
 
   def update(self, now_ns: int, position, drive_id: int, control_source: bool = True) -> dict:
     if position is not None:
@@ -127,6 +130,8 @@ class RouteRuntime:
       self.fetch_key = None
       self.preview_only = False
       self.retry_after = self.off_route_since = self.arrived_since = 0
+      self.phone_trip = self.phone_route = None
+      self.phone_dropped = False
     # A saved origin can draw a preview, but a fresh fix must calculate its own route.
     if position is not None and self.preview_only:
       self.route, self.routes = None, []
@@ -150,7 +155,11 @@ class RouteRuntime:
         if self.routes:
           self.owner.record_routes(settings['revision'], self.routes)
         self.retry_after = now_ns + 30_000_000_000 if route is None else 0
+        if route is not None:
+          self.phone_dropped = False
       self.future = None
+    if base_status == 'waitingForLocation':
+      self._adopt_phone_trip(settings)
     if self.routes:
       if getattr(self, 'routes_revision', None) != settings['revision']:
         self.owner.record_routes(settings['revision'], self.routes)
@@ -164,6 +173,7 @@ class RouteRuntime:
       result.update(self.road_limit.update(now_ns, settings, position, drive_id))
     if base_status != 'waitingForLocation':
       return result
+    unavailable = self.retry_after > now_ns or self.phone_dropped
     if position is None:
       if self.route is not None:
         result['route'] = self.route.preview()
@@ -171,7 +181,7 @@ class RouteRuntime:
       else:
         saved = self.owner.position_store.read()
         if saved is not None:
-          result['status'] = 'routeUnavailable' if self.retry_after > now_ns else 'routing'
+          result['status'] = 'routeUnavailable' if unavailable else 'routing'
           if self.future is None and now_ns >= self.retry_after:
             self.preview_only = True
             self.fetch_key = self.key
@@ -181,7 +191,7 @@ class RouteRuntime:
     stamp, coordinates, speed, bearing = position
     result['locationMonoTime'] = stamp
     if self.route is None:
-      result['status'] = 'routeUnavailable' if self.retry_after > now_ns else 'routing'
+      result['status'] = 'routeUnavailable' if unavailable else 'routing'
       if self.future is None and now_ns >= self.retry_after:
         self.fetch_key = self.key
         moving = speed is not None and speed >= MOVING_MPS
@@ -197,9 +207,13 @@ class RouteRuntime:
     self.arrived_since = (self.arrived_since or now_ns) if fresh and arriving else 0
     hold = SLOW_OFF_ROUTE_NS if speed is None or speed < SLOW_MPS else OFF_ROUTE_NS
     if self.off_route_since and now_ns - self.off_route_since >= hold:
+      if self.route is self.phone_route:
+        self.owner.drop_phone_trip(self.phone_trip)
+        self.phone_route = None
+        self.phone_dropped = True
       self.route = None
       self.routes = []
-      result['status'] = 'routing'
+      result['status'] = 'routeUnavailable' if self.phone_dropped else 'routing'
       return result
     arrived = self.arrived_since and now_ns - self.arrived_since >= ARRIVED_NS
     self._traffic_eta(now_ns, credentials[1], coordinates, speed, bearing, settings['destination'], exclusions, progress.instruction)
@@ -247,6 +261,24 @@ class RouteRuntime:
     self.refresh_future = self.refresh_job_route = None
     if congestion is not None and route is not None and route is self.route and len(congestion) == len(route.congestion):
       route.congestion = congestion
+
+  def _adopt_phone_trip(self, settings) -> None:
+    trip = self.owner.read_phone_trip(settings)
+    if trip is None or trip[0] == self.phone_trip:
+      return
+    self.phone_trip = trip[0]
+    try:
+      route = NavigationRoute(trip[1])
+    except ValidationError:
+      return
+    self.phone_route = self.route = route
+    self.routes = [route]
+    self.fetch_key = None
+    self.preview_only = False
+    self.retry_after = self.off_route_since = self.arrived_since = 0
+    self.phone_dropped = False
+    self.routes_revision = None
+
   def _may_reroute(self, coordinates, progress, destination) -> bool:
     """No reroutes before the car first reaches the route near its start, or near the destination (garages, lots)."""
     if self.route is not self.joined_route:
