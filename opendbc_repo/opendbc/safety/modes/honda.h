@@ -4,6 +4,8 @@
 #include "opendbc/safety/declarations.h"
 #include "opendbc/safety/modes/honda_interceptor.h"
 #include "opendbc/safety/modes/honda_stock_aol.h"
+#include "opendbc/safety/modes/honda_ti.h"
+#include "opendbc/safety/modes/honda_ssv3.h"
 
 // All common address checks except SCM_BUTTONS which isn't on one Nidec safety configuration
 #define HONDA_COMMON_NO_SCM_FEEDBACK_RX_CHECKS(pt_bus)                                                                                      \
@@ -671,8 +673,14 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
         tx = false;
       }
     }
-    // torque config: never the modified-EPS protocol v3 angle marker (0xE4 byte 2 bits 3:2 = 3)
-    if ((msg->addr == 0xE4U) && ((msg->data[2] & 0x0CU) == 0x0CU)) {
+    // torque config: never the modified-EPS protocol v3 angle marker (0xE4 byte 2 bits 3:2 = 3). On the 9G SSV3 words
+    // byte 2 bits 0-3 are board options instead (honda_ssv3.h), as on accord-ti-7.1.0.
+    if ((msg->addr == 0xE4U) && ((msg->data[2] & 0x0CU) == 0x0CU) && !honda_ssv3_options) {
+      tx = false;
+    }
+    // TI word: an angle-setpoint frame (STEER_CONTROL_ARM 2) is never allowed, as on accord-ti-7.1.0 (its Nidec words
+    // can not carry an angle setpoint; the TI car's 0xE4 carries zero torque and no options)
+    if (honda_ti && (msg->addr == 0xE4U) && (((msg->data[2] >> 2) & 0x3U) == 2U)) {
       tx = false;
     }
   } else {
@@ -719,17 +727,33 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     tx = tx && honda_interceptor_tx(msg);
   }
 
+  if (msg->addr == HONDA_TI_STEERING_CONTROL) {
+    tx = tx && honda_ti_tx(msg);
+  }
+
   if (tx && honda_mvl_stock && msg_matches(msg, 0x296U, 2U, 4U)) {
     honda_mvl_buttons_fresh = 10U;
   }
   return tx;
 }
 
-static safety_config honda_nidec_init(uint16_t param_raw) {
+static safety_config honda_nidec_init(uint16_t param_in) {
+  // Steering method (Accord 9G, accord-combined: HondaSteerMethod ti | ssv3 | angle) is carried by two exclusive bits:
+  //  - angle bit (HONDA_PARAM_ANGLE): angle-mode EPS; bit 15 is then angle profile bit 2 and the TI stays off.
+  //  - TI bit (HONDA_PARAM_TORQUE_INTERCEPTOR, bit 15) without the angle bit: 0x249 allowed (honda_ti.h).
+  //  - neither: torque 0xE4 (SSV3 option bits allowed on the SSV3 words, honda_ssv3.h).
+  // A method mismatch can not pass anything else: TI frames need the TI bit, angle frames (0xE4 byte 2 marker 3) need
+  // the angle bit, angle-setpoint frames (marker 2) are refused on the TI word.
+  const bool angle_bit = GET_FLAG(param_in, HONDA_PARAM_ANGLE);
+  const uint16_t param_raw = angle_bit ? param_in : honda_ti_reset(param_in);
+  if (angle_bit) {
+    (void)honda_ti_reset(0U);
+  }
   // the angle bits are independent of every other Nidec option, so the exact-value checks below see the param without them
-  honda_angle_reset(GET_FLAG(param_raw, HONDA_PARAM_ANGLE));
+  honda_angle_reset(angle_bit);
   honda_angle_profile = honda_angle_mode ? honda_angle_profile_of(param_raw) : 0U;
   const uint16_t param = honda_param_without_angle(param_raw);
+  honda_ssv3_reset(param, honda_ti || honda_angle_mode);
   honda_mvl_stock = false;
   honda_mvl_buttons_fresh = 0U;
   // 0x1FA is dynamically forwarded based on stock AEB
@@ -807,11 +831,20 @@ static safety_config honda_nidec_init(uint16_t param_raw) {
   if (honda_interceptor && (ret.rx_checks_len < 7)) {
     honda_rx_workspace[ret.rx_checks_len] = interceptor_source;
     ret.rx_checks_len++;
-    SET_TX_MSGS(HONDA_N_INTERCEPTOR_TX_MSGS, ret);
+    if (honda_ti) {
+      SET_TX_MSGS(HONDA_TI_N_INTERCEPTOR_TX_MSGS, ret);
+    } else {
+      SET_TX_MSGS(HONDA_N_INTERCEPTOR_TX_MSGS, ret);
+    }
+  } else if (honda_ti) {
+    SET_TX_MSGS(HONDA_TI_N_TX_MSGS, ret);
   } else {
     SET_TX_MSGS(HONDA_N_TX_MSGS, ret);
   }
-  ret = honda_stock_aol_configure(param, true, enable_nidec_alt, 0U, honda_angle_mode, ret);
+  // A TI word reaches stock AOL only as the exact 9G pedal AOL word (honda_ti_stock_aol_param); any other TI word keeps
+  // the TI bit, which no stock AOL word matches
+  ret = honda_stock_aol_configure((honda_ti && (param != 548U)) ? (uint16_t)(param | HONDA_PARAM_TORQUE_INTERCEPTOR) : param,
+                                  true, enable_nidec_alt, 0U, honda_angle_mode, ret);
 
   return ret;
 }
@@ -828,6 +861,8 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   honda_mvl_stock = ((param == 80U) || (param == 81U)) && ((alternative_experience == 0) || (alternative_experience == 32));
   honda_mvl_buttons_fresh = 0U;
   honda_interceptor_reset(false);
+  (void)honda_ti_reset(0U);
+  honda_ssv3_reset(0U, false);
   // Bosch
   static const CanMsg HONDA_BOSCH_TX_MSGS[] = {
     {0xE4, 0, 5, .check_relay = true},

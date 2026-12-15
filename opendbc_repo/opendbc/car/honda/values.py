@@ -125,7 +125,8 @@ class HondaSafetyFlags(IntFlag):
   # Nidec Clarity angle-mode EPS (HondaFlags.MEPS_ANGLE_MODE): panda bounds the 0xE4 angle target (honda.h). Independent
   # of every other Nidec option, which panda and stock_aol compare with this bit masked out.
   MEPS_ANGLE = 4096
-  # 9G Accord TI: dormant on this branch (no panda rule; bit 15 is inside the angle profile mask, which panda strips)
+  # 9G Accord TI: allows 0x249 (honda_ti.h, torque_interceptor.py). Only without MEPS_ANGLE: with the angle bit, bit 15 is
+  # angle profile bit 2 (honda.h honda_nidec_init); the steering method (HondaSteerMethod) never sets both.
   TORQUE_INTERCEPTOR = 32768
 
 

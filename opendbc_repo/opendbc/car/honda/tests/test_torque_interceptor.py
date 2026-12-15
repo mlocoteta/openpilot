@@ -81,7 +81,6 @@ class TestQualification:
     apply_torque_interceptor(cp, True)
     assert not cp.safetyConfigs[0].safetyParam & TI_SAFETY_PARAM
 
-  @pytest.mark.skip(reason="accord-e4-angle: the TI bit sits in ATM's angle-profile mask; no TI pedal word on this branch")
   def test_pedal_interceptor_still_qualifies_with_ti(self):
     cp = params(pedal=True)
     assert nidec_interceptor.qualified(cp)

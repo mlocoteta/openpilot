@@ -48,9 +48,15 @@ def qualified(cp):
   if cp.flags & HondaFlags.MEPS_ANGLE_MODE:
     profile = angle_profile(cp)
     angle_bits = _ANGLE_BIT | (safety_param_bits(profile) if profile is not None else 0)
-  if len(configs) != 1 or (configs[0].safetyParam & angle_param_mask(configs[0].safetyParam)) != angle_bits:
+  if len(configs) != 1:
     return False
-  param = configs[0].safetyParam & ~angle_param_mask(configs[0].safetyParam)
+  # the 9G Torque Interceptor bit is independent of the pedal (torque_interceptor.py); it only exists without the angle bit
+  raw = configs[0].safetyParam
+  if not raw & _ANGLE_BIT:
+    raw &= ~int(HondaSafetyFlags.TORQUE_INTERCEPTOR)
+  if (raw & angle_param_mask(raw)) != angle_bits:
+    return False
+  param = raw & ~angle_param_mask(raw)
   return (cp.brand == "honda" and cp.carFingerprint in NIDEC_INTERCEPTOR_CARS and
           not cp.flags & HondaFlags.BOSCH and cp.flags & HondaFlags.GAS_INTERCEPTOR and
           cp.openpilotLongitudinalControl and not cp.pcmCruise and

@@ -35,7 +35,7 @@ def states():
 
 
 def test_qualified_restriction_matches_full_check():
-  for ti in (False,):  # accord-e4-angle: no TI panda rule, so no 548|TI AOL word
+  for ti in (False, True):
     cp = accord_9g_aol_cp(ti)
     assert qualified(cp, marked_only=True), ti
     results = set()

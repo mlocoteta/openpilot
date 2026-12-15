@@ -33,8 +33,11 @@ CANFD_STOCK = frozenset((CAR.HONDA_CRV_6G, CAR.HONDA_PILOT_4G,
 ALT_RADAR_STOCK = frozenset((CAR.ACURA_RDX_3G_MMR, CAR.HONDA_ODYSSEY_5G_MMR,
   CAR.ACURA_TLX_2G, CAR.ACURA_MDX_4G))
 BOSCH_WORDS = frozenset((CLUSTER_WORD, ALT_BRAKE_CLUSTER_WORD, 0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1570, 1571, 2082, 2083, 2211))
-NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804))
+# 33316 = 548 | TORQUE_INTERCEPTOR: the 9G Torque Interceptor car on the pedal AOL word (F05, honda_ti.h)
+NIDEC_TI_AOL_WORD = 548 | int(HondaSafetyFlags.TORQUE_INTERCEPTOR)
+NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804, NIDEC_TI_AOL_WORD))
 NIDEC_ANGLE_BIT = int(HondaSafetyFlags.MEPS_ANGLE)
+_TI_BIT = int(HondaSafetyFlags.TORQUE_INTERCEPTOR)
 # Bosch angle mode is always a profile (angle_profiles.py): the angle bit plus the profile (bits 15:13, and bit 8 with the
 # angle bit: angle_param_mask). Panda (honda.h) compares the Bosch word with them masked out, so AOL qualifies as it would
 # in torque mode.
@@ -135,9 +138,16 @@ def qualified(cp, *, marked_only=False):
       angle_bits = NIDEC_ANGLE_BIT | (safety_param_bits(profile) if profile is not None else 0)
     # angle mode + pedal: panda installs 7 RX checks + the AOL pair (honda_stock_aol.h, 9-entry workspace), so it
     # qualifies exactly as the pedal alone did (the owner's Clarity: 544 | 4096, alternativeExperience 32)
+    # The 9G pedal car may carry the TI bit (torque_interceptor.py, never with the angle bit); with it the panda accepts
+    # AOL only on the exact word 548|TI (honda_ti_stock_aol_param), so allow only that combination.
+    param = safety.safetyParam
+    if not param & NIDEC_ANGLE_BIT and param & _TI_BIT:
+      if not (fingerprint == CAR.HONDA_ACCORD_9G and pedal and flags & _NIDEC_ALT_SCM_MESSAGES):
+        return False
+      param &= ~_TI_BIT
     return (bool(cp.pcmCruise) == (not pedal) and cp.openpilotLongitudinalControl and
-            safety.safetyModel == _HONDA_NIDEC and (safety.safetyParam & ~angle_param_mask(safety.safetyParam)) == expected and
-            (safety.safetyParam & angle_param_mask(safety.safetyParam)) == angle_bits)
+            safety.safetyModel == _HONDA_NIDEC and (param & ~angle_param_mask(param)) == expected and
+            (param & angle_param_mask(param)) == angle_bits)
   if fingerprint in CLASSIC_BOSCH and flags & _BOSCH and not flags & _BOSCH_RADARLESS:
     expected = int(bool(flags & _BOSCH_ALT_BRAKE))
     if cp.openpilotLongitudinalControl:

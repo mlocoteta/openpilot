@@ -37,6 +37,8 @@ class LongitudinalContext:
   toyota_resume_fresh: bool = False
   toyota_brake_release: bool = False
   bolt_cruise_settle: bool = False
+  # Accord 9G pedal: cruise-hold brake deadband plan inputs (cruise_brake_deadband.plan_inputs + enabled), or None
+  honda_cruise: dict | None = None
 
 
 class LongitudinalExtension:
@@ -99,6 +101,9 @@ class LongitudinalExtension:
       self.toyota_output.observe_go(
         a_target, CS.vEgo, should_stop, context.leads,
         interrupted=bool(not active or CS.brakePressed or CS.gasPressed or context.force_stop_braking or not CS.canValid or CS.canTimeout))
+    honda_onset = getattr(self, 'honda_onset', None)  # getattr: tests may build the extension with __new__
+    if honda_onset is not None:
+      honda_onset.track(active, CS.gasPressed, a_target)
     start_evidence = context.start_evidence
     gm_start_evidence = context.gm_start_evidence
     vehicle_stop_evidence = context.vehicle_stop_evidence
